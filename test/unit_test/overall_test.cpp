@@ -28,6 +28,18 @@ bool OpenTestScript( const char *filename )
     return g_csri_inst_yyy != NULL;
 }
 
+TEST(OverallTest, RejectsUnsupportedPixelFormats)
+{
+    ASSERT_TRUE(g_csri_inst_yyy != NULL);
+    csri_fmt format = { CSRI_F_BGR_, 640, 360 };
+    ASSERT_EQ(0, csri_request_fmt(g_csri_inst_yyy, &format));
+    for (const csri_pixfmt unsupported : { CSRI_F_BGR, CSRI_F_YUY2, CSRI_F_YV12 }) {
+        SCOPED_TRACE(static_cast<int>(unsupported));
+        format.pixfmt = unsupported;
+        EXPECT_NE(0, csri_request_fmt(g_csri_inst_yyy, &format));
+    }
+}
+
 void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, double start/*=0*/, double end/*=60*/ )
 {
     ASSERT_TRUE(g_csri_inst_yyy != NULL);

@@ -280,8 +280,7 @@ try {
         -Filter '*-OverallTest.*'
     Invoke-UnitTestPhase `
         -Name 'csri-smoke' `
-        -Filter 'OverallTest.*' `
-        -Repeat 2
+        -Filter 'OverallTest.*'
 } finally {
     Pop-Location
 }

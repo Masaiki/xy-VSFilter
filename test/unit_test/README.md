@@ -11,12 +11,14 @@ The script builds the dependencies and test executable, then runs:
 
 - `unit-tests`: all compiled tests except `OverallTest`, including the libass
   scalar-reference and golden comparisons (70 render/format/bitmap-limit cases),
-  empty-frame transitions, bitmap grouping, color conversion, font fallback,
-  HDR side data, and VideoInfo2 metadata.
-- `csri-smoke`: `OverallTest` twice in one process, using the synthetic
+  empty-frame transitions, cached-frame format changes, bitmap grouping, color
+  conversion, font fallback, HDR side data, and cross-subtype VideoInfo2 metadata.
+- `csri-smoke`: the `OverallTest` suite, using the synthetic
   `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
-  CSRI and checks that rendering modifies the output without overwriting buffer
-  guards. This is a smoke test, not a pixel-exact comparison.
+  CSRI, rejects unsupported pixel formats, and renders twice on the same instance
+  within one test, checking pixels and buffer guards. Both passes contribute to
+  one XML test result (GoogleTest's `--gtest_repeat` overwrites XML each iteration).
+  This is a smoke test, not a pixel-exact comparison.
 
 A phase fails on a nonzero exit code, a timeout, missing/empty XML results, or
 reported assertion failures. Reports and build logs go to `.ci-results` (override

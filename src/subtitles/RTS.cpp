@@ -4576,8 +4576,12 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         ASS_Image *img = ass_render_frame(m_ass_context.m_renderer.get(), m_ass_context.m_track.get(), rt / 10000, &changed);
 
         if (!changed && m_last_frame) {
-            (*subRenderFrame = m_last_frame)->AddRef();
-            return S_OK;
+            int cached_color_space = -1;
+            if (SUCCEEDED(m_last_frame->GetXyColorSpace(&cached_color_space)) &&
+                cached_color_space == static_cast<int>(color_space)) {
+                (*subRenderFrame = m_last_frame)->AddRef();
+                return S_OK;
+            }
         }
 
         XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, rt);
