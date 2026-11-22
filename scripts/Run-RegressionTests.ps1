@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
@@ -71,7 +73,8 @@ $releaseProject = Join-Path -Path $repoRoot `
     -ChildPath 'src\filters\transform\vsfilter\xy_sub_filter.vcxproj'
 $unitTestExe = Join-Path -Path $repoRoot -ChildPath (
     "bin\lib_17.0\$Platform\$Configuration\unit_test.exe")
-$testScript = Join-Path -Path $repoRoot -ChildPath 'test\1.ass'
+$testScript = Join-Path -Path $repoRoot `
+    -ChildPath 'test\unit_test\fixtures\libass_regression.ass'
 $gtestConfiguration = "$Configuration Unicode"
 
 function Invoke-CheckedProcess {
@@ -107,6 +110,9 @@ function Invoke-UnitTestPhase {
     $stdoutPath = Join-Path -Path $resultsPath -ChildPath "$Name.stdout.log"
     $stderrPath = Join-Path -Path $resultsPath -ChildPath "$Name.stderr.log"
     $xmlPath = Join-Path -Path $resultsPath -ChildPath "$Name.xml"
+    if (Test-Path -LiteralPath $xmlPath) {
+        Remove-Item -LiteralPath $xmlPath
+    }
 
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $unitTestExe
@@ -116,6 +122,10 @@ function Invoke-UnitTestPhase {
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
     $startInfo.ArgumentList.Add($testScript)
+    # Each phase owns the complete selection; inherited sharding can silently skip tests.
+    foreach ($variable in @('GTEST_TOTAL_SHARDS', 'GTEST_SHARD_INDEX', 'GTEST_SHARD_STATUS_FILE')) {
+        $null = $startInfo.Environment.Remove($variable)
+    }
     $startInfo.Environment['GTEST_FILTER'] = $Filter
     $startInfo.Environment['GTEST_REPEAT'] =
         $Repeat.ToString([System.Globalization.CultureInfo]::InvariantCulture)
@@ -166,6 +176,19 @@ function Invoke-UnitTestPhase {
     }
     if ($process.ExitCode -ne 0) {
         throw "Unit-test phase '$Name' failed with exit code $($process.ExitCode)."
+    }
+    $process.Dispose()
+
+    if (-not (Test-Path -LiteralPath $xmlPath -PathType Leaf)) {
+        throw "Unit-test phase '$Name' produced no XML report."
+    }
+    [xml]$report = Get-Content -LiteralPath $xmlPath -Raw
+    $executedTests = $report.SelectNodes('/testsuites/testsuite/testcase[@status="run"]')
+    if ($executedTests.Count -eq 0) {
+        throw "Unit-test phase '$Name' executed no tests (filter: $Filter)."
+    }
+    if ($report.SelectNodes('//failure | //error').Count -ne 0) {
+        throw "Unit-test phase '$Name' reported test failures."
     }
 }
 
@@ -254,7 +277,11 @@ try {
 
     Invoke-UnitTestPhase `
         -Name 'unit-tests' `
-        -Filter 'OverallTest.*:LibassBitmapTest.*:LibassRegressionTest.*:LibassRegressionUtilityTest.*:*-OverallTest.*'
+        -Filter '*-OverallTest.*'
+    Invoke-UnitTestPhase `
+        -Name 'csri-smoke' `
+        -Filter 'OverallTest.*' `
+        -Repeat 2
 } finally {
     Pop-Location
 }

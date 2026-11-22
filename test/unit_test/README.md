@@ -1,0 +1,38 @@
+# Regression tests
+
+Run from PowerShell 7 with Visual Studio 2022 C++/MFC tools, the Windows SDK,
+VSNASM/VSYASM, and the repository's pinned submodules installed:
+
+```powershell
+./scripts/Run-RegressionTests.ps1 -Configuration Release -Platform x64
+```
+
+The script builds the dependencies and test executable, then runs:
+
+- `unit-tests`: all compiled tests except `OverallTest`, including the libass
+  scalar-reference and golden comparisons (70 render/format/bitmap-limit cases),
+  empty-frame transitions, bitmap grouping, color conversion, font fallback,
+  HDR side data, and VideoInfo2 metadata.
+- `csri-smoke`: `OverallTest` twice in one process, using the synthetic
+  `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
+  CSRI and checks that rendering modifies the output without overwriting buffer
+  guards. This is a smoke test, not a pixel-exact comparison.
+
+A phase fails on a nonzero exit code, a timeout, missing/empty XML results, or
+reported assertion failures. Reports and build logs go to `.ci-results` (override
+with `-ResultsDirectory`). GitHub Actions runs Release Win32, Release x64, and
+Debug x64; each job uploads XML reports, plus full diagnostics on failure.
+
+To select or repeat tests after building, run from the repository root:
+
+```powershell
+./bin/lib_17.0/x64/Release/unit_test.exe --gtest_list_tests
+./bin/lib_17.0/x64/Release/unit_test.exe test/unit_test/fixtures/libass_regression.ass --gtest_filter=OverallTest.* --gtest_repeat=2
+```
+
+The legacy alpha-blend, subsampling/interlace, intrinsics, filter, and benchmark
+headers commented out in `main.cpp` are **not compiled or covered by CI**.
+Files under `test/` alone do not register automated tests.
+
+See [fixtures/README.md](fixtures/README.md) for the pinned font and deliberate
+golden-update procedure. Normal test runs do not update golden files.
