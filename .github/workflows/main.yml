@@ -68,6 +68,15 @@ jobs:
             -Platform '${{ matrix.platform }}' `
             -ResultsDirectory '.ci-results\${{ matrix.name }}'
 
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-reports-${{ matrix.name }}
+          path: .ci-results/${{ matrix.name }}/*.xml
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -81,25 +90,17 @@ jobs:
         if: matrix.publish
         shell: pwsh
         run: |
-          cmake -E make_directory 'dist\${{ matrix.platform }}'
-          cmake -E copy `
-            'bin\lib_17.0\${{ matrix.platform }}\Release\XySubFilter.dll' `
-            'dist\${{ matrix.platform }}\XySubFilter.dll'
-          cmake -E copy `
-            'bin\lib_17.0\${{ matrix.platform }}\Release\VSFilter.dll' `
-            'dist\${{ matrix.platform }}\VSFilter.dll'
-          cmake -E copy `
-            'scripts\Install_XySubFilter.bat' `
-            'dist\${{ matrix.platform }}\Install_XySubFilter.bat'
-          cmake -E copy `
-            'scripts\Uninstall_XySubFilter.bat' `
-            'dist\${{ matrix.platform }}\Uninstall_XySubFilter.bat'
-          cmake -E copy `
-            'scripts\Install_VSFilter.bat' `
-            'dist\${{ matrix.platform }}\Install_VSFilter.bat'
-          cmake -E copy `
-            'scripts\Uninstall_VSFilter.bat' `
-            'dist\${{ matrix.platform }}\Uninstall_VSFilter.bat'
+          $destination = 'dist\${{ matrix.platform }}'
+          $null = New-Item -ItemType Directory -Path $destination -Force
+          $files = @(
+            'bin\lib_17.0\${{ matrix.platform }}\Release\XySubFilter.dll'
+            'bin\lib_17.0\${{ matrix.platform }}\Release\VSFilter.dll'
+            'scripts\Install_XySubFilter.bat'
+            'scripts\Uninstall_XySubFilter.bat'
+            'scripts\Install_VSFilter.bat'
+            'scripts\Uninstall_VSFilter.bat'
+          )
+          Copy-Item -LiteralPath $files -Destination $destination -ErrorAction Stop
 
       - name: Upload release artifact
         if: matrix.publish
@@ -107,3 +108,4 @@ jobs:
         with:
           name: vsfilter-xysubfilter-${{ matrix.platform }}
           path: dist
+          if-no-files-found: error

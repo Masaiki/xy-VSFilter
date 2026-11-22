@@ -706,10 +706,40 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
 }
 
-TEST_F(LibassRegressionTest, FixtureContainsAnEmptyFrame)
+TEST_F(LibassRegressionTest, EmptyFramesClearPreviouslyRenderedSubtitles)
 {
+    const RenderCase visible = { 640, 360, 2500 };
     const RenderCase empty = { 640, 360, 500 };
-    EXPECT_TRUE(RawImages(empty) == NULL);
+    ASSERT_TRUE(RawImages(empty) == NULL);
+
+    for (const FormatCase &format : kFormats) {
+        for (const int max_bitmap_count : { 1, 16 }) {
+            SCOPED_TRACE(CaseId(empty, format, max_bitmap_count));
+            CComPtr<IXySubRenderFrame> previous =
+                Render(visible, format, max_bitmap_count);
+            ASSERT_TRUE(previous != NULL);
+            int count = 0;
+            ASSERT_HRESULT_SUCCEEDED(previous->GetBitmapCount(&count));
+            ASSERT_GT(count, 0);
+
+            // Keep m_last_frame intact to exercise visible-to-empty cache invalidation
+            // and a second request for the same empty frame.
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                CComPtr<IXySubRenderFrame> frame;
+                const RECT target = { 0, 0, empty.width, empty.height };
+                const SIZE size = { empty.width, empty.height };
+                ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                    &frame, format.spd_type, target, target, size,
+                    static_cast<REFERENCE_TIME>(empty.time_ms) * 10000, kFps));
+                ASSERT_TRUE(frame != NULL);
+                ASSERT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
+                EXPECT_EQ(0, count);
+                int color_space = -1;
+                ASSERT_HRESULT_SUCCEEDED(frame->GetXyColorSpace(&color_space));
+                EXPECT_EQ(static_cast<int>(format.color_space), color_space);
+            }
+        }
+    }
 }
 
 TEST_F(LibassRegressionTest, OverlapExercisesSimdAndScalarTail)
@@ -805,7 +835,11 @@ TEST_F(LibassRegressionTest, ScalarReferenceAndGoldenOutputsMatch)
                     render_case.width,
                     render_case.height,
                     format.color_space);
-                ASSERT_TRUE(CanvasEquals(expected, snapshot, case_id));
+                const testing::AssertionResult comparison =
+                    CanvasEquals(expected, snapshot, case_id);
+                if (!comparison)
+                    WriteActualSnapshot(case_id, snapshot);
+                ASSERT_TRUE(comparison);
 
                 GoldenEntry actual = {};
                 actual.color_space = snapshot.color_space;

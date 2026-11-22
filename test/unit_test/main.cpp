@@ -1,6 +1,7 @@
 #include <afx.h>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <vector>
 
 #define XY_UNIT_TEST
 //#include "test_interlaced_uv_alphablend.h"
@@ -31,16 +32,27 @@ int wmain(int argc, wchar_t ** argv)
 #endif
     }
 
-    if (argc!=2)
-    {
-        std::wcout<<argv[0]<<L" script_name"<<std::endl;
-        return -1;
-    }
-    char namebuf[256];
-    WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, namebuf, sizeof(namebuf)/sizeof(char), NULL, NULL);
-    OpenTestScript(namebuf);
-
     testing::InitGoogleTest(&argc, argv);
+    if (testing::GTEST_FLAG(list_tests)) {
+        return RUN_ALL_TESTS();
+    }
+
+    if (argc != 2) {
+        std::wcerr << argv[0] << L" script_name [GoogleTest options]" << std::endl;
+        return 1;
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, argv[1], -1,
+                                           NULL, 0, NULL, NULL);
+    if (!length) {
+        std::wcerr << L"Cannot encode script path: " << argv[1] << std::endl;
+        return 1;
+    }
+    std::vector<char> filename(length);
+    if (!WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, filename.data(), length,
+                            NULL, NULL) || !OpenTestScript(filename.data())) {
+        std::wcerr << L"Cannot open test script: " << argv[1] << std::endl;
+        return 1;
+    }
 
     const int result = RUN_ALL_TESTS();
     CloseTestScript();
