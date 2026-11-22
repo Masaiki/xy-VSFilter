@@ -45,6 +45,16 @@ if ($UpdateGolden) {
 }
 
 $null = New-Item -ItemType Directory -Path $resultsPath -Force
+if ($env:CI) {
+    $shallow = & git -C $repoRoot rev-parse --is-shallow-repository
+    if ($LASTEXITCODE -ne 0 -or $shallow -ne 'false') {
+        throw 'CI version generation requires complete Git history (fetch-depth: 0).'
+    }
+    & git -C $repoRoot rev-parse --verify '3.0.0.4^{commit}' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'CI version generation requires the 3.0.0.4 baseline tag.'
+    }
+}
 $msbuildCommand = Get-Command -Name 'MSBuild.exe' -ErrorAction SilentlyContinue
 if ($msbuildCommand) {
     $msbuildPath = $msbuildCommand.Source
@@ -110,6 +120,12 @@ function Invoke-UnitTestPhase {
     $stdoutPath = Join-Path -Path $resultsPath -ChildPath "$Name.stdout.log"
     $stderrPath = Join-Path -Path $resultsPath -ChildPath "$Name.stderr.log"
     $xmlPath = Join-Path -Path $resultsPath -ChildPath "$Name.xml"
+    # GoogleTest uses narrow Windows file APIs; keep its XML path independent
+    # of the user's Unicode results directory, then move it with .NET file APIs.
+    $reportDirectoryName = '.xy-gtest-' + [guid]::NewGuid().ToString('N')
+    $reportDirectory = Join-Path -Path $repoRoot -ChildPath $reportDirectoryName
+    $temporaryXmlPath = Join-Path -Path $reportDirectory -ChildPath 'report.xml'
+    $null = New-Item -ItemType Directory -Path $reportDirectory
     if (Test-Path -LiteralPath $xmlPath) {
         Remove-Item -LiteralPath $xmlPath
     }
@@ -129,7 +145,7 @@ function Invoke-UnitTestPhase {
     $startInfo.Environment['GTEST_FILTER'] = $Filter
     $startInfo.Environment['GTEST_REPEAT'] =
         $Repeat.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['GTEST_OUTPUT'] = "xml:$xmlPath"
+    $startInfo.Environment['GTEST_OUTPUT'] = "xml:$reportDirectoryName\report.xml"
     $startInfo.Environment['XY_TEST_NONINTERACTIVE'] = '1'
     $startInfo.Environment['XY_TEST_RESULTS'] = $resultsPath
     if ($UpdateGolden) {
@@ -142,53 +158,63 @@ function Invoke-UnitTestPhase {
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-        throw "Failed to start unit-test phase '$Name'."
-    }
-
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $completed = $process.WaitForExit(600000)
-    if (-not $completed) {
-        try {
-            $process.Kill($true)
-        } catch {
-            & taskkill.exe /PID $process.Id /T /F | Out-Null
+    try {
+        if (-not $process.Start()) {
+            throw "Failed to start unit-test phase '$Name'."
         }
-        $process.WaitForExit()
-    }
 
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
-    [System.IO.File]::WriteAllText(
-        $stdoutPath, $stdout, [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText(
-        $stderrPath, $stderr, [System.Text.UTF8Encoding]::new($false))
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $completed = $process.WaitForExit(600000)
+        if (-not $completed) {
+            try {
+                $process.Kill($true)
+            } catch {
+                & taskkill.exe /PID $process.Id /T /F | Out-Null
+            }
+            $process.WaitForExit()
+        }
 
-    if ($stdout) {
-        Write-Host $stdout
-    }
-    if ($stderr) {
-        Write-Host $stderr
-    }
-    if (-not $completed) {
-        throw "Unit-test phase '$Name' exceeded the 600-second timeout."
-    }
-    if ($process.ExitCode -ne 0) {
-        throw "Unit-test phase '$Name' failed with exit code $($process.ExitCode)."
-    }
-    $process.Dispose()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        [System.IO.File]::WriteAllText(
+            $stdoutPath, $stdout, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText(
+            $stderrPath, $stderr, [System.Text.UTF8Encoding]::new($false))
 
-    if (-not (Test-Path -LiteralPath $xmlPath -PathType Leaf)) {
-        throw "Unit-test phase '$Name' produced no XML report."
-    }
-    [xml]$report = Get-Content -LiteralPath $xmlPath -Raw
-    $executedTests = $report.SelectNodes('/testsuites/testsuite/testcase[@status="run"]')
-    if ($executedTests.Count -eq 0) {
-        throw "Unit-test phase '$Name' executed no tests (filter: $Filter)."
-    }
-    if ($report.SelectNodes('//failure | //error').Count -ne 0) {
-        throw "Unit-test phase '$Name' reported test failures."
+        if ($stdout) {
+            Write-Host $stdout
+        }
+        if ($stderr) {
+            Write-Host $stderr
+        }
+        if (Test-Path -LiteralPath $temporaryXmlPath -PathType Leaf) {
+            Move-Item -LiteralPath $temporaryXmlPath -Destination $xmlPath -Force
+        }
+        if (-not $completed) {
+            throw "Unit-test phase '$Name' exceeded the 600-second timeout."
+        }
+        if ($process.ExitCode -ne 0) {
+            throw "Unit-test phase '$Name' failed with exit code $($process.ExitCode)."
+        }
+
+        if (-not (Test-Path -LiteralPath $xmlPath -PathType Leaf)) {
+            throw "Unit-test phase '$Name' produced no XML report."
+        }
+        [xml]$report = Get-Content -LiteralPath $xmlPath -Raw
+        $executedTests = $report.SelectNodes('/testsuites/testsuite/testcase[@status="run"]')
+        if ($executedTests.Count -eq 0) {
+            throw "Unit-test phase '$Name' executed no tests (filter: $Filter)."
+        }
+        if ($report.SelectNodes('//failure | //error').Count -ne 0) {
+            throw "Unit-test phase '$Name' reported test failures."
+        }
+    } finally {
+        $process.Dispose()
+        if (Test-Path -LiteralPath $temporaryXmlPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryXmlPath
+        }
+        Remove-Item -LiteralPath $reportDirectory
     }
 }
 

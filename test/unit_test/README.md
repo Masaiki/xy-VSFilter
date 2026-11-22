@@ -11,8 +11,9 @@ The script builds the dependencies and test executable, then runs:
 
 - `unit-tests`: all compiled tests except `OverallTest`, including the libass
   scalar-reference and golden comparisons (70 render/format/bitmap-limit cases),
-  empty-frame transitions, cached-frame format changes, bitmap grouping, color
-  conversion, font fallback, HDR side data, and cross-subtype VideoInfo2 metadata.
+  empty-frame transitions, cached-frame format/range/size changes, bitmap identity
+  and grouping, color conversion, font fallback, HDR side data, and cross-subtype
+  VideoInfo2 metadata.
 - `csri-smoke`: the `OverallTest` suite, using the synthetic
   `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
   CSRI, rejects unsupported pixel formats, and renders twice on the same instance
@@ -24,6 +25,11 @@ A phase fails on a nonzero exit code, a timeout, missing/empty XML results, or
 reported assertion failures. Reports and build logs go to `.ci-results` (override
 with `-ResultsDirectory`). GitHub Actions runs Release Win32, Release x64, and
 Debug x64; each job uploads XML reports, plus full diagnostics on failure.
+CI requires complete Git history and the `3.0.0.4` baseline tag so the DLL numeric
+version is not silently reset. XML is first written under a temporary ASCII-named
+directory, then moved to `ResultsDirectory`, including Unicode destination paths.
+The repository path itself must still be representable in the Windows ANSI code
+page used by the bundled GoogleTest.
 
 To select or repeat tests after building, run from the repository root:
 

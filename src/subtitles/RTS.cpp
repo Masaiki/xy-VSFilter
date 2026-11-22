@@ -4132,8 +4132,7 @@ namespace
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count,
-                                        __int64 rt)
+                                        int max_bitmap_count)
 {
     if (!img) {
         return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 0);
@@ -4157,7 +4156,6 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
             XyBitmap *bitmap = XySubRenderFrameCreater::CreateBitmap(
                 cfg, allocation_rect, inverted_alpha);
             sub_render_frame->m_bitmaps.GetAt(component_index).reset(bitmap);
-            sub_render_frame->m_bitmap_ids.GetAt(component_index) = static_cast<int>(rt + component_index);
 
             if (color_space == XY_CS_AYUV_PLANAR) {
                 CompositeLibassComponent<true, true>(*bitmap, component, tiles, cfg);
@@ -4181,7 +4179,6 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     XySubRenderFrame *sub_render_frame = XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 1);
     XyBitmap *tmp = XySubRenderFrameCreater::CreateBitmap(cfg, clip_rect, inverted_alpha);
     sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
-    sub_render_frame->m_bitmap_ids.GetAt(0) = static_cast<int>(rt);
 
     for (auto i = img; i != nullptr; i = i->next) {
         if (i->w <= 0 || i->h <= 0 || (i->color & 0xFF) == 0xFF)
@@ -4394,9 +4391,6 @@ namespace
         auto* frame = creator->NewXySubRenderFrame(1);
         auto* bitmap = creator->CreateBitmap(bounds);
         frame->m_bitmaps[0].reset(bitmap);
-        // Keep dynamic bitmap IDs distinct from positive cached IDs.
-        static std::atomic<unsigned> nextId{0};
-        frame->m_bitmap_ids[0] = static_cast<int>(--nextId);
         // Bands own disjoint scanlines. Preserve script order within each band.
         constexpr int height = 16;
         std::vector<std::vector<PolygonLayer*>> bands((bounds.Height() + height - 1) / height);
@@ -4529,7 +4523,6 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 		auto xy_sub_render_frame = XySubRenderFrameCreater::GetDefaultCreater()->NewXySubRenderFrame(1);
 		XyBitmap *tmp = XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(subtitle_target_rect);
 		xy_sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
-		xy_sub_render_frame->m_bitmap_ids.GetAt(0) = rt;
 		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
 		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
 		csri_frame frame = {
@@ -4584,7 +4577,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             }
         }
 
-        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, rt);
+        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count);
         m_last_frame = sub_render_frame;
         (*subRenderFrame = sub_render_frame)->AddRef();
 

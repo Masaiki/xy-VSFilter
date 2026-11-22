@@ -15,6 +15,7 @@
 #pragma comment(lib, "Bcrypt.lib")
 
 #include "xy_bitmap.h"
+#include "XySubRenderFrameWrapper.h"
 
 namespace
 {
@@ -704,6 +705,87 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
         'a', '\r', '\n', 'b', '\r', '\n'
     };
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
+}
+
+TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
+{
+    XySubRenderFrameCreater *creator = XySubRenderFrameCreater::GetDefaultCreater();
+    const bool saved_tv_level = creator->GetRgbOutputTvLevel();
+    const RenderCase render_case = { 640, 360, 1500 };
+    for (const int limit : { 1, 16 }) {
+        creator->SetRgbOutputTvLevel(false);
+        CComPtr<IXySubRenderFrame> previous = Render(render_case, kFormats[0], limit);
+        ASSERT_TRUE(previous != NULL);
+        subtitle_->Deinit();
+        creator->SetRgbOutputTvLevel(true);
+
+        CComPtr<IXySubRenderFrame> frame;
+        const RECT target = { 0, 0, render_case.width, render_case.height };
+        const SIZE size = { render_case.width, render_case.height };
+        EXPECT_EQ(S_OK, subtitle_->RenderEx(
+            &frame, MSP_RGBA, target, target, size, 15000000, kFps));
+        if (frame) {
+            EXPECT_NE(previous.p, frame.p);
+            const Canvas expected = CompositeReference(
+                RawImages(render_case), render_case.width, render_case.height, XY_CS_ARGB);
+            EXPECT_TRUE(CanvasEquals(expected,
+                CaptureFrame(frame, render_case.width, render_case.height), "range_after_Deinit"));
+        } else {
+            ADD_FAILURE() << "No frame after Deinit";
+        }
+        creator->SetRgbOutputTvLevel(saved_tv_level);
+    }
+}
+
+TEST_F(LibassRegressionTest, EmptyFrameResizeUpdatesOutputAndClipRects)
+{
+    for (const FormatCase &format : kFormats) {
+        const RenderCase initial_case = { 640, 360, 500 };
+        CComPtr<IXySubRenderFrame> previous = Render(initial_case, format, 1);
+        ASSERT_TRUE(previous != NULL);
+        const RECT target = { 0, 0, 1280, 720 };
+        const SIZE size = { 1280, 720 };
+        CComPtr<IXySubRenderFrame> frame;
+        ASSERT_EQ(S_OK, subtitle_->RenderEx(
+            &frame, format.spd_type, target, target, size, 5000000, kFps));
+        ASSERT_TRUE(frame != NULL);
+        RECT output = {}, clip = {};
+        ASSERT_HRESULT_SUCCEEDED(frame->GetOutputRect(&output));
+        ASSERT_HRESULT_SUCCEEDED(frame->GetClipRect(&clip));
+        EXPECT_TRUE(EqualRect(&target, &output));
+        EXPECT_TRUE(EqualRect(&target, &clip));
+        int count = -1;
+        ASSERT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
+        EXPECT_EQ(0, count);
+    }
+}
+
+TEST_F(LibassRegressionTest, BitmapIdsChangeAfterSameTimestampResize)
+{
+    const RenderCase initial_case = { 640, 360, 1500 };
+    for (const int limit : { 1, 16 }) {
+        CComPtr<IXySubRenderFrame> previous = Render(initial_case, kFormats[0], limit);
+        ASSERT_TRUE(previous != NULL);
+        const RECT target = { 0, 0, 1280, 720 };
+        const SIZE size = { 1280, 720 };
+        CComPtr<IXySubRenderFrame> frame;
+        ASSERT_EQ(S_OK, subtitle_->RenderEx(
+            &frame, MSP_RGBA, target, target, size, 15000000, kFps));
+        ASSERT_TRUE(frame != NULL);
+        EXPECT_NE(CaptureFrame(previous, initial_case.width, initial_case.height).visible_bytes,
+                  CaptureFrame(frame, size.cx, size.cy).visible_bytes);
+        ULONGLONG old_id = 0, new_id = 0;
+        ASSERT_HRESULT_SUCCEEDED(previous->GetBitmap(0, &old_id, NULL, NULL, NULL, NULL));
+        ASSERT_HRESULT_SUCCEEDED(frame->GetBitmap(0, &new_id, NULL, NULL, NULL, NULL));
+        EXPECT_NE(old_id, new_id);
+        CComPtr<IXySubRenderFrame> wrapped_previous =
+            new XySubRenderFrameWrapper2(previous, 42);
+        CComPtr<IXySubRenderFrame> wrapped_frame =
+            new XySubRenderFrameWrapper2(frame, 42);
+        ASSERT_HRESULT_SUCCEEDED(wrapped_previous->GetBitmap(0, &old_id, NULL, NULL, NULL, NULL));
+        ASSERT_HRESULT_SUCCEEDED(wrapped_frame->GetBitmap(0, &new_id, NULL, NULL, NULL, NULL));
+        EXPECT_NE(old_id, new_id);
+    }
 }
 
 TEST_F(LibassRegressionTest, CachedFramesMatchRequestedColorSpace)

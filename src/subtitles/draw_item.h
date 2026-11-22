@@ -74,7 +74,7 @@ public:
     CAtlList<SharedPtrDrawItem> draw_item_list;
     CRectCoor2 clip_rect;
 public:
-    void Draw(SharedPtrXyBitmap *bitmap, int *bitmap_identity_num);
+    void Draw(SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num);
 
     void CreateHashKey(GroupedDrawItemsHashKey *key);
 };

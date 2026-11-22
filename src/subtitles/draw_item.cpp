@@ -586,7 +586,7 @@ namespace
     };
 }
 
-void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, int *bitmap_identity_num )
+void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num )
 {
     ASSERT(bitmap && bitmap_identity_num);
     BitmapMruCache *bitmap_cache = CacheManager::GetBitmapMruCache();
