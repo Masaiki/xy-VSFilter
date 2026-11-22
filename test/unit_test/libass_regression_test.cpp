@@ -706,6 +706,53 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
 }
 
+TEST_F(LibassRegressionTest, CachedFramesMatchRequestedColorSpace)
+{
+    for (const RenderCase render_case : { RenderCase{640, 360, 1500},
+                                           RenderCase{640, 360, 500} }) {
+        for (const int max_bitmap_count : { 1, 16 }) {
+            for (const FormatCase &source : kFormats) {
+                for (const FormatCase &target_format : kFormats) {
+                    const std::string case_id =
+                        std::string(source.name) + "_to_" +
+                        CaseId(render_case, target_format, max_bitmap_count);
+                    SCOPED_TRACE(case_id);
+                    CComPtr<IXySubRenderFrame> previous =
+                        Render(render_case, source, max_bitmap_count);
+                    ASSERT_TRUE(previous != NULL);
+
+                    CComPtr<IXySubRenderFrame> frame;
+                    const RECT target = { 0, 0, render_case.width, render_case.height };
+                    const SIZE size = { render_case.width, render_case.height };
+                    const REFERENCE_TIME time =
+                        static_cast<REFERENCE_TIME>(render_case.time_ms) * 10000;
+                    ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                        &frame, target_format.spd_type, target, target, size, time, kFps));
+                    ASSERT_TRUE(frame != NULL);
+                    int color_space = -1;
+                    ASSERT_HRESULT_SUCCEEDED(frame->GetXyColorSpace(&color_space));
+                    ASSERT_EQ(static_cast<int>(target_format.color_space), color_space);
+
+                    ASS_Image *images = RawImages(render_case);
+                    const Canvas expected = CompositeReference(
+                        images, render_case.width, render_case.height,
+                        target_format.color_space);
+                    const FrameSnapshot actual =
+                        CaptureFrame(frame, render_case.width, render_case.height);
+                    EXPECT_TRUE(CanvasEquals(expected, actual, case_id));
+
+                    CComPtr<IXySubRenderFrame> cached;
+                    ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                        &cached, target_format.spd_type, target, target, size, time, kFps));
+                    EXPECT_EQ(frame.p, cached.p);
+                    if (source.color_space == target_format.color_space)
+                        EXPECT_EQ(previous.p, frame.p);
+                }
+            }
+        }
+    }
+}
+
 TEST_F(LibassRegressionTest, EmptyFramesClearPreviouslyRenderedSubtitles)
 {
     const RenderCase visible = { 640, 360, 2500 };

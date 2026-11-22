@@ -10,7 +10,10 @@ void OverallTest(float fps = 25, int width=1280, int height=720,
 
 TEST(OverallTest, RendersVisiblePixelsThroughCsri)
 {
-    OverallTest();
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        OverallTest();
+    }
 }
 
 
