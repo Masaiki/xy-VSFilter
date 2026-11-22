@@ -479,6 +479,17 @@ XySubRenderFrameConfig XySubRenderFrameCreater::SnapshotConfig( XyColorSpace col
     return cfg;
 }
 
+// New libass/CSRI pixels must not reuse timestamp IDs after reconfiguration.
+// Keep generated IDs separate from the legacy draw-cache identity space.
+static void AssignNewBitmapIds(XySubRenderFrame* frame, UINT bitmap_count)
+{
+    __declspec(align(8)) static volatile LONGLONG next_bitmap_id = 0;
+    for (UINT i = 0; i < bitmap_count; ++i) {
+        frame->m_bitmap_ids[i] = 0x8000000000000000ULL |
+            static_cast<ULONGLONG>(InterlockedIncrement64(&next_bitmap_id));
+    }
+}
+
 XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRenderFrameConfig& cfg, UINT bitmap_count )
 {
     XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
@@ -488,6 +499,7 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRende
     result->m_xy_color_space = cfg.xy_color_space;
     result->m_bitmap_ids.SetCount(bitmap_count);
     result->m_bitmaps.SetCount(bitmap_count);
+    AssignNewBitmapIds(result, bitmap_count);
     return result;
 }
 
@@ -530,6 +542,7 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( UINT bitmap_coun
     result->m_xy_color_space = m_xy_color_space;
     result->m_bitmap_ids.SetCount(bitmap_count);
     result->m_bitmaps.SetCount(bitmap_count);
+    AssignNewBitmapIds(result, bitmap_count);
     return result;
 }
 

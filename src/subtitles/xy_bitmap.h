@@ -60,7 +60,7 @@ public:
     void MoveTo(int x, int y);
 public:
     CAtlArray<SharedBitmap> m_bitmaps;
-    CAtlArray<int> m_bitmap_ids;
+    CAtlArray<ULONGLONG> m_bitmap_ids;
     CRect m_output_rect;
     CRect m_clip_rect;
     XyColorSpace m_xy_color_space;

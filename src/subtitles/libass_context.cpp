@@ -107,7 +107,7 @@ class AssRenderPool
             ass_set_storage_size(renderer.get(), job->storage.cx, job->storage.cy);
             ass_set_frame_size(renderer.get(), job->cfg.clip_rect.Width(), job->cfg.clip_rect.Height());
             ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, nullptr);
-            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit, job->rt));
+            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit));
             lock.lock();
         }
     }

@@ -12,8 +12,7 @@ struct XySubRenderFrameConfig;
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count,
-                                        __int64 rt);
+                                        int max_bitmap_count);
 
 struct ASS_LibraryDeleter
 {
