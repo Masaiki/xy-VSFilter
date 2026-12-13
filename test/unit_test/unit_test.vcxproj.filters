@@ -44,10 +44,22 @@
     <ClInclude Include="test_font_fallback.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="test_libass_hinting.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="test_libass_log.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="test_libass_options.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="test_media_side_data.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="test_video_info2_color_info.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="test_vsfilter_mod.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="test_instrinsics_macro.h">

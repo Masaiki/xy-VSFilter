@@ -28,9 +28,18 @@ public:
 class TextInfoCacheKey
 {
 public:
+    TextInfoCacheKey()
+        : m_str_id(0)
+        , m_text_renderer_mode(TEXT_RENDERER_LEGACY_GDI)
+        , m_font_orientation(0)
+        , m_hash_value(0)
+    {
+    }
+
     XyFwStringW::IdType m_str_id;
     FwSTSStyle m_style;
     TextRendererMode m_text_renderer_mode;
+    double m_font_orientation;
 
     ULONG m_hash_value;
 public:
@@ -61,6 +70,18 @@ public:
         }
         const CText* text = dynamic_cast<const CText*>(&word);
         m_text_renderer_mode = text ? text->m_text_renderer_mode : TEXT_RENDERER_LEGACY_GDI;
+        if (word.m_mod_style && word.m_mod_style->PathFeatures())
+            m_mod_geometry = word.m_mod_style;
+        m_mod_compatibility_mode = word.m_mod_compatibility_mode;
+        if (m_mod_compatibility_mode) {
+            m_mod_scale_x = word.m_mod_scale_x;
+            m_mod_scale_y = word.m_mod_scale_y;
+            m_is_opaque_box = word.m_is_opaque_box;
+        } else {
+            m_mod_scale_x = 0;
+            m_mod_scale_y = 0;
+            m_is_opaque_box = false;
+        }
         m_str_id = word.m_str.GetId();
     }
     PathDataCacheKey(const PathDataCacheKey& key)
@@ -69,6 +90,11 @@ public:
         ,m_scaley(key.m_scaley)
         ,m_style(key.m_style)
         ,m_text_renderer_mode(key.m_text_renderer_mode)
+        ,m_mod_geometry(key.m_mod_geometry)
+        ,m_mod_compatibility_mode(key.m_mod_compatibility_mode)
+        ,m_mod_scale_x(key.m_mod_scale_x)
+        ,m_mod_scale_y(key.m_mod_scale_y)
+        ,m_is_opaque_box(key.m_is_opaque_box)
         ,m_hash_value(key.m_hash_value){}
     bool operator==(const PathDataCacheKey& key)const
     {
@@ -76,6 +102,12 @@ public:
             && fabs(m_scalex-key.m_scalex)<0.000001
             && fabs(m_scaley-key.m_scaley)<0.000001
             && m_text_renderer_mode==key.m_text_renderer_mode
+            && (m_mod_geometry == key.m_mod_geometry ||
+                (m_mod_geometry && key.m_mod_geometry && m_mod_geometry->SamePath(*key.m_mod_geometry)))
+            && m_mod_compatibility_mode==key.m_mod_compatibility_mode
+            && m_mod_scale_x==key.m_mod_scale_x
+            && m_mod_scale_y==key.m_mod_scale_y
+            && m_is_opaque_box==key.m_is_opaque_box
             && ( m_style==key.m_style || CompareSTSStyle(m_style, key.m_style) );
     }
     bool operator==(const CWord& key)const
@@ -97,6 +129,10 @@ protected:
     XyFwStringW::IdType m_str_id;
     FwSTSStyle m_style;
     TextRendererMode m_text_renderer_mode;
+    SharedPtrConstModStyleState m_mod_geometry;
+    bool m_mod_compatibility_mode;
+    double m_mod_scale_x, m_mod_scale_y;
+    bool m_is_opaque_box;
 };
 
 class ScanLineData2CacheKey: public PathDataCacheKey
@@ -195,7 +231,9 @@ public:
 class ClipperAlphaMaskCacheKey
 {
 public:
-    ClipperAlphaMaskCacheKey(const SharedPtrCClipper& clipper):m_clipper(clipper){}
+    ClipperAlphaMaskCacheKey(const SharedPtrCClipper& clipper,
+        const CPoint& offset = CPoint(0, 0))
+        : m_clipper(clipper), m_offset(offset) {}
     bool operator==(const ClipperAlphaMaskCacheKey& key)const;
 
     ULONG UpdateHashValue();
@@ -207,6 +245,7 @@ public:
     ULONG m_hash_value;
 
     SharedPtrCClipper m_clipper;
+    CPoint m_offset;
 };
 
 struct DrawItem;
@@ -233,6 +272,9 @@ private:
     DWORD m_switchpts[6];
     bool m_fBody;
     bool m_fBorder;
+    bool m_vsfilter_mod_compatibility;
+    SharedPtrConstModPaintSource m_mod_paint_source;
+    size_t m_mod_paint_hash;
 };
 
 class GroupedDrawItemsHashKey
@@ -276,10 +318,19 @@ typedef EnhancedXyMru<
     XyCacheKeyTraits<TextInfoCacheKey>
 > TextInfoMruCache;
 
+struct AssTagCacheKey
+{
+    CStringW text;
+    bool mod;
+
+    ULONG GetHashValue() const { return CStringElementTraits<CStringW>::Hash(text) * 2 + mod; }
+    bool operator==(const AssTagCacheKey& rhs) const { return mod == rhs.mod && text == rhs.text; }
+};
+
 typedef EnhancedXyMru<
-    CStringW, 
-    CRenderedTextSubtitle::SharedPtrConstAssTagList, 
-    CStringElementTraits<CStringW>
+    AssTagCacheKey,
+    CRenderedTextSubtitle::SharedPtrConstAssTagList,
+    XyCacheKeyTraits<AssTagCacheKey>
 > AssTagListMruCache;
 
 typedef EnhancedXyMru<PathDataCacheKey, SharedPtrConstPathData, XyCacheKeyTraits<PathDataCacheKey>> PathDataMruCache;

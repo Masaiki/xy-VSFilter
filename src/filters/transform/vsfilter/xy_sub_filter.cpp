@@ -9,6 +9,8 @@
 #include "../../../SubPic/SimpleSubPicProviderImpl.h"
 #include "../../../subpic/SimpleSubPicWrapper.h"
 #include "../../../subpic/color_conv_table.h"
+#include "../../../subtitles/LibassHinting.h"
+#include "../../../subtitles/VsFilterCompatibility.h"
 
 #include "CAutoTiming.h"
 #include "xy_logger.h"
@@ -55,7 +57,7 @@ const SubRenderOptionsImpl::OptionMap options[] =
 // Constructor
 //
 
-static void detect_style_changes(STSStyle *before, STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
+static void detect_style_changes(const STSStyle *before, const STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
     if (!after) return;
     CStringA prefix;
     if (name) {
@@ -246,6 +248,8 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     auto pin = DEBUG_NEW SubtitleInputPin2(this, m_pLock, &m_csFilter, phr);
     pin->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     pin->m_text_renderer_mode = NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
+    pin->m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+    pin->m_libass_options = GetLibassRenderOptions();
     pin->m_csri_loader = m_csri_loader;
     m_pSubtitleInputPin.Add(pin);
     ASSERT(SUCCEEDED(*phr));
@@ -532,6 +536,23 @@ void XySubFilter::UpdateSegment()
 // XyOptionsImpl
 //
 
+void XySubFilter::UpdateLibassRenderOptions()
+{
+    const LibassRenderOptions options = NormalizeLibassOptionsInPlace();
+
+    for(int i = 0; i < m_pSubtitleInputPin.GetCount(); i++)
+        m_pSubtitleInputPin[i]->m_libass_options = options;
+    POSITION pos = m_pSubStreams.GetHeadPosition();
+    while(pos)
+    {
+        CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
+        auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
+        if (rts) {
+            rts->SetLibassRenderOptions(options);
+        }
+    }
+}
+
 HRESULT XySubFilter::OnOptionChanged( unsigned field )
 {
     HRESULT hr = DirectVobSubImpl::OnOptionChanged(field);
@@ -734,6 +755,44 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
         InvalidateSubtitle();
         break;
     }
+    case INT_VSFILTER_COMPATIBILITY_MODE:
+    {
+        const auto mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+        m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE] = static_cast<int>(mode);
+        for(int i = 0; i < m_pSubtitleInputPin.GetCount(); i++)
+            m_pSubtitleInputPin[i]->m_vsfilter_compatibility_mode = mode;
+        POSITION pos = m_pSubStreams.GetHeadPosition();
+        while(pos)
+        {
+            CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
+            auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
+            if (rts) {
+                rts->SetVsFilterCompatibilityMode(mode);
+            }
+        }
+        m_context_id++;
+        InvalidateSubtitle();
+        break;
+    }
+    case INT_LIBASS_HINTING_MODE:
+    case DOUBLE_LIBASS_FONT_SCALE:
+    case DOUBLE_LIBASS_LINE_SPACING:
+    case DOUBLE_LIBASS_LINE_POSITION:
+    case INT_LIBASS_SHAPER:
+    case INT_LIBASS_STYLE_OVERRIDE:
+    case BOOL_LIBASS_SCALE_SIGNS:
+    case BOOL_LIBASS_JUSTIFY:
+    case STRING_LIBASS_STYLE_OVERRIDES:
+    case STRING_LIBASS_STYLES_FILE:
+    case STRING_LIBASS_FONTS_DIR:
+    case BOOL_LIBASS_USE_EMBEDDED_FONTS:
+    case DOUBLE_LIBASS_PRUNE_DELAY:
+    case INT_LIBASS_GLYPH_CACHE_LIMIT:
+    case INT_LIBASS_BITMAP_CACHE_MAX_SIZE:
+        UpdateLibassRenderOptions();
+        m_context_id++;
+        InvalidateSubtitle();
+        break;
     }
 
     return hr;
@@ -877,24 +936,6 @@ STDMETHODIMP XySubFilter::XySetBool(unsigned field, bool      value)
                 m_xy_bool_opt[BOOL_IS_MOVABLE] = ((rts->IsMovable()) && ((rts->IsSimple()) || (value)));
         }
         break;
-    case BOOL_FORCE_DEFAULT_STYLE:
-        {
-            CAutoLock cAutolock1(&m_csFilter);
-            CRenderedTextSubtitle *pRTS = dynamic_cast<CRenderedTextSubtitle *>(m_curSubStream);
-            if (pRTS && pRTS->m_ass_context.m_assloaded) {
-                if (value) {
-                    pRTS->reserved_styles.clear();
-                    POSITION pos = pRTS->m_styles.GetStartPosition();
-                    while (pos) {
-                        CSTSStyleMap::CPair *pair = pRTS->m_styles.GetNext(pos);
-                        detect_style_changes(&m_defStyle, pair->m_value, pair->m_key.GetString(), pRTS->reserved_styles);
-                    }
-
-                    detect_style_changes(nullptr, &m_defStyle, nullptr, pRTS->styles_overrides);
-                }
-            }
-        }
-
     }
     return DirectVobSubImpl::XySetBool(field, value);
 }
@@ -944,24 +985,10 @@ HRESULT XySubFilter::SetCurStyles( const SubStyle sub_style[], int count )
 {
     HRESULT hr = NOERROR;
     CAutoLock cAutoLock(&m_csFilter);
-    auto new_defStyle = static_cast<STSStyle *>(sub_style[0].style);
-    sub_style += 1;
+    ++sub_style; // The first entry is the separately applied default style.
     CRenderedTextSubtitle *rts;
     if (rts = dynamic_cast<CRenderedTextSubtitle *>(m_curSubStream))
     {
-        if (rts->m_ass_context.m_assloaded) {
-            if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                rts->reserved_styles.clear();
-                POSITION pos = rts->m_styles.GetStartPosition();
-                while (pos) {
-                    CSTSStyleMap::CPair *pair = rts->m_styles.GetNext(pos);
-                    detect_style_changes(new_defStyle, pair->m_value, pair->m_key.GetString(), rts->reserved_styles);
-                }
-
-                detect_style_changes(nullptr, new_defStyle, nullptr, rts->styles_overrides);
-            }
-        }
-
         if (count != rts->m_styles.GetCount())
         {
             return E_INVALIDARG;
@@ -981,13 +1008,10 @@ HRESULT XySubFilter::SetCurStyles( const SubStyle sub_style[], int count )
             ASSERT(style);
             if (sub_style[i].style)
             {
-                if (rts->m_ass_context.m_assloaded) {
-                    if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE])
-                        detect_style_changes(style, static_cast<STSStyle *>(sub_style[i].style), sub_style[i].name, rts->reserved_styles);
-                    else
-                        detect_style_changes(style, static_cast<STSStyle *>(sub_style[i].style), sub_style[i].name, rts->styles_overrides);
-                }
-                *style = *static_cast<STSStyle *>(sub_style[i].style);
+                const auto& edited = *static_cast<STSStyle*>(sub_style[i].style);
+                if (rts->m_ass_context.m_assloaded && *style != edited)
+                    rts->m_original_styles.emplace(sub_style[i].name, *style);
+                *style = edited;
                 changed = true;
             }
         }
@@ -1134,7 +1158,7 @@ STDMETHODIMP XySubFilter::GetPages(CAUUID* pPages)
     XY_LOG_INFO(pPages);
     CheckPointer(pPages, E_POINTER);
 
-    pPages->cElems = 5;
+    pPages->cElems = 7;
     pPages->pElems = (GUID*)CoTaskMemAlloc(sizeof(GUID)*pPages->cElems);
 
     if(pPages->pElems == NULL) return E_OUTOFMEMORY;
@@ -1142,8 +1166,10 @@ STDMETHODIMP XySubFilter::GetPages(CAUUID* pPages)
     int i = 0;
     pPages->pElems[i++] = __uuidof(CXySubFilterMainPPage);
     pPages->pElems[i++] = __uuidof(CXySubFilterMorePPage);
+    pPages->pElems[i++] = __uuidof(CXySubFilterLibassPPage);
     pPages->pElems[i++] = __uuidof(CXySubFilterTimingPPage);
     pPages->pElems[i++] = __uuidof(CXySubFilterPathsPPage);
+    pPages->pElems[i++] = __uuidof(CXySubFilterLogsPPage);
     pPages->pElems[i++] = __uuidof(CXySubFilterAboutPPage);
 
     return NOERROR;
@@ -2140,6 +2166,8 @@ bool XySubFilter::Open()
             CAutoPtr<CRenderedTextSubtitle> pRTS(DEBUG_NEW CRenderedTextSubtitle(&m_csFilter));
             pRTS && (pRTS->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]));
             if (pRTS) pRTS->SetTextRendererMode(NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]));
+            if (pRTS) pRTS->SetVsFilterCompatibilityMode(NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]));
+            if (pRTS) pRTS->SetLibassRenderOptions(GetLibassRenderOptions());
             pRTS && (pRTS->m_csri_context.m_loader = m_csri_loader);
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
@@ -2263,38 +2291,19 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
             }
             pRTS->SetForceDefaultStyle(m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]);
             if (pRTS->m_ass_context.m_assloaded) {
-                if (pSubStream != m_curSubStream) {
-                    if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                        pRTS->reserved_styles.clear();
-                        POSITION pos = pRTS->m_styles.GetStartPosition();
-                        while (pos) {
-                            CSTSStyleMap::CPair *pair = pRTS->m_styles.GetNext(pos);
-                            detect_style_changes(&m_defStyle, pair->m_value, pair->m_key.GetString(), pRTS->reserved_styles);
-                        }
-
-                        detect_style_changes(nullptr, &m_defStyle, nullptr, pRTS->styles_overrides);
+                // Always derive the full set of edits from the original styles.
+                // A toggle or track rebuild must not lose earlier property edits.
+                std::vector<CStringA> overrides;
+                if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
+                    detect_style_changes(nullptr, &m_defStyle, nullptr, overrides);
+                } else {
+                    for (const auto& original : pRTS->m_original_styles) {
+                        STSStyle* current;
+                        if (pRTS->m_styles.Lookup(original.first, current))
+                            detect_style_changes(&original.second, current, original.first, overrides);
                     }
                 }
-
-                std::vector<CStringA> styles_overrides;
-
-                if (pRTS->styles_overrides.size()) {
-                    styles_overrides.swap(pRTS->styles_overrides);
-                }
-                else if (!m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                    styles_overrides.swap(pRTS->reserved_styles);
-                }
-
-                if (styles_overrides.size()) {
-                    std::unique_ptr<char *[]> tmp = std::make_unique<char *[]>(styles_overrides.size() + 1);
-                    for (size_t i = 0; i < styles_overrides.size(); ++i)
-                        tmp[i] = const_cast<char *>(styles_overrides[i].GetString());
-                    tmp[styles_overrides.size()] = NULL;
-                    pRTS->m_ass_context.StopPreRendering();
-                    pRTS->m_last_frame.Release();
-                    ass_set_style_overrides(pRTS->m_ass_context.m_ass.get(), tmp.get());
-                    ass_process_force_style(pRTS->m_ass_context.m_track.get());
-                }
+                pRTS->m_ass_context.SetExtraStyleOverrides(std::move(overrides));
             }
 
             pRTS->m_ePARCompensationType = CSimpleTextSubtitle::EPCTDisabled;
@@ -2760,6 +2769,9 @@ void XySubFilter::AddSubStream(ISubStream* pSubStream)
 {
     XY_LOG_INFO(pSubStream);
     CAutoLock cAutolock(&m_csFilter);
+	if (auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream)) {
+		rts->SetLibassRenderOptions(GetLibassRenderOptions());
+	}
 
     POSITION pos = m_pSubStreams.Find(pSubStream);
     if(!pos)
@@ -2778,6 +2790,8 @@ void XySubFilter::AddSubStream(ISubStream* pSubStream)
         auto pin = DEBUG_NEW SubtitleInputPin2(this, m_pLock, &m_csFilter, &hr);
         pin->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
         pin->m_text_renderer_mode = NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
+        pin->m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+        pin->m_libass_options = GetLibassRenderOptions();
         pin->m_csri_loader = m_csri_loader;
         m_pSubtitleInputPin.Add(pin);
     }

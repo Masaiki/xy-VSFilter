@@ -17,6 +17,40 @@
 
 using namespace std;
 
+namespace
+{
+BYTE MultiplyModCoverage(BYTE coverage, BYTE color_alpha)
+{
+    return static_cast<BYTE>((static_cast<unsigned>(coverage) * color_alpha + 32) >> 6);
+}
+
+void BlendPackedPixel(DWORD* destination, DWORD color, BYTE alpha)
+{
+    const int inverse_alpha = 256 - alpha;
+    const int source_alpha = alpha + 1;
+    *destination =
+        ((((*destination & 0x00ff00ff) * inverse_alpha
+            + (color & 0x00ff00ff) * source_alpha) & 0xff00ff00) >> 8)
+        | ((((*destination & 0x0000ff00) * inverse_alpha
+            + (color & 0x0000ff00) * source_alpha) & 0x00ff0000) >> 8)
+        | ((((*destination >> 8) & 0x00ff0000) * inverse_alpha) & 0xff000000);
+}
+
+void BlendPlanarPixel(BYTE* destination_a, BYTE* destination_y,
+    BYTE* destination_u, BYTE* destination_v, DWORD color, BYTE alpha)
+{
+    const int inverse_alpha = 256 - alpha;
+    const int source_alpha = alpha + 1;
+    *destination_y = static_cast<BYTE>(
+        (*destination_y * inverse_alpha + ((color >> 16) & 0xff) * source_alpha) >> 8);
+    *destination_u = static_cast<BYTE>(
+        (*destination_u * inverse_alpha + ((color >> 8) & 0xff) * source_alpha) >> 8);
+    *destination_v = static_cast<BYTE>(
+        (*destination_v * inverse_alpha + (color & 0xff) * source_alpha) >> 8);
+    *destination_a = static_cast<BYTE>((*destination_a * inverse_alpha) >> 8);
+}
+}
+
 //////////////////////////////////////////////////////////////////////////
 //
 // DrawItem
@@ -49,13 +83,21 @@ CRectCoor2 DrawItem::GetDirtyRect()
 
 CRectCoor2 DrawItem::Draw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect )
 {
+    if (draw_item.mod_paint_source) {
+        return ModPaintDraw(bitmap, draw_item, clip_rect);
+    }
 
     // PF 20180411 disable use_addition=true for planar
     // because bitmap->type == XyBitmap::PLANNA is not supported and
     // asserts FATAL in AdditionDraw (use case: Avisynth TextSub plugin for YV12)
     bool PLANAR = (bitmap->type == XyBitmap::PLANNA);
 
-    return !PLANAR && draw_item.use_addition_draw ? AdditionDraw(bitmap, draw_item, clip_rect) 
+    // VSFilterMod composites each item with the normal alpha path.  The xy
+    // AdditionDraw overlap optimization changes layer ordering/coverage and
+    // must not be reused for MOD compatibility items.
+    return !PLANAR && draw_item.use_addition_draw
+        && !draw_item.vsfilter_mod_compatibility
+        ? AdditionDraw(bitmap, draw_item, clip_rect)
                                        : AlphaBltDraw(bitmap, draw_item, clip_rect);
 }
 
@@ -74,7 +116,112 @@ CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const 
         &result);
 
     Rasterizer::Draw(bitmap, overlay, result, alpha.get(),
-        draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody, draw_item.fBorder);
+        draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody,
+        draw_item.fBorder);
+    return result;
+}
+
+CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
+    const CRectCoor2& clip_rect)
+{
+    CRect result;
+    SharedPtrGrayImage2 alpha_mask;
+    draw_item.clipper->Paint(&alpha_mask);
+
+    SharedPtrOverlay overlay;
+    ASSERT(draw_item.overlay_paint_machine);
+    draw_item.overlay_paint_machine->Paint(&overlay);
+
+    const SharedPtrByte& coverage = Rasterizer::CompositeModAlphaMask(
+        overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
+        draw_item.xsub, draw_item.ysub,
+        draw_item.fBody, draw_item.fBorder, &result);
+    if (!coverage || result.IsRectEmpty() || !bitmap) {
+        return result;
+    }
+
+    const int overlay_x = (draw_item.xsub + overlay->mOffsetX + 4) >> 3;
+    const int overlay_y = (draw_item.ysub + overlay->mOffsetY + 4) >> 3;
+    const int xo = result.left - overlay_x;
+    const int yo = result.top - overlay_y;
+    const int width = result.Width();
+    const int height = result.Height();
+    const BYTE* source = coverage.get() + overlay->mOverlayPitch * yo + xo;
+    const bool single_layer = draw_item.switchpts[1] == 0xffffffff;
+    const int switch_x = static_cast<int>(draw_item.switchpts[3]);
+    const int subpixel_x = draw_item.xsub & 7;
+    const int subpixel_y = draw_item.ysub & 7;
+    const int mod_gradient_width = overlay->mVsFilterModGradientWidth > 0
+        ? overlay->mVsFilterModGradientWidth
+        : overlay->mOverlayWidth;
+    const int mod_gradient_height = overlay->mVsFilterModGradientHeight > 0
+        ? overlay->mVsFilterModGradientHeight
+        : overlay->mOverlayHeight;
+    const int mod_overlay_x = (draw_item.xsub
+        + overlay->mVsFilterModGradientOffsetX + 4) >> 3;
+    const int mod_overlay_y = (draw_item.ysub
+        + overlay->mVsFilterModGradientOffsetY + 4) >> 3;
+    const int mod_bottom = mod_overlay_y + mod_gradient_height;
+    // The output bitmap may cover only a dirty tile. VSFilterMod's gradient and
+    // image coordinates are clipped by the subtitle clip, not by that transient
+    // destination tile, so keep paint coordinates stable across partial draws.
+    const int mod_visible_bottom = min(mod_bottom, draw_item.clip_rect.bottom);
+    const int mod_y_offset = max(0, mod_visible_bottom - result.bottom);
+    const int image_clip_diff = max(0, mod_bottom - mod_visible_bottom);
+
+    ASSERT(result.left >= bitmap->x && result.top >= bitmap->y
+        && result.right <= bitmap->x + bitmap->w
+        && result.bottom <= bitmap->y + bitmap->h);
+
+    if (bitmap->type == XyBitmap::PLANNA) {
+        const int destination_offset = bitmap->pitch * (result.top - bitmap->y)
+            + result.left - bitmap->x;
+        BYTE* destination_a = bitmap->plans[0] + destination_offset;
+        BYTE* destination_y = bitmap->plans[1] + destination_offset;
+        BYTE* destination_u = bitmap->plans[2] + destination_offset;
+        BYTE* destination_v = bitmap->plans[3] + destination_offset;
+        for (int row = 0; row < height; ++row) {
+            const int paint_y = height - row - 1 + mod_y_offset;
+            for (int column = 0; column < width; ++column) {
+                const int paint_x = result.left - mod_overlay_x + column;
+                const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
+                const DWORD color = draw_item.mod_paint_source->GetColor(
+                    layer, paint_x, paint_y, mod_gradient_width,
+                    mod_gradient_height, subpixel_x, subpixel_y,
+                    image_clip_diff);
+                const BYTE alpha = MultiplyModCoverage(source[column],
+                    static_cast<BYTE>(color >> 24));
+                BlendPlanarPixel(&destination_a[column], &destination_y[column],
+                    &destination_u[column], &destination_v[column], color, alpha);
+            }
+            source += overlay->mOverlayPitch;
+            destination_a += bitmap->pitch;
+            destination_y += bitmap->pitch;
+            destination_u += bitmap->pitch;
+            destination_v += bitmap->pitch;
+        }
+    } else {
+        const int destination_offset = bitmap->pitch * (result.top - bitmap->y)
+            + (result.left - bitmap->x) * 4;
+        BYTE* destination_row = bitmap->plans[0] + destination_offset;
+        for (int row = 0; row < height; ++row) {
+            DWORD* destination = reinterpret_cast<DWORD*>(destination_row);
+            const int paint_y = height - row - 1 + mod_y_offset;
+            for (int column = 0; column < width; ++column) {
+                const int paint_x = result.left - mod_overlay_x + column;
+                const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
+                const DWORD color = draw_item.mod_paint_source->GetColor(
+                    layer, paint_x, paint_y, mod_gradient_width,
+                    mod_gradient_height, subpixel_x, subpixel_y,
+                    image_clip_diff);
+                const BYTE alpha = MultiplyModCoverage(source[column],
+                    static_cast<BYTE>(color >> 24));
+                BlendPackedPixel(&destination[column], color, alpha);
+            }
+            source += overlay->mOverlayPitch;
+            destination_row += bitmap->pitch;
+        }
+    }
     return result;
 }
 
@@ -99,7 +246,9 @@ CRectCoor2 DrawItem::AdditionDraw( XyBitmap *bitmap, DrawItem& draw_item, const 
 }
 
 DrawItem* DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_paint_machine, const CRect& clipRect,
-    const SharedPtrCClipperPaintMachine &clipper, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder )
+    const SharedPtrCClipperPaintMachine &clipper, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder,
+    const SharedPtrConstModPaintSource& mod_paint_source,
+    bool vsfilter_mod_compatibility )
 {
     DrawItem* result              = DEBUG_NEW DrawItem();
     result->overlay_paint_machine = overlay_paint_machine;
@@ -111,6 +260,8 @@ DrawItem* DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_
     memcpy(result->switchpts, switchpts, sizeof(result->switchpts));
     result->fBody   = fBody;
     result->fBorder = fBorder;
+    result->vsfilter_mod_compatibility = vsfilter_mod_compatibility;
+    result->mod_paint_source = mod_paint_source;
 
     result->use_addition_draw = false;
 
@@ -189,6 +340,42 @@ void CreateDrawItemExTree( CompositeDrawItemListList& input,
     XyRectExList *out_rect_ex_list );
 void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, XyRectExList& rect_ex_list );
 
+static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
+    CAtlArray<GroupedDrawItems>& output)
+{
+    CompositeDrawItemExTree tree;
+    XyRectExList rects;
+    CreateDrawItemExTree(input, &tree, &rects);
+    DecideDrawMethod(input, rects);
+    XyRectExList grouped;
+    MergeRects(rects, &grouped);
+    output.SetCount(grouped.GetCount());
+    POSITION pos = grouped.GetHeadPosition();
+    for (int id = 0; pos; ++id) {
+        XyRectEx& rect = grouped.GetNext(pos);
+        output[id].clip_rect = rect;
+        POSITION item_pos = rect.item_ex_list->GetHeadPosition();
+        while (item_pos) {
+            CompositeDrawItemEx* item = rect.item_ex_list->GetNext(item_pos);
+            if (item->rect_id_list.GetTail() != id) item->rect_id_list.AddTail(id);
+        }
+    }
+    for (unsigned i = 0; i < tree.GetCount(); ++i) {
+        CompositeDrawItemExVec& items = tree[i];
+        for (int layer = 0; layer < 3; ++layer) {
+            for (unsigned j = 0; j < items.GetCount(); ++j) {
+                CompositeDrawItemEx& item = items[j];
+                SharedPtrDrawItem* draw = layer == 0 ? &item.item->shadow
+                    : layer == 1 ? &item.item->outline : &item.item->body;
+                if (!*draw) continue;
+                POSITION item_pos = item.rect_id_list.GetHeadPosition();
+                item.rect_id_list.GetNext(item_pos);
+                while (item_pos) output[item.rect_id_list.GetNext(item_pos)].draw_item_list.AddTail(*draw);
+            }
+        }
+    }
+}
+
 void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList )
 {
     if (!output)
@@ -197,79 +384,8 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     }
     *output = NULL;
 
-    CompositeDrawItemExTree draw_item_ex_tree;
-    XyRectExList rect_ex_list;
-    CreateDrawItemExTree(compDrawItemListList, &draw_item_ex_tree, &rect_ex_list);
-
-    //fix subpixel gap whenever possible
-    DecideDrawMethod(compDrawItemListList, rect_ex_list);
-
-    XyRectExList grouped_rect_exs;
-    MergeRects(rect_ex_list, &grouped_rect_exs);
-
     CAtlArray<GroupedDrawItems> grouped_draw_items;
-
-    grouped_draw_items.SetCount(grouped_rect_exs.GetCount());
-
-    POSITION pos = grouped_rect_exs.GetHeadPosition();
-    for(int rect_id=0;pos;rect_id++)
-    {
-        XyRectEx& item = grouped_rect_exs.GetNext(pos);
-        grouped_draw_items.GetAt(rect_id).clip_rect = item;
-        POSITION pos_item = item.item_ex_list->GetHeadPosition();
-        while(pos_item)
-        {
-            CompositeDrawItemEx* draw_item_ex = item.item_ex_list->GetNext(pos_item);
-            if( draw_item_ex->rect_id_list.GetTail() != rect_id )//wipe out repeated item. this safe since the list has a dummy item -1
-                draw_item_ex->rect_id_list.AddTail(rect_id);
-        }
-    }
-    for (unsigned i=0;i<draw_item_ex_tree.GetCount();i++)
-    {
-        CompositeDrawItemExVec &draw_item_ex_vec = draw_item_ex_tree[i];
-        for (unsigned j=0;j<draw_item_ex_vec.GetCount();j++)
-        {
-            CompositeDrawItemEx &draw_item_ex = draw_item_ex_vec[j];
-            if (draw_item_ex.item->shadow)
-            {
-                pos = draw_item_ex.rect_id_list.GetHeadPosition();;
-                draw_item_ex.rect_id_list.GetNext(pos);
-                while(pos)
-                {
-                    int id = draw_item_ex.rect_id_list.GetNext(pos);
-                    grouped_draw_items[id].draw_item_list.AddTail( draw_item_ex.item->shadow );
-                }
-            }
-        }
-        for (unsigned j=0;j<draw_item_ex_vec.GetCount();j++)
-        {
-            CompositeDrawItemEx &draw_item_ex = draw_item_ex_vec[j];
-            if (draw_item_ex.item->outline)
-            {
-                pos = draw_item_ex.rect_id_list.GetHeadPosition();;
-                draw_item_ex.rect_id_list.GetNext(pos);
-                while(pos)
-                {
-                    int id = draw_item_ex.rect_id_list.GetNext(pos);
-                    grouped_draw_items[id].draw_item_list.AddTail( draw_item_ex.item->outline );
-                }
-            }
-        }
-        for (unsigned j=0;j<draw_item_ex_vec.GetCount();j++)
-        {
-            CompositeDrawItemEx &draw_item_ex = draw_item_ex_vec[j];
-            if (draw_item_ex.item->body)
-            {
-                pos = draw_item_ex.rect_id_list.GetHeadPosition();;
-                draw_item_ex.rect_id_list.GetNext(pos);
-                while(pos)
-                {
-                    int id = draw_item_ex.rect_id_list.GetNext(pos);
-                    grouped_draw_items[id].draw_item_list.AddTail( draw_item_ex.item->body );
-                }
-            }
-        }
-    }
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
 
     XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
 
@@ -280,6 +396,42 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     {
         grouped_draw_items[i].Draw(&(sub_render_frame.m_bitmaps.GetAt(i)), &(sub_render_frame.m_bitmap_ids.GetAt(i)));
     }
+}
+
+void CompositeDrawItem::DrawDirect(SubPicDesc& target,
+    CompositeDrawItemListList& compDrawItemListList)
+{
+    if (!target.bits || target.bpp != 32 || target.w <= 0 || target.h <= 0) {
+        return;
+    }
+
+    CAtlArray<GroupedDrawItems> grouped_draw_items;
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
+
+    // Draw into the caller's RGB32 surface.  The normal frame path first
+    // renders onto an opaque-black premultiplied bitmap and then performs a
+    // second rounded blend in AlphaBltPack; VSFilterMod's CSRI path blends
+    // directly into the supplied BGR surface.  Keeping the destination here
+    // makes the MOD path use the same per-pixel operation and avoids losing
+    // low-alpha tails in the second blend.
+    XyBitmap direct;
+    direct.type = XyBitmap::PACK;
+    direct.x = 0;
+    direct.y = 0;
+    direct.w = target.w;
+    direct.h = target.h;
+    direct.pitch = target.pitch;
+    direct.bpp = target.bpp;
+    direct.bits = target.bits;
+    direct.plans[0] = target.bits;
+
+    for (unsigned i = 0; i < grouped_draw_items.GetCount(); ++i) {
+        grouped_draw_items[i].DrawDirect(&direct);
+    }
+
+    // XyBitmap owns its allocation by default; this wrapper points into the
+    // caller-owned CSRI frame and must not release it in its destructor.
+    direct.bits = NULL;
 }
 
 void CreateDrawItemExTree( CompositeDrawItemListList& input,
@@ -646,6 +798,18 @@ void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identi
         bitmap_cache->UpdateCache(pos);
     }
     *bitmap_identity_num  = key_id;
+}
+
+void GroupedDrawItems::DrawDirect(XyBitmap* bitmap)
+{
+    if (!bitmap) {
+        return;
+    }
+    POSITION pos = draw_item_list.GetHeadPosition();
+    while (pos) {
+        DrawItem& item = *draw_item_list.GetNext(pos);
+        DrawItem::Draw(bitmap, item, clip_rect);
+    }
 }
 
 void GroupedDrawItems::CreateHashKey(GroupedDrawItemsHashKey *key)
