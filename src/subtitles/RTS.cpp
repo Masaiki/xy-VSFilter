@@ -1892,6 +1892,7 @@ bool CRenderedTextSubtitle::Init( const CRectCoor2& video_rect, const CRectCoor2
 
 void CRenderedTextSubtitle::Deinit()
 {
+    m_last_frame.Release();
     POSITION pos = m_subtitleCacheEntry.GetHeadPosition();
     while(pos)
     {
@@ -2999,7 +3000,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     if(sub->m_effects[EF_ORG] && (sub->m_effects[EF_MOVE] || sub->m_effects[EF_BANNER] || sub->m_effects[EF_SCROLL]))
         sub->m_fAnimated = true;
     sub->m_scrAlignment = abs(sub->m_scrAlignment);
-    STSEntry stse = m_entries.GetAt(entry);
+    const STSEntry& stse = m_entries.GetAt(entry);
     CRect marginRect = stse.marginRect;
     if(marginRect.left   == 0) marginRect.left   = orgstss.marginRect.get().left;
     if(marginRect.top    == 0) marginRect.top    = orgstss.marginRect.get().top;
@@ -3172,13 +3173,6 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
 
 struct LSub {int idx, layer, readorder;};
 
-static int lscomp(const void* ls1, const void* ls2)
-{
-    int ret = ((LSub*)ls1)->layer - ((LSub*)ls2)->layer;
-    if(!ret) ret = ((LSub*)ls1)->readorder - ((LSub*)ls2)->readorder;
-    return(ret);
-}
-
 HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubtitle2List *outputSub2List )
 {
     TRACE_RENDERER_REQUEST("Begin search subtitle segment");
@@ -3207,22 +3201,28 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
     }
     m_sla.AdvanceToSegment(segment, stss->subs);
     TRACE_RENDERER_REQUEST("Begin copy LSub. subs.size:"<<stss->subs.GetCount());
+    const int sub_count = static_cast<int>(stss->subs.GetCount());
     CAtlArray<LSub> subs;
-    for(int i = 0, j = stss->subs.GetCount(); i < j; i++)
+    subs.SetCount(sub_count);
+    for(int i = 0; i < sub_count; i++)
     {
-        LSub ls;
-        ls.idx       = stss->subs[i];
-        ls.layer     = m_entries.GetAt(stss->subs[i]).layer;
-        ls.readorder = m_entries.GetAt(stss->subs[i]).readorder;
-        subs.Add(ls);
+        const int sub_idx = stss->subs[i];
+        const STSEntry& entry_ref = m_entries.GetAt(sub_idx);
+        LSub& ls = subs[i];
+        ls.idx       = sub_idx;
+        ls.layer     = entry_ref.layer;
+        ls.readorder = entry_ref.readorder;
     }
     TRACE_RENDERER_REQUEST("Begin sort LSub.");
-    qsort(subs.GetData(), subs.GetCount(), sizeof(LSub), lscomp);
+    std::sort(subs.GetData(), subs.GetData() + sub_count, [](const LSub& a, const LSub& b) {
+        if (a.layer != b.layer) return a.layer < b.layer;
+        return a.readorder < b.readorder;
+    });
     TRACE_RENDERER_REQUEST("Begin parse subs.");
-    for(int i = 0, j = subs.GetCount(); i < j; i++)
+    for(int i = 0, j = sub_count; i < j; i++)
     {
         int entry = subs[i].idx;
-        STSEntry stse = m_entries.GetAt(entry);
+        const STSEntry& stse = m_entries.GetAt(entry);
         {
             int start = TranslateStart(entry, fps);
             m_time    = t - start;
@@ -3418,12 +3418,16 @@ static __forceinline void ayuv_planar_mix_c(
     DWORD ayuv)
 {
     const uint8_t colorA = (ayuv >> 24) & 0xFF;
+    if (w <= 0 || colorA == 0)
+        return;
     const uint8_t colorY = (ayuv >> 16) & 0xFF;
     const uint8_t colorU = (ayuv >> 8) & 0xFF;
     const uint8_t colorV = ayuv & 0xFF;
 
     for (int x = 0; x < w; ++x)
     {
+        if (alpha[x] == 0)
+            continue;
         uint8_t &destA = *(dst_a + x), &destY = *(dst_y + x), &destU = *(dst_u + x), &destV = *(dst_v + x);
 
         uint8_t srcA = div_255_fast_v2(alpha[x] * colorA);
@@ -3491,6 +3495,8 @@ static __forceinline void ayuv_planar_mix_sse2(
     ASSERT((w & 15) == 0);
 
     const uint8_t colorA = (ayuv >> 24) & 0xFF;
+    if (w <= 0 || colorA == 0)
+        return;
     const uint8_t colorY = (ayuv >> 16) & 0xFF;
     const uint8_t colorU = (ayuv >> 8) & 0xFF;
     const uint8_t colorV = ayuv & 0xFF;
@@ -3508,6 +3514,8 @@ static __forceinline void ayuv_planar_mix_sse2(
     for (int x = 0; x < w; x += 16)
     {
         __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(alpha + x));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
         __m128i a_lo = _mm_unpacklo_epi8(a, zero);
         __m128i a_hi = _mm_unpackhi_epi8(a, zero);
 
@@ -3628,6 +3636,9 @@ static __forceinline __m128i packed_pix_mix_sse2(const __m128i &dst,
 template <bool InvertedAlpha>
 static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int w, DWORD color)
 {
+    if (w <= 0 || (color >> 24) == 0)
+        return;
+
     __m128i c_r = _mm_set1_epi32((color & 0xFF0000));
     __m128i c_g = _mm_set1_epi32((color & 0xFF00) << 8);
     __m128i c_b = _mm_set1_epi32((color & 0xFF) << 16);
@@ -3636,16 +3647,16 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
     __m128i zero = _mm_setzero_si128();
 
     __m128i ones = _mm_set1_epi16(0x1);
+    const __m128i all_ones = _mm_cmpeq_epi32(zero, zero);
 
     const BYTE *alpha_end0 = alpha + (w & ~15);
+    const BYTE *alpha_end4 = alpha + (w & ~3);
     const BYTE *alpha_end = alpha + w;
     for (; alpha < alpha_end0; alpha += 16, dst += 16 * 4)
     {
         __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(alpha));
-        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
-        __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16));
-        __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 32));
-        __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 48));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
 
         __m128i a1 = _mm_unpacklo_epi8(a, zero);
         a1 = _mm_add_epi16(a1, ones);
@@ -3658,9 +3669,7 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         a2 = _mm_srli_epi16(a2, 8);
 
         a = _mm_packus_epi16(a1, a2);
-
-        __m128i ra = _mm_cmpeq_epi32(zero, zero);
-        ra = _mm_xor_si128(ra, a);
+        __m128i ra = _mm_xor_si128(all_ones, a);
         a1 = _mm_unpacklo_epi8(ra, a);
         a2 = _mm_unpackhi_epi8(a1, zero);
         a1 = _mm_unpacklo_epi8(a1, zero);
@@ -3673,6 +3682,11 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         a3 = _mm_add_epi16(a3, ones);
         a4 = _mm_add_epi16(a4, ones);
 
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
+        __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16));
+        __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 32));
+        __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 48));
+
         d1 = packed_pix_mix_sse2<InvertedAlpha>(d1, c_r, c_g, c_b, a1);
         d2 = packed_pix_mix_sse2<InvertedAlpha>(d2, c_r, c_g, c_b, a2);
         d3 = packed_pix_mix_sse2<InvertedAlpha>(d3, c_r, c_g, c_b, a3);
@@ -3683,9 +3697,30 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 32), d3);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 48), d4);
     }
+    for (; alpha < alpha_end4; alpha += 4, dst += 4 * 4)
+    {
+        const uint32_t raw4 = *reinterpret_cast<const uint32_t *>(alpha);
+        if (raw4 == 0)
+            continue;
+        __m128i a = _mm_cvtsi32_si128(static_cast<int>(raw4));
+        __m128i a1 = _mm_unpacklo_epi8(a, zero);
+        a1 = _mm_add_epi16(a1, ones);
+        a1 = _mm_mullo_epi16(a1, c_a);
+        a1 = _mm_srli_epi16(a1, 8);
+        a = _mm_packus_epi16(a1, zero);
+        __m128i ra = _mm_xor_si128(all_ones, a);
+        a1 = _mm_unpacklo_epi8(ra, a);
+        a1 = _mm_unpacklo_epi8(a1, zero);
+        a1 = _mm_add_epi16(a1, ones);
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
+        d1 = packed_pix_mix_sse2<InvertedAlpha>(d1, c_r, c_g, c_b, a1);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), d1);
+    }
     DWORD *dst_w = reinterpret_cast<DWORD *>(dst);
     for (; alpha < alpha_end; alpha++, dst_w++)
     {
+        if (*alpha == 0)
+            continue;
         if (!InvertedAlpha) {
             pixmix_sse2(dst_w, color, *alpha);
         } else {
@@ -3944,14 +3979,18 @@ namespace
     void CompositeLibassComponent(XyBitmap &bitmap,
                                   const LibassComponent &component,
                                   const std::vector<LibassTile> &tiles,
-                                  XySubRenderFrameCreater &frame_creater)
+                                  const XySubRenderFrameConfig &cfg)
     {
         for (auto tile_index : component.tile_indices) {
             const ASS_Image &tile = *tiles[tile_index].image;
+            if (tile.w <= 0 || tile.h <= 0 || (tile.color & 0xFF) == 0xFF)
+                continue;
             const int xoff = tile.dst_x - bitmap.x;
             const int yoff = tile.dst_y - bitmap.y;
             const uint32_t argb = (tile.color << 24) ^ (tile.color >> 8) ^ 0xFF000000;
-            const uint32_t color = frame_creater.TransColor(argb);
+            const uint32_t color = XySubRenderFrameCreater::TransColor(cfg, argb);
+            if ((color >> 24) == 0)
+                continue;
 
             for (int y = 0; y < tile.h; ++y) {
                 const BYTE *alpha = tile.bitmap + y * tile.stride;
@@ -3973,6 +4012,96 @@ namespace
             }
         }
     }
+}
+
+XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
+                                        const XySubRenderFrameConfig& cfg,
+                                        int max_bitmap_count,
+                                        __int64 rt)
+{
+    if (!img) {
+        return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 0);
+    }
+
+    const XyColorSpace color_space = cfg.xy_color_space;
+    const bool inverted_alpha = (color_space != XY_CS_ARGB_F);
+
+    if (max_bitmap_count > 1) {
+        const std::vector<LibassTile> tiles = CollectLibassTiles(img, color_space);
+        std::vector<LibassComponent> components = FindOverlapComponents(tiles);
+        MergeComponentsToLimit(components, static_cast<size_t>(max_bitmap_count));
+
+        XySubRenderFrame *sub_render_frame =
+            XySubRenderFrameCreater::NewXySubRenderFrame(cfg, static_cast<UINT>(components.size()));
+
+        for (size_t component_index = 0; component_index < components.size(); ++component_index) {
+            const LibassComponent &component = components[component_index];
+            const RECT allocation_rect =
+                NormalizeLibassAllocationRect(component.allocation_rect, color_space);
+            XyBitmap *bitmap = XySubRenderFrameCreater::CreateBitmap(
+                cfg, allocation_rect, inverted_alpha);
+            sub_render_frame->m_bitmaps.GetAt(component_index).reset(bitmap);
+            sub_render_frame->m_bitmap_ids.GetAt(component_index) = static_cast<int>(rt + component_index);
+
+            if (color_space == XY_CS_AYUV_PLANAR) {
+                CompositeLibassComponent<true, true>(*bitmap, component, tiles, cfg);
+            } else if (color_space == XY_CS_ARGB_F) {
+                CompositeLibassComponent<false, false>(*bitmap, component, tiles, cfg);
+            } else {
+                CompositeLibassComponent<false, true>(*bitmap, component, tiles, cfg);
+            }
+        }
+        return sub_render_frame;
+    }
+
+    RECT clip_rect = {};
+    for (auto i = img; i != nullptr; i = i->next) {
+        RECT rect1 = clip_rect;
+        RECT rect2 = { i->dst_x, i->dst_y, i->dst_x + i->w, i->dst_y + i->h };
+        UnionRect(&clip_rect, &rect1, &rect2);
+    }
+    clip_rect = NormalizeLibassAllocationRect(clip_rect, color_space);
+
+    XySubRenderFrame *sub_render_frame = XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 1);
+    XyBitmap *tmp = XySubRenderFrameCreater::CreateBitmap(cfg, clip_rect, inverted_alpha);
+    sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
+    sub_render_frame->m_bitmap_ids.GetAt(0) = static_cast<int>(rt);
+
+    for (auto i = img; i != nullptr; i = i->next) {
+        if (i->w <= 0 || i->h <= 0 || (i->color & 0xFF) == 0xFF)
+            continue;
+        const uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
+        const uint32_t color = XySubRenderFrameCreater::TransColor(cfg, argb);
+        if ((color >> 24) == 0)
+            continue;
+
+        if (color_space == XY_CS_AYUV_PLANAR) {
+            const int w0 = i->w & ~15;
+            for (int y = 0; y < i->h; ++y) {
+                const int rowOffset = (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left);
+                BYTE *dstA = tmp->plans[0] + rowOffset;
+                BYTE *dstY = tmp->plans[1] + rowOffset;
+                BYTE *dstU = tmp->plans[2] + rowOffset;
+                BYTE *dstV = tmp->plans[3] + rowOffset;
+                const BYTE *alpha = i->bitmap + y * i->stride;
+                ayuv_planar_mix_sse2(dstA, dstY, dstU, dstV, alpha, w0, color);
+                ayuv_planar_mix_c(dstA + w0, dstY + w0, dstU + w0, dstV + w0, alpha + w0, i->w - w0, color);
+            }
+        } else if (color_space == XY_CS_ARGB_F) {
+            for (int y = 0; y < i->h; ++y) {
+                auto dst = reinterpret_cast<uint8_t *>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left) * 4);
+                auto alpha = i->bitmap + y * i->stride;
+                packed_pix_mix_sse2<false>(dst, alpha, i->w, color);
+            }
+        } else {
+            for (int y = 0; y < i->h; ++y) {
+                auto dst = reinterpret_cast<uint8_t *>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left) * 4);
+                auto alpha = i->bitmap + y * i->stride;
+                packed_pix_mix_sse2<true>(dst, alpha, i->w, color);
+            }
+        }
+    }
+    return sub_render_frame;
 }
 
 STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame, int spd_type,
@@ -4089,6 +4218,14 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             m_ass_context.m_assfontloaded = true;
         }
 
+        const XySubRenderFrameConfig cfg = render_frame_creater->SnapshotConfig(
+            color_space, cvideo_rect, subtitle_target_rect);
+        AssFrame frame = m_ass_context.QueueFrame(cfg, original_video_size, m_max_bitmap_count, rt, fps, true);
+        if (frame.valid()) {
+            (*subRenderFrame = frame.get())->AddRef();
+            return S_OK;
+        }
+
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);
         ass_set_frame_size(m_ass_context.m_renderer.get(), subtitle_target_rect.right-subtitle_target_rect.left, subtitle_target_rect.bottom-subtitle_target_rect.top);
 
@@ -4100,138 +4237,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             return S_OK;
         }
 
-        if (!img) {
-            XySubRenderFrame* sub_render_frame = render_frame_creater->NewXySubRenderFrame(0);
-            m_last_frame = sub_render_frame;
-            (*subRenderFrame = sub_render_frame)->AddRef();
-
-            return S_OK;
-        }
-
-        // When uploading multiple bitmaps is allowed, group overlapping tiles into components and
-        // upload a bitmap for each component to reduce the total bitmap size needed to be uploaded.
-        if (m_max_bitmap_count > 1) {
-            const std::vector<LibassTile> tiles = CollectLibassTiles(img, color_space);
-            std::vector<LibassComponent> components = FindOverlapComponents(tiles);
-            MergeComponentsToLimit(components, static_cast<size_t>(m_max_bitmap_count));
-
-            XySubRenderFrame *sub_render_frame =
-                render_frame_creater->NewXySubRenderFrame(static_cast<UINT>(components.size()));
-
-            for (size_t component_index = 0; component_index < components.size(); ++component_index) {
-                const LibassComponent &component = components[component_index];
-                const RECT allocation_rect =
-                    NormalizeLibassAllocationRect(component.allocation_rect, color_space);
-                XyBitmap *bitmap = render_frame_creater->CreateBitmap(
-                    allocation_rect, color_space != XY_CS_ARGB_F);
-                sub_render_frame->m_bitmaps.GetAt(component_index).reset(bitmap);
-                sub_render_frame->m_bitmap_ids.GetAt(component_index) = rt + component_index;
-
-                if (color_space == XY_CS_AYUV_PLANAR) {
-                    CompositeLibassComponent<true, true>(
-                        *bitmap, component, tiles, *render_frame_creater);
-                } else if (color_space == XY_CS_ARGB_F) {
-                    CompositeLibassComponent<false, false>(
-                        *bitmap, component, tiles, *render_frame_creater);
-                } else {
-                    CompositeLibassComponent<false, true>(
-                        *bitmap, component, tiles, *render_frame_creater);
-                }
-            }
-
-            m_last_frame = sub_render_frame;
-            (*subRenderFrame = sub_render_frame)->AddRef();
-
-            return S_OK;
-        }
-
-        RECT clip_rect = {};
-        for (auto i = img; i != nullptr; i = i->next)
-        {
-            RECT rect1 = clip_rect;
-            RECT rect2 = { i->dst_x, i->dst_y, i->dst_x + i->w, i->dst_y + i->h };
-            UnionRect(&clip_rect, &rect1, &rect2);
-        }
-
-        clip_rect = NormalizeLibassAllocationRect(clip_rect, color_space);
-
-        XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-        XySubRenderFrame *sub_render_frame = render_frame_creater->NewXySubRenderFrame(1);
-        XyBitmap *tmp = XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(
-            clip_rect, color_space != XY_CS_ARGB_F);
-        sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
-        sub_render_frame->m_bitmap_ids.GetAt(0) = rt;
-
-        switch (color_space)
-        {
-        case XY_CS_ARGB_F:
-            for (auto i = img; i != nullptr; i = i->next) {
-                uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-                argb = render_frame_creater->TransColor(argb);
-                for (int y = 0; y < i->h; ++y)
-                {
-                    auto dst = reinterpret_cast<uint8_t *>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left)*4);
-                    auto alpha = i->bitmap + y * i->stride;
-                    packed_pix_mix_sse2<false>(dst, alpha, i->w, argb);
-                }
-            }
-            break;
-        case XY_CS_AYUV_PLANAR:
-            for (auto i = img; i != nullptr; i = i->next) {
-                uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-                uint32_t ayuv = render_frame_creater->TransColor(argb);
-                for (int y = 0; y < i->h; ++y)
-                {
-                    int rowOffset = (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left);
-                    BYTE *dstA = tmp->plans[0] + rowOffset;
-                    BYTE *dstY = tmp->plans[1] + rowOffset;
-                    BYTE *dstU = tmp->plans[2] + rowOffset;
-                    BYTE *dstV = tmp->plans[3] + rowOffset;
-                    const BYTE *alpha = i->bitmap + y * i->stride;
-
-                    int w0 = i->w & ~15;
-                    ayuv_planar_mix_sse2(dstA, dstY, dstU, dstV, alpha, w0, ayuv);
-                    ayuv_planar_mix_c(dstA+w0, dstY+w0, dstU+w0, dstV+w0, alpha+w0, i->w-w0, ayuv);
-                }
-            }
-            break;
-        case XY_CS_ARGB:
-            for (auto i = img; i != nullptr; i = i->next) {
-                uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-                argb = render_frame_creater->TransColor(argb);
-                for (int y = 0; y < i->h; ++y)
-                {
-                    auto dst = reinterpret_cast<uint8_t *>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left) * 4);
-                    auto alpha = i->bitmap + y * i->stride;
-                    packed_pix_mix_sse2<true>(dst, alpha, i->w, argb);
-                }
-            }
-            break;
-        case XY_CS_AYUV:
-            for (auto i = img; i != nullptr; i = i->next) {
-                uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-                uint32_t ayuv = render_frame_creater->TransColor(argb);
-                for (int y = 0; y < i->h; ++y)
-                {
-                    auto dst = reinterpret_cast<uint8_t*>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left) * 4);
-                    auto alpha = i->bitmap + y * i->stride;
-                    packed_pix_mix_sse2<true>(dst, alpha, i->w, ayuv);
-                }
-            }
-            break;
-        case XY_CS_AUYV:
-            for (auto i = img; i != nullptr; i = i->next) {
-                uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-                uint32_t auyv = render_frame_creater->TransColor(argb);
-                for (int y = 0; y < i->h; ++y)
-                {
-                    auto dst = reinterpret_cast<uint8_t*>(tmp->plans[0] + (i->dst_y + y - clip_rect.top) * tmp->pitch + (i->dst_x - clip_rect.left) * 4);
-                    auto alpha = i->bitmap + y * i->stride;
-                    packed_pix_mix_sse2<true>(dst, alpha, i->w, auyv);
-                }
-            }
-            break;
-        }
+        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, rt);
         m_last_frame = sub_render_frame;
         (*subRenderFrame = sub_render_frame)->AddRef();
 

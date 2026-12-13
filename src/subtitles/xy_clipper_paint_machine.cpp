@@ -12,23 +12,30 @@
 
 void CClipperPaintMachine::Paint(SharedPtrGrayImage2 *output)
 {
-    ASSERT(output);
-    if (m_clipper!=NULL)
+    if (!m_painted)
     {
-        ClipperAlphaMaskCacheKey key(m_clipper);
-        key.UpdateHashValue();
-        ClipperAlphaMaskMruCache * cache = CacheManager::GetClipperAlphaMaskMruCache();
-        POSITION pos = cache->Lookup(key);
-        if( pos!=NULL )
+        if (m_clipper!=NULL)
         {
-            *output = cache->GetAt(pos);
-            cache->UpdateCache(pos);
+            ClipperAlphaMaskCacheKey key(m_clipper);
+            key.UpdateHashValue();
+            ClipperAlphaMaskMruCache * cache = CacheManager::GetClipperAlphaMaskMruCache();
+            POSITION pos = cache->Lookup(key);
+            if( pos!=NULL )
+            {
+                m_alpha_mask = cache->GetAt(pos);
+                cache->UpdateCache(pos);
+            }
+            else
+            {
+                m_alpha_mask.reset(m_clipper->Paint());
+                cache->UpdateCache(key, m_alpha_mask);
+            }
         }
-        else
-        {
-            (*output).reset(m_clipper->Paint());
-            cache->UpdateCache(key, *output);
-        }
+        m_painted = true;
+    }
+    if (output)
+    {
+        *output = m_alpha_mask;
     }
 }
 

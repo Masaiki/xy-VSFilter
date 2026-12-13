@@ -1364,6 +1364,9 @@ static __forceinline __m128i packed_pix_mix_sse2(const __m128i& dst,
 
 static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int w, DWORD color)
 {
+    if (w <= 0)
+        return;
+
     __m128i c_r = _mm_set1_epi32( (color & 0xFF0000) );
     __m128i c_g = _mm_set1_epi32( (color & 0xFF00)<<8 );
     __m128i c_b = _mm_set1_epi32( (color & 0xFF)<<16 );
@@ -1371,23 +1374,23 @@ static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int 
     __m128i zero = _mm_setzero_si128();
 
     __m128i ones = _mm_set1_epi16(0x1);
+    const __m128i all_ones = _mm_cmpeq_epi32(zero, zero);
 
     const BYTE *alpha_end0 = alpha + (w&~15);
+    const BYTE *alpha_end4 = alpha + (w&~3);
     const BYTE *alpha_end = alpha + w;
     for ( ; alpha<alpha_end0; alpha+=16, dst+=16*4 )
     {
         __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
+
         __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
         __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
         __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
         __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+48));
 
-        __m128i ra;
-#ifdef _DEBUG
-        ra = _mm_setzero_si128();
-#endif // _DEBUG
-        ra = _mm_cmpeq_epi32(ra, ra);
-        ra = _mm_xor_si128(ra, a);
+        __m128i ra = _mm_xor_si128(all_ones, a);
         __m128i a1 = _mm_unpacklo_epi8(ra, a);
         __m128i a2 = _mm_unpackhi_epi8(a1, zero);
         a1 = _mm_unpacklo_epi8(a1, zero);
@@ -1410,9 +1413,25 @@ static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int 
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+32), d3);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+48), d4);
     }
+    for ( ; alpha<alpha_end4; alpha+=4, dst+=4*4 )
+    {
+        const uint32_t raw4 = *reinterpret_cast<const uint32_t*>(alpha);
+        if (raw4 == 0)
+            continue;
+        __m128i a = _mm_cvtsi32_si128(static_cast<int>(raw4));
+        __m128i ra = _mm_xor_si128(all_ones, a);
+        __m128i a1 = _mm_unpacklo_epi8(ra, a);
+        a1 = _mm_unpacklo_epi8(a1, zero);
+        a1 = _mm_add_epi16(a1, ones);
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+        d1 = packed_pix_mix_sse2(d1, c_r, c_g, c_b, a1);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), d1);
+    }
     DWORD * dst_w = reinterpret_cast<DWORD*>(dst);
     for ( ; alpha<alpha_end; alpha++, dst_w++ )
     {
+        if (*alpha == 0)
+            continue;
         pixmix_sse2(dst_w, color, *alpha);
     }
 }
@@ -1545,11 +1564,16 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
 
     __m128i ones = _mm_set1_epi16(0x1);
 
+    if (w <= 0)
+        return;
+
     const BYTE *alpha_end0 = alpha + (w&~15);
     const BYTE *alpha_end = alpha + w;
     for ( ; alpha<alpha_end0; alpha+=16, dst+=16*4 )
     {
         __m128i a  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
         __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
         __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
         __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
@@ -1581,6 +1605,8 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
     DWORD * dst_w = reinterpret_cast<DWORD*>(dst);
     for ( ; alpha<alpha_end; alpha++, dst_w++ )
     {
+        if (*alpha == 0)
+            continue;
         int a = *alpha + 1;
         DWORD r_b = ((_r_b * a)&0xff00ff00)>>8;
         DWORD a_g = ((_f_g * a)&0xff00ff00)>>8;// FF * (*alpha+1) >> 8 = alpha
@@ -1632,11 +1658,7 @@ void AlphaBlt8bppSse2(byte* pY,
     __m128i zero = _mm_setzero_si128();
     __m128i s = _mm_set1_epi16(Y);               //s = c  0  c  0  c  0  c  0  c  0  c  0  c  0  c  0    
 
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi32(ones, ones);
+    __m128i ones = _mm_cmpeq_epi32(zero, zero);
     ones = _mm_srli_epi16(ones, 15);
     ones = _mm_slli_epi16(ones, 8);
 
@@ -1656,7 +1678,13 @@ void AlphaBlt8bppSse2(byte* pY,
             }
             for(; dy < dy_end_mod16; sa+=8, dy+=16)
             {
-                __m128i a = _mm_loadl_epi64((__m128i*)sa);
+                const __m128i a16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sa));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi8(a16, zero)) == 0xFFFF)
+                {
+                    sa += 8;
+                    continue;
+                }
+                __m128i a = a16;
 
                 //Y
                 __m128i d = _mm_load_si128((__m128i*)dy);

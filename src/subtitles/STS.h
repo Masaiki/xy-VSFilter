@@ -237,6 +237,7 @@ public:
     bool Open(CString    fn           , int CharSet, CString name = _T(""));
     bool Open(CTextFile* f            , int CharSet, CString name);
     bool Open(BYTE     * data, int len, int CharSet, CString name);
+    void EnsureLegacyEventsLoaded();
     bool SaveAs(CString fn, exttype et, double fps = -1, CTextFile::enc = CTextFile::DEFAULT_ENCODING);
 
     void Add(CStringW str, bool fUnicode, int start, int end, CString style = CString(_T("Default")), 
@@ -300,7 +301,11 @@ public:
 
     friend bool OpenMicroDVD(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
 private:
+    bool Open(CTextFile* f, int CharSet, CString name, bool defer_events);
     bool CopyStyles(const CSTSStyleMap& styles, bool fAppend = false);
+    bool m_legacy_events_deferred;
+    int  m_deferred_charset;
+    bool m_opening_from_memory;
 
 public:
     IPin* m_pPin;

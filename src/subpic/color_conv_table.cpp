@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "color_conv_table.h"
 #include <string.h>
+#include <mutex>
 
 /************************************
 Formula:
@@ -567,6 +568,7 @@ public:
     ConvMatrix    _conv_matrix;//for YUV to YUV or other complicated conversions
 };
 
+static std::mutex s_conv_mutex;
 ConvFunc s_default_conv_set(ColorConvTable::BT601, ColorConvTable::RANGE_TV);
 
 bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
@@ -754,10 +756,17 @@ ColorConvTable::YuvRangeType ColorConvTable::GetDefaultRangeType()
 
 void ColorConvTable::SetDefaultConvType( YuvMatrixType yuv_type, YuvRangeType range )
 {
+    std::lock_guard<std::mutex> lock(s_conv_mutex);
     if( s_default_conv_set._yuv_type != yuv_type || s_default_conv_set._range_type != range )
     {
         s_default_conv_set.InitConvFunc(yuv_type, range);
     }
+}
+
+ColorConvTable::RgbToYuv ColorConvTable::GetRgbToYuv(bool uyv)
+{
+    std::lock_guard<std::mutex> lock(s_conv_mutex);
+    return uyv ? s_default_conv_set.r8g8b8_to_uyv_func : s_default_conv_set.r8g8b8_to_yuv_func;
 }
 
 DWORD ColorConvTable::Argb2Auyv( DWORD argb )

@@ -16,6 +16,8 @@
 #include "moreuuids.h"
 #include <Mfidl.h>
 #include <evr.h>
+#include <deque>
+#include <thread>
 
 #include "SubFrame.h"
 
@@ -290,6 +292,7 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
 
 XySubFilter::~XySubFilter()
 {
+    StopDelivery();
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
     m_frd.EndThreadEvent.Set();
     CAMThread::Close();
@@ -348,6 +351,7 @@ int XySubFilter::GetPinCount()
 
 STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
 {
+    if (!pGraph) Disconnect();
     CAutoLock cAutoLock(&m_csFilter);
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this)<<" pGraph:"<<(void*)pGraph);
     HRESULT hr = NOERROR;
@@ -433,15 +437,6 @@ STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
     }
     else
     {
-        if (m_consumer)
-        {
-            if (FAILED(m_consumer->Disconnect())) {
-                XY_LOG_ERROR("Failed to disconnect consumer");
-            }
-            m_filter_info_string = m_xy_str_opt[STRING_NAME];
-            CAutoLock cAutoLock(&m_csConsumer);
-            m_consumer = NULL;
-        }
         ::DeleteSystray(&m_hSystrayThread, &m_tbid);
         m_workaround_mpc_hc   = false;
         m_not_first_pause     = false;
@@ -678,6 +673,8 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
                 rts->m_render_backend = backend;
             }
         }
+        m_context_id++;
+        InvalidateSubtitle();
         break;
     }
     case INT_TEXT_RENDERER_MODE:
@@ -1535,6 +1532,81 @@ DWORD XySubFilter::ThreadProc()
 // ISubRenderProvider
 //
 
+// Workers finish out of order. Only this FIFO calls the consumer, without
+// holding any filter or renderer locks. No job retains the provider.
+struct XySubFilter::DeliveryQueue
+{
+    struct Entry {
+        REFERENCE_TIME start, stop;
+        LPVOID context;
+        ULONGLONG context_id;
+        AssFrame pending;
+        CComPtr<IXySubRenderFrame> frame;
+    };
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Entry> entries;
+    bool stopped = false;
+    std::thread thread;
+
+    void Run(CComPtr<ISubRenderConsumer> consumer)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            changed.wait(lock, [&] { return stopped || !entries.empty(); });
+            if (stopped) return;
+            Entry item = std::move(entries.front());
+            entries.pop_front();
+            changed.notify_all();
+            lock.unlock();
+            if (item.pending.valid()) {
+                item.frame = new XySubRenderFrameWrapper2(item.pending.get(), item.context_id);
+            }
+            lock.lock();
+            if (stopped) return;
+            lock.unlock();
+            consumer->DeliverFrame(item.start, item.stop, item.context, item.frame);
+            lock.lock();
+        }
+    }
+
+    bool WaitForSpace()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return stopped || entries.size() < (sizeof(void*) == 8 ? 16 : 4); });
+        return !stopped;
+    }
+
+    void Push(Entry entry)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.push_back(std::move(entry));
+        changed.notify_all();
+    }
+};
+
+void XySubFilter::StopDelivery()
+{
+    std::shared_ptr<DeliveryQueue> queue;
+    {
+        CAutoLock lock(&m_csFilter);
+        queue.swap(m_delivery);
+    }
+    if (!queue) return;
+    {
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        queue->stopped = true;
+        queue->entries.clear();
+        queue->changed.notify_all();
+    }
+    // A consumer can disconnect from inside DeliverFrame.
+    if (queue->thread.get_id() == std::this_thread::get_id())
+        queue->thread.detach();
+    else
+        queue->thread.join();
+}
+
 STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context )
 {
     TRACE_RENDERER_REQUEST_TIMING("Look up subpic for start:"<<start
@@ -1543,10 +1615,19 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 
     HRESULT hr;
 
+    std::shared_ptr<DeliveryQueue> delivery;
+    {
+        CAutoLock lock(&m_csFilter);
+        delivery = m_delivery;
+    }
+    if (delivery && !delivery->WaitForSpace()) return VFW_E_WRONG_STATE;
+
     CComPtr<IXySubRenderFrame> sub_render_frame;
     {
         CAutoLock cAutoLock(&m_csFilter);
 
+        if (!m_consumer || m_disconnect_entered || (delivery && delivery != m_delivery))
+            return VFW_E_WRONG_STATE;
         hr = UpdateParamFromConsumer();
         if (FAILED(hr))
         {
@@ -1562,6 +1643,34 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 
         if(m_sub_provider)
         {
+            auto rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
+#ifndef SUBTITLE_FRAME_DUMP_FILE
+            if (rts && rts->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS &&
+                rts->m_ass_context.CanPreRender() && !m_xy_str_opt[STRING_CONNECTED_CONSUMER].IsEmpty() &&
+                m_xy_str_opt[STRING_CONNECTED_CONSUMER].CompareNoCase(L"XySubFilterConsumer") != 0) {
+                XySubRenderProviderWrapper2::Params params;
+                if (SUCCEEDED(params.Read(this)) && (params.output_rect & params.subtitle_target_rect) == params.output_rect) {
+                    params.output_rect.MoveToXY(0, 0);
+                    auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(
+                        params.use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F, params.output_rect, params.subtitle_target_rect);
+                    AssFrame pending = rts->m_ass_context.QueueFrame(cfg, params.original_video_size,
+                        params.max_bitmap_count, now, params.fps, false);
+                    if (pending.valid()) {
+                        if (!m_delivery) {
+                            auto queue = std::make_shared<DeliveryQueue>();
+                            queue->thread = std::thread([queue, consumer = m_consumer] {
+                                HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+                                queue->Run(consumer);
+                                if (SUCCEEDED(result)) CoUninitialize();
+                            });
+                            m_delivery = queue;
+                        }
+                        m_delivery->Push({start, stop, context, m_context_id, pending, {}});
+                        return S_OK;
+                    }
+                }
+            }
+#endif
             hr = m_sub_provider->RequestFrame(&sub_render_frame, now);
             if (FAILED(hr))
             {
@@ -1601,11 +1710,15 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
                 ASSERT(0);
             }
 
-            CRenderedTextSubtitle * rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
             m_xy_bool_opt[BOOL_IS_MOVABLE] = (!rts) || ((rts->IsMovable()) && ((rts->IsSimple()) || (m_xy_bool_opt[BOOL_ALLOW_MOVING])));
+        }
+        if (m_delivery) {
+            m_delivery->Push({start, stop, context, m_context_id, {}, sub_render_frame});
+            return S_OK;
         }
     }
     CAutoLock cAutoLock(&m_csConsumer);
+    if (!m_consumer) return VFW_E_WRONG_STATE;
     //fix me: print osd message
     TRACE_RENDERER_REQUEST("Returnning "<<XY_LOG_VAR_2_STR(hr)<<XY_LOG_VAR_2_STR(sub_render_frame));
     hr =  m_consumer->DeliverFrame(start, stop, context, sub_render_frame);
@@ -1615,32 +1728,25 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 STDMETHODIMP XySubFilter::Disconnect( void )
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
-    //If the consumer also calls provider->Disconnect inside its Disconnect implementation, 
-    //we won't fall into a dead loop.
-    if (!m_disconnect_entered)
+    // Detach before calling the consumer. Disconnect may be reentrant.
+    CComPtr<ISubRenderConsumer> consumer;
     {
-        CAutoLock cAutoLock(&m_csFilter);
+        CAutoLock lock(&m_csFilter);
+        if (!m_consumer || m_disconnect_entered) return S_FALSE;
         m_disconnect_entered = true;
-        ASSERT(m_consumer);
-        if (m_consumer)
-        {
-            HRESULT hr = m_consumer->Disconnect();
-            if (FAILED(hr))
-            {
-                XY_LOG_WARN("Failed to disconnect with consumer!");
-            }
-            CAutoLock cAutoLock(&m_csConsumer);
-            m_consumer = NULL;
-        }
-        else
-        {
-            XY_LOG_ERROR("No consumer connected. It is expected to be called by a consumer!");
-        }
+        CAutoLock consumer_lock(&m_csConsumer);
+        consumer.Attach(m_consumer.Detach());
         m_filter_info_string = m_xy_str_opt[STRING_NAME];
-        m_disconnect_entered = false;
-        return S_OK;
     }
-    return S_FALSE;
+    StopDelivery();
+    if (FAILED(consumer->Disconnect())) {
+        XY_LOG_WARN("Failed to disconnect with consumer!");
+    }
+    {
+        CAutoLock lock(&m_csFilter);
+        m_disconnect_entered = false;
+    }
+    return S_OK;
 }
 
 //
@@ -2140,6 +2246,8 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
                     for (size_t i = 0; i < styles_overrides.size(); ++i)
                         tmp[i] = const_cast<char *>(styles_overrides[i].GetString());
                     tmp[styles_overrides.size()] = NULL;
+                    pRTS->m_ass_context.StopPreRendering();
+                    pRTS->m_last_frame.Release();
                     ass_set_style_overrides(pRTS->m_ass_context.m_ass.get(), tmp.get());
                     ass_process_force_style(pRTS->m_ass_context.m_track.get());
                 }

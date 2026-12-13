@@ -465,6 +465,62 @@ HRESULT XySubRenderFrameCreater::GetColorSpace( XyColorSpace *color_space )
     return S_OK;
 }
 
+XySubRenderFrameConfig XySubRenderFrameCreater::SnapshotConfig( XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect ) const
+{
+    XySubRenderFrameConfig cfg;
+    cfg.output_rect = output_rect;
+    cfg.clip_rect = clip_rect;
+    cfg.xy_color_space = color_space;
+    cfg.bitmap_layout = (color_space == XY_CS_AYUV_PLANAR) ? XyBitmap::PLANNA : XyBitmap::PACK;
+    cfg.vsfilter_compact_rgb_correction = m_vsfilter_compact_rgb_correction;
+    cfg.rgb_output_tv_level = m_rgb_output_tv_level;
+    if (color_space != XY_CS_ARGB && color_space != XY_CS_ARGB_F)
+        cfg.rgb_to_yuv = ColorConvTable::GetRgbToYuv(color_space == XY_CS_AUYV);
+    return cfg;
+}
+
+XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRenderFrameConfig& cfg, UINT bitmap_count )
+{
+    XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
+    ASSERT(result);
+    result->m_output_rect = cfg.output_rect;
+    result->m_clip_rect = cfg.clip_rect;
+    result->m_xy_color_space = cfg.xy_color_space;
+    result->m_bitmap_ids.SetCount(bitmap_count);
+    result->m_bitmaps.SetCount(bitmap_count);
+    return result;
+}
+
+XyBitmap* XySubRenderFrameCreater::CreateBitmap( const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha )
+{
+    return XyBitmap::CreateBitmap(target_rect, cfg.bitmap_layout, inverted_alpha);
+}
+
+DWORD XySubRenderFrameCreater::TransColor( const XySubRenderFrameConfig& cfg, DWORD argb )
+{
+    switch(cfg.xy_color_space)
+    {
+    case XY_CS_AYUV_PLANAR:
+    case XY_CS_AYUV:
+    case XY_CS_AUYV:
+        return (argb & 0xff000000) | cfg.rgb_to_yuv((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+    case XY_CS_ARGB:
+    case XY_CS_ARGB_F:
+        if (cfg.vsfilter_compact_rgb_correction) {
+            return ColorConvTable::VSFilterCompactCorretion(argb, cfg.rgb_output_tv_level);
+        }
+        else if (!cfg.rgb_output_tv_level)
+        {
+            return argb;
+        }
+        else
+        {
+            return ColorConvTable::RGB_PC_TO_TV(argb);
+        }
+    }
+    return argb;
+}
+
 XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( UINT bitmap_count )
 {
     XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
