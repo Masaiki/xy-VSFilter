@@ -1126,6 +1126,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
     bool fComment = false;
 
     int start_time = 0;
+    bool fSync = false; // anything before the first SYNC is header, not a caption
 
     while(file->ReadString(buff))
     {
@@ -1146,7 +1147,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             {
                 int time = 0;
 
-                for(i = 12; i < ubuff.GetLength(); i++)
+                for(i += 12; i < ubuff.GetLength(); i++)
                 {
                     if(ubuff[i] != '>' && ubuff[i] != 'M')
                     {
@@ -1159,11 +1160,13 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
                     else break;
                 }
 
-                ret.Add(
-                    SMI2SSA(caption, CharSet),
-                    file->IsUnicode(),
-                    start_time, time);
+                if(fSync)
+                    ret.Add(
+                        SMI2SSA(caption, CharSet),
+                        file->IsUnicode(),
+                        start_time, time);
 
+                fSync = true;
                 start_time = time;
                 caption.Empty();
             }
@@ -1175,10 +1178,11 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             fComment = false;
     }
 
-    ret.Add(
-        SMI2SSA(caption, CharSet),
-        file->IsUnicode(),
-        start_time, MAXLONG);
+    if(fSync)
+        ret.Add(
+            SMI2SSA(caption, CharSet),
+            file->IsUnicode(),
+            start_time, MAXLONG);
 
     return(true);
 }
