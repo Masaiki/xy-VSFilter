@@ -2884,13 +2884,14 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
 {
     if (!m_legacy_events_deferred) return;
+    // Try once. A missing file would otherwise be reopened on every lookup.
+    m_legacy_events_deferred = false;
     CWebTextFile f(CTextFile::UTF8);
     if (!f.Open(m_path) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
         m_entries.RemoveAll();
         XY_LOG_ERROR("Failed to read deferred subtitle events");
         return;
     }
-    m_legacy_events_deferred = false;
     CreateSegments();
     ChangeUnknownStylesToDefault();
 }
@@ -2898,7 +2899,6 @@ void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
 bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::enc e)
 {
     EnsureLegacyEventsLoaded();
-    if (m_legacy_events_deferred) return false;
     if(fn.Mid(fn.ReverseFind('.')+1).CompareNoCase(G_EXTTYPESTR[et]))
     {
         if(fn[fn.GetLength()-1] != '.') fn += _T(".");
