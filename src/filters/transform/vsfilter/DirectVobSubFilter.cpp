@@ -318,18 +318,14 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	CopyHDRMediaSideData(pIn, pOut);
 	//
 
-	BITMAPINFOHEADER bihOut;
-	ExtractBIH(&m_pOutput->CurrentMediaType(), &bihOut);
-
 	bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
-	bool fOutputFlipped = bihOut.biHeight >= 0 && bihOut.biCompression <= 3;
 
-	bool fFlip = fInputFlipped != fOutputFlipped;
+	// CopyBuffer orients the rows for the output itself; fFlip only describes the source.
+	bool fFlip = fInputFlipped;
     if(m_xy_bool_opt[BOOL_FLIP_PICTURE]) fFlip = !fFlip;
 	if(m_fMSMpeg4Fix) fFlip = !fFlip;
 
-	bool fFlipSub = fOutputFlipped;
-    if(m_xy_bool_opt[BOOL_FLIP_SUBTITLE]) fFlipSub = !fFlipSub;
+	bool fFlipSub = m_xy_bool_opt[BOOL_FLIP_SUBTITLE];
 
 	//
 

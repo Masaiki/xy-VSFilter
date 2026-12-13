@@ -425,9 +425,13 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
 
 		if(bihOut.biHeight > 0)
 		{
-			pOut += pitchOut*(h-1);
-			pitchOut = -pitchOut;
-			if(h < 0) h = -h;
+			if(h < 0)
+				h = -h; // bottom-up source into bottom-up output: rows already in place
+			else
+			{
+				pOut += pitchOut*(h-1);
+				pitchOut = -pitchOut;
+			}
 		}
 	}
     if (bihOut.biCompression == 'VUYA')
