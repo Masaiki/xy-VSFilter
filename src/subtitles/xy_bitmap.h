@@ -3,6 +3,7 @@
 
 #include <atltypes.h>
 #include <boost/shared_ptr.hpp>
+#include "../subpic/color_conv_table.h"
 #include "XySubRenderIntf.h"
 
 class XyBitmap
@@ -69,6 +70,17 @@ public:
 
 typedef ::boost::shared_ptr<XySubRenderFrame> SharedPtrXySubRenderFrame;
 
+struct XySubRenderFrameConfig
+{
+    CRect output_rect;
+    CRect clip_rect;
+    XyColorSpace xy_color_space = XY_CS_ARGB;
+    XyBitmap::MemLayout bitmap_layout = XyBitmap::PACK;
+    bool vsfilter_compact_rgb_correction = false;
+    bool rgb_output_tv_level = false;
+    ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
+};
+
 class XySubRenderFrameCreater
 {
 public:
@@ -85,6 +97,12 @@ public:
     HRESULT GetColorSpace(XyColorSpace *color_space);
     bool GetVsfilterCompactRgbCorrection();
     bool GetRgbOutputTvLevel();
+
+    XySubRenderFrameConfig SnapshotConfig(XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect) const;
+
+    static XySubRenderFrame* NewXySubRenderFrame(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
+    static XyBitmap* CreateBitmap(const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha = true);
+    static DWORD TransColor(const XySubRenderFrameConfig& cfg, DWORD argb);
 
     XySubRenderFrame* NewXySubRenderFrame(UINT bitmap_count);
     XyBitmap* CreateBitmap(const RECT& target_rect, bool inverted_alpha = true);

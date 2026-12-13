@@ -293,39 +293,25 @@ STDMETHODIMP XySubRenderProviderWrapper2::Connect( IXyOptions *consumer )
     return hr;
 }
 
-STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRenderFrame, REFERENCE_TIME now )
+HRESULT XySubRenderProviderWrapper2::Params::Read(IXyOptions* consumer)
 {
-    ASSERT(m_consumer);
-    double fps;
-    CheckPointer(subRenderFrame, E_POINTER);
-    *subRenderFrame = NULL;
-
-    HRESULT hr = m_consumer->XyGetDouble(DirectVobSubXyOptions::DOUBLE_FPS, &fps);
+    HRESULT hr = consumer->XyGetDouble(DirectVobSubXyOptions::DOUBLE_FPS, &fps);
     if (FAILED(hr))
     {
         XY_LOG_ERROR("Failed to get fps. "<<XY_LOG_VAR_2_STR(hr));
         return hr;
     }
-    m_fps = fps;//fix me: invalidate
-
-    CRect output_rect, subtitle_target_rect;
-    CSize original_video_size;
-    bool use_dst_alpha = false;
-    bool combine_bitmap = false;
-    bool render_to_original_video_size = false;
-
-    ASSERT(m_consumer);
-    hr = m_consumer->XyGetRect(DirectVobSubXyOptions::RECT_VIDEO_OUTPUT, &output_rect);
-    ASSERT(SUCCEEDED(hr));
-    hr = m_consumer->XyGetRect(DirectVobSubXyOptions::RECT_SUBTITLE_TARGET, &subtitle_target_rect);
-    ASSERT(SUCCEEDED(hr));
+    hr = consumer->XyGetRect(DirectVobSubXyOptions::RECT_VIDEO_OUTPUT, &output_rect);
+    if (FAILED(hr)) return hr;
+    hr = consumer->XyGetRect(DirectVobSubXyOptions::RECT_SUBTITLE_TARGET, &subtitle_target_rect);
+    if (FAILED(hr)) return hr;
     ASSERT(output_rect.Width()<=subtitle_target_rect.Width() && output_rect.Height()<=subtitle_target_rect.Height());
-    hr = m_consumer->XyGetSize(DirectVobSubXyOptions::SIZE_LAYOUT_WITH, &original_video_size);
-    ASSERT(SUCCEEDED(hr));
-    hr = m_consumer->XyGetInt(DirectVobSubXyOptions::INT_MAX_BITMAP_COUNT2, &m_max_bitmap_count2);
-    ASSERT(SUCCEEDED(hr));
-    hr = m_consumer->XyGetBool(DirectVobSubXyOptions::BOOL_SUB_FRAME_USE_DST_ALPHA, &use_dst_alpha);
-    hr = m_consumer->XyGetBool(DirectVobSubXyOptions::BOOL_RENDER_TO_ORIGINAL_VIDEO_SIZE, &render_to_original_video_size);
+    hr = consumer->XyGetSize(DirectVobSubXyOptions::SIZE_LAYOUT_WITH, &original_video_size);
+    if (FAILED(hr)) return hr;
+    hr = consumer->XyGetInt(DirectVobSubXyOptions::INT_MAX_BITMAP_COUNT2, &max_bitmap_count);
+    if (FAILED(hr)) return hr;
+    hr = consumer->XyGetBool(DirectVobSubXyOptions::BOOL_SUB_FRAME_USE_DST_ALPHA, &use_dst_alpha);
+    hr = consumer->XyGetBool(DirectVobSubXyOptions::BOOL_RENDER_TO_ORIGINAL_VIDEO_SIZE, &render_to_original_video_size);
 
     if (render_to_original_video_size)
     {
@@ -333,29 +319,40 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
         subtitle_target_rect = output_rect;
     }
 
-    m_render_to_original_video_size = render_to_original_video_size;
+    return S_OK;
+}
 
+STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRenderFrame, REFERENCE_TIME now )
+{
+    CheckPointer(subRenderFrame, E_POINTER);
+    *subRenderFrame = NULL;
+    Params params;
+    HRESULT hr = params.Read(m_consumer);
+    if (FAILED(hr)) return hr;
+    m_fps = params.fps;
+    m_max_bitmap_count2 = params.max_bitmap_count;
+    m_render_to_original_video_size = params.render_to_original_video_size;
     bool should_invalidate = false;
     bool should_invalidate_allocator = false;
-    if (m_original_video_size!=original_video_size
-        || m_use_dst_alpha!=use_dst_alpha
-        || m_output_rect!=output_rect
-        || m_subtitle_target_rect!=subtitle_target_rect)
+    if (m_original_video_size!=params.original_video_size
+        || m_use_dst_alpha!=params.use_dst_alpha
+        || m_output_rect!=params.output_rect
+        || m_subtitle_target_rect!=params.subtitle_target_rect)
     {
         should_invalidate = true;
-        should_invalidate_allocator = (m_subtitle_target_rect!=subtitle_target_rect)==TRUE;
+        should_invalidate_allocator = (m_subtitle_target_rect!=params.subtitle_target_rect)==TRUE;
 
-        m_original_video_size  = original_video_size;
-        m_use_dst_alpha        = use_dst_alpha;
-        m_output_rect          = output_rect;
-        m_subtitle_target_rect = subtitle_target_rect;
+        m_original_video_size  = params.original_video_size;
+        m_use_dst_alpha        = params.use_dst_alpha;
+        m_output_rect          = params.output_rect;
+        m_subtitle_target_rect = params.subtitle_target_rect;
     }
 
     if (m_xy_sub_render_frame)
     {
         int count = 0;
         hr = m_xy_sub_render_frame->GetBitmapCount(&count);
-        should_invalidate = (count>m_max_bitmap_count2);
+        should_invalidate |= (count>m_max_bitmap_count2);
     }
     if (should_invalidate)
     {
@@ -373,14 +370,14 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
         m_allocator->SetCurVidRect(CRect(CPoint(0,0),max_size));
     }
 
-    POSITION pos = m_provider->GetStartPosition(now, fps);
+    POSITION pos = m_provider->GetStartPosition(now, params.fps);
     if (!pos)
     {
         XY_LOG_TRACE("No subtitles at "<<XY_LOG_VAR_2_STR(now));
         return S_FALSE;
     }
-    REFERENCE_TIME start = m_provider->GetStart(pos, fps);
-    REFERENCE_TIME stop = m_provider->GetStop(pos, fps); //fixme: have to get start stop twice
+    REFERENCE_TIME start = m_provider->GetStart(pos, params.fps);
+    REFERENCE_TIME stop = m_provider->GetStop(pos, params.fps); //fixme: have to get start stop twice
     if (!(start <= now && now < stop))
     {
         XY_LOG_TRACE("No subtitles at "<<XY_LOG_VAR_2_STR(now));

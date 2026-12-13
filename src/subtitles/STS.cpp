@@ -1420,7 +1420,7 @@ static bool LoadUUEFont(CTextFile* file)
     return(true);
 }
 
-static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet, bool skip_events, bool skip_styles)
 {
     bool fRet = false;
 
@@ -1495,6 +1495,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
         }
         else if(entry == L"style")
         {
+            if (skip_styles) { if (fEOF) break; continue; }
             STSStyle* style = DEBUG_NEW STSStyle;
             if(!style) return(false);
 
@@ -1625,6 +1626,7 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
         else if(entry == L"[events]")
         {
             fRet = true;
+            if (skip_events) break;
         }
         else if(entry == L"fontname")
         {
@@ -1674,6 +1676,11 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
     }
 //    ret.Sort();
     return(fRet);
+}
+
+static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+{
+    return OpenSubStationAlphaEx(file, ret, CharSet, false, false);
 }
 
 static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
@@ -1972,10 +1979,12 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_eYCbCrRange          = YCbCrRange_AUTO;
     m_fForcedDefaultStyle  = false;
     m_defaultStyle.charSet = DEFAULT_CHARSET;
-    m_ass_context          = {};
     m_render_backend       = SUBTITLE_RENDER_BACKEND_LIBASS;
     m_text_renderer_mode   = TEXT_RENDERER_LEGACY_GDI;
     m_csri_context = {};
+    m_legacy_events_deferred = false;
+    m_deferred_charset     = DEFAULT_CHARSET;
+    m_opening_from_memory  = false;
 }
 
 CSimpleTextSubtitle::~CSimpleTextSubtitle()
@@ -1985,6 +1994,7 @@ CSimpleTextSubtitle::~CSimpleTextSubtitle()
 
 void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
 {
+    sts.EnsureLegacyEventsLoaded();
     Empty();
 
     m_name                         = sts.m_name;
@@ -2044,6 +2054,8 @@ void CSimpleTextSubtitle::Empty()
     m_styles.Free();
     m_segments.RemoveAll();
     m_entries.RemoveAll();
+    m_legacy_events_deferred = false;
+    m_deferred_charset = DEFAULT_CHARSET;
 }
 
 static bool SegmentCompStart(const STSSegment& segment, int start)
@@ -2331,6 +2343,7 @@ void CSimpleTextSubtitle::SetForceDefaultStyle( bool value )
 
 void CSimpleTextSubtitle::ConvertToTimeBased(double fps)
 {
+    EnsureLegacyEventsLoaded();
     if(m_mode == TIME) return;
 
     for(int i = 0, j = m_entries.GetCount(); i < j; i++)
@@ -2347,6 +2360,7 @@ void CSimpleTextSubtitle::ConvertToTimeBased(double fps)
 
 void CSimpleTextSubtitle::ConvertToFrameBased(double fps)
 {
+    EnsureLegacyEventsLoaded();
     if(m_mode == FRAME) return;
 
     for(int i = 0, j = m_entries.GetCount(); i < j; i++)
@@ -2363,6 +2377,7 @@ void CSimpleTextSubtitle::ConvertToFrameBased(double fps)
 
 int CSimpleTextSubtitle::SearchSub(int t, double fps)
 {
+    EnsureLegacyEventsLoaded();
     int i = 0, j = m_entries.GetCount() - 1, ret = -1;
 
     if(j >= 0 && t >= TranslateStart(j, fps))
@@ -2401,6 +2416,7 @@ int CSimpleTextSubtitle::SearchSub(int t, double fps)
 
 const STSSegment* CSimpleTextSubtitle::SearchSubs(int t, double fps, /*[out]*/ int* iSegment, int* nSegments)
 {
+    EnsureLegacyEventsLoaded();
     int segmentsCount = m_segments.GetCount();
     int i = 0, j = segmentsCount - 1;
 
@@ -2447,6 +2463,7 @@ const STSSegment* CSimpleTextSubtitle::SearchSubs(int t, double fps, /*[out]*/ i
 
 STSSegment* CSimpleTextSubtitle::SearchSubs2(int t, double fps, /*[out]*/ int* iSegment, int* nSegments)
 {
+    EnsureLegacyEventsLoaded();
     int segmentsCount = m_segments.GetCount();
     int i = 0, j = segmentsCount - 1;
 
@@ -2660,6 +2677,7 @@ static int comp2(const void* a, const void* b)
 
 void CSimpleTextSubtitle::Sort(bool fRestoreReadorder)
 {
+    EnsureLegacyEventsLoaded();
     qsort(m_entries.GetData(), m_entries.GetCount(), sizeof(STSEntry), !fRestoreReadorder ? comp1 : comp2);
     CreateSegments();
 }
@@ -2731,6 +2749,8 @@ void CSimpleTextSubtitle::CreateSegments()
 bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
 {
     Empty();
+    m_ass_context.UnloadASS();
+    m_last_frame.Release();
 
     CWebTextFile f(CTextFile::UTF8);
     if(!f.Open(fn)) return(false);
@@ -2744,7 +2764,8 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
     }
 
     const wchar_t *ext = PathFindExtensionW(fn);
-    if (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"))
+    const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"));
+    if (is_ass_ssa)
     {
         m_ass_context.LoadASSFile(f.GetFilePath());
         if (m_csri_context.m_loader && m_csri_context.m_loader->is_loaded()) {
@@ -2752,7 +2773,9 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
         }
     }
 
-    return(Open(&f, CharSet, name));
+    const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
+        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.CanPreRender();
+    return(Open(&f, CharSet, name, defer_events));
 }
 
 static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s = CString())
@@ -2765,6 +2788,11 @@ static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s 
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
+    return Open(f, CharSet, name, false);
+}
+
+bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events)
+{
     Empty();
 
     ULONGLONG pos = f->GetPosition();
@@ -2772,7 +2800,11 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
     for(int i = 0; i < nOpenFuncts; i++)
     {
         XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<func_name[i]<<" begin" );
-        if(!OpenFuncts[i].open(f, *this, CharSet) /*|| !GetCount()*/)
+        const bool skip_events = defer_events && OpenFuncts[i].open == OpenSubStationAlpha;
+        const bool opened = skip_events
+            ? OpenSubStationAlphaEx(f, *this, CharSet, true, false)
+            : OpenFuncts[i].open(f, *this, CharSet);
+        if(!opened /*|| !GetCount()*/)
         {
             if(m_entries.GetCount() > 0)
             {
@@ -2801,10 +2833,19 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
         if(f2.Open(f->GetFilePath() + _T(".style")))
             OpenSubStationAlpha(&f2, *this, CharSet);
 
-        //      Sort();
-        CreateSegments();
+        if (skip_events && m_entries.GetCount() == 0)
+        {
+            m_legacy_events_deferred = true;
+            m_deferred_charset = CharSet;
+            OnChanged();
+        }
+        else
+        {
+            //      Sort();
+            CreateSegments();
 
-        ChangeUnknownStylesToDefault();
+            ChangeUnknownStylesToDefault();
+        }
 
         if(m_dstScreenSize == CSize(0, 0)) m_dstScreenSize = CSize(384, 288);
 
@@ -2831,15 +2872,33 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 
     fclose(tmp);
 
+    m_opening_from_memory = true;
     bool fRet = Open(fn, CharSet, name);
+    m_opening_from_memory = false;
 
     _tremove(fn);
 
     return(fRet);
 }
 
+void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
+{
+    if (!m_legacy_events_deferred) return;
+    CWebTextFile f(CTextFile::UTF8);
+    if (!f.Open(m_path) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
+        m_entries.RemoveAll();
+        XY_LOG_ERROR("Failed to read deferred subtitle events");
+        return;
+    }
+    m_legacy_events_deferred = false;
+    CreateSegments();
+    ChangeUnknownStylesToDefault();
+}
+
 bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::enc e)
 {
+    EnsureLegacyEventsLoaded();
+    if (m_legacy_events_deferred) return false;
     if(fn.Mid(fn.ReverseFind('.')+1).CompareNoCase(G_EXTTYPESTR[et]))
     {
         if(fn[fn.GetLength()-1] != '.') fn += _T(".");
@@ -3092,6 +3151,9 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
 
 bool CSimpleTextSubtitle::IsEmpty()
 {
+    if (m_legacy_events_deferred && m_ass_context.m_assloaded &&
+        m_ass_context.m_track && m_ass_context.m_track->n_events > 0)
+        return false;
     return m_entries.IsEmpty();
 }
 

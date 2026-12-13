@@ -37,6 +37,16 @@ private:
 class XySubRenderProviderWrapper2: public CUnknown, public IXySubRenderProvider
 {
 public:
+    struct Params {
+        CRect output_rect, subtitle_target_rect;
+        CSize original_video_size;
+        bool use_dst_alpha = false;
+        bool render_to_original_video_size = false;
+        double fps;
+        int max_bitmap_count;
+        HRESULT Read(IXyOptions* consumer);
+    };
+
     XySubRenderProviderWrapper2( ISubPicProviderEx2 *provider, HRESULT* phr/*=NULL*/ );
     virtual ~XySubRenderProviderWrapper2() {}
 

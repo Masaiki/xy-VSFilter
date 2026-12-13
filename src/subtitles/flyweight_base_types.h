@@ -6,6 +6,7 @@
 #include <boost/flyweight/no_locking.hpp>
 #include <boost/smart_ptr.hpp>
 #include <afx.h>
+#include <mutex>
 
 #include "mru_cache.h"
 
@@ -59,6 +60,8 @@ public:
     // v will be assigned to a shared pointer
     XyFlyWeight(const V *v):_v(v)
     {
+        static std::mutex mutex;
+        std::lock_guard<std::mutex> lock(mutex);
         Cacher * cacher = GetCacher();
         ASSERT( cacher );
         bool new_item_added = false;

@@ -2280,6 +2280,7 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
                 rts->m_render_backend = backend;
             }
         }
+        InvalidateSubtitle();
         break;
     }
     case INT_TEXT_RENDERER_MODE:

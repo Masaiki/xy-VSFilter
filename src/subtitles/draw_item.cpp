@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "draw_item.h"
+#include <atomic>
 #include <vector>
 #include <algorithm>
 #include <boost/shared_ptr.hpp>
@@ -522,6 +523,69 @@ void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, XyRectEx
 // GroupedDrawItems
 // 
 
+namespace
+{
+    // Each band has disjoint rows. Preserve draw order within a band and keep
+    // the global overlay/clip caches on the calling thread.
+    struct DrawBands
+    {
+        struct Band {
+            CRect rect;
+            std::vector<DrawItem*> items;
+        };
+
+        XyBitmap* bitmap;
+        std::vector<Band> bands;
+        std::atomic<unsigned> next{0};
+
+        static void CALLBACK Draw(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
+        {
+            auto& job = *static_cast<DrawBands*>(context);
+            const Band& band = job.bands[job.next.fetch_add(1, std::memory_order_relaxed)];
+            for (DrawItem* item : band.items)
+                DrawItem::Draw(job.bitmap, *item, band.rect);
+        }
+
+        bool Render(GroupedDrawItems& group, XyBitmap* target)
+        {
+            if (group.draw_item_list.GetCount() < 256 || target->h < 32) return false;
+            SYSTEM_INFO info;
+            GetNativeSystemInfo(&info);
+            const unsigned count = (std::min<unsigned>)(8, (std::min<unsigned>)(info.dwNumberOfProcessors, target->h / 16));
+            if (count < 2) return false;
+
+            bitmap = target;
+            bands.resize(count);
+            int top = group.clip_rect.top;
+            for (unsigned i = 0; i < count; ++i) {
+                auto& band = bands[i];
+                band.rect = group.clip_rect;
+                band.rect.top = top;
+                if (i + 1 < count)
+                    band.rect.bottom = (target->y + target->h * (i + 1) / count) & ~1;
+                top = band.rect.bottom;
+            }
+            POSITION pos = group.draw_item_list.GetHeadPosition();
+            while (pos) {
+                DrawItem* item = group.draw_item_list.GetNext(pos).get();
+                item->clipper->Paint(NULL);
+                const CRect dirty = item->GetDirtyRect();
+                for (auto& band : bands) {
+                    if (dirty.bottom > band.rect.top && dirty.top < band.rect.bottom)
+                        band.items.push_back(item);
+                }
+            }
+            PTP_WORK work = CreateThreadpoolWork(Draw, this, NULL);
+            if (!work) return false;
+            for (unsigned i = 1; i < count; ++i) SubmitThreadpoolWork(work);
+            Draw(NULL, this, NULL);
+            WaitForThreadpoolWorkCallbacks(work, FALSE);
+            CloseThreadpoolWork(work);
+            return true;
+        }
+    };
+}
+
 void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, int *bitmap_identity_num )
 {
     ASSERT(bitmap && bitmap_identity_num);
@@ -536,10 +600,13 @@ void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, int *bitmap_identity_num
         XyBitmap *tmp = XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(clip_rect);
         bitmap->reset(tmp);
 
-        while(pos)
+        if (!DrawBands().Render(*this, tmp))
         {
-            DrawItem& item = *draw_item_list.GetNext(pos);
-            DrawItem::Draw(tmp, item, clip_rect);
+            while(pos)
+            {
+                DrawItem& item = *draw_item_list.GetNext(pos);
+                DrawItem::Draw(tmp, item, clip_rect);
+            }
         }
         XyColorSpace color_space;
         HRESULT hr = XySubRenderFrameCreater::GetDefaultCreater()->GetColorSpace(&color_space);
