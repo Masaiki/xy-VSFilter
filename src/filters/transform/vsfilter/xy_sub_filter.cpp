@@ -192,6 +192,10 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     , m_hSystrayThread(0)
     , m_context_id(0)
     , m_last_requested(-1)
+    , m_segment_start(0)
+    , m_playback_rate(1.0)
+    , m_external_subtitle(false)
+    , m_paused_stream_time(0)
     , m_workaround_mpc_hc(false)
     , m_disconnect_entered(false)
 {
@@ -465,9 +469,27 @@ STDMETHODIMP XySubFilter::QueryFilterInfo( FILTER_INFO* pInfo )
     return hr;
 }
 
+STDMETHODIMP XySubFilter::Run(REFERENCE_TIME tStart)
+{
+    HRESULT hr = CBaseFilter::Run(tStart);
+    // On a plain resume stream time continues from where it paused; after a seek
+    // or rate change, even one done while paused, it restarts from zero.
+    CRefTime now;
+    if (SUCCEEDED(hr) && SUCCEEDED(StreamTime(now)) && (now <= 0 || now < m_paused_stream_time - 1000000))
+        UpdateSegment();
+    return hr;
+}
+
 STDMETHODIMP XySubFilter::Pause()
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
+    // Players stop the graph to seek or change the rate; frames are requested
+    // before Run, so pick up the new segment here.
+    CRefTime now;
+    if (m_State == State_Stopped)
+        UpdateSegment();
+    else if (m_State == State_Running && SUCCEEDED(StreamTime(now)))
+        m_paused_stream_time = now;
     HRESULT hr = NOERROR;
     CAutoLock lck(&m_csFilter);
     if (!m_not_first_pause)
@@ -493,6 +515,22 @@ STDMETHODIMP XySubFilter::Pause()
         }
     }
     return CBaseFilter::Pause();
+}
+
+// Only valid while stream time is zero, i.e. at the start of a segment.
+void XySubFilter::UpdateSegment()
+{
+    // Query the graph without holding m_csFilter: it may call into the renderer,
+    // whose threads take m_csFilter in RequestFrame.
+    CComQIPtr<IMediaSeeking> seeking = m_pGraph;
+    LONGLONG pos;
+    double rate;
+    if (!seeking || FAILED(seeking->GetRate(&rate)) || rate <= 0 || FAILED(seeking->GetCurrentPosition(&pos)))
+        return;
+    CAutoLock lock(&m_csFilter);
+    m_segment_start = pos;
+    m_playback_rate = rate;
+    m_paused_stream_time = 0;
 }
 
 //
@@ -1555,8 +1593,14 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
         }
 
         //
-        REFERENCE_TIME subtitleStart = (start - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv; // no, it won't overflow if we use normal parameters (__int64 is enough for about 2000 hours if we multiply it by the max: 65536 as m_SubtitleSpeedMul)
-        REFERENCE_TIME subtitleStop = (stop - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv;
+        REFERENCE_TIME media_start = start, media_stop = stop;
+        if (m_external_subtitle && m_playback_rate != 1.0)
+        {
+            media_start = m_segment_start + static_cast<REFERENCE_TIME>((start - m_segment_start) * m_playback_rate);
+            media_stop = m_segment_start + static_cast<REFERENCE_TIME>((stop - m_segment_start) * m_playback_rate);
+        }
+        REFERENCE_TIME subtitleStart = (media_start - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv; // no, it won't overflow if we use normal parameters (__int64 is enough for about 2000 hours if we multiply it by the max: 65536 as m_SubtitleSpeedMul)
+        REFERENCE_TIME subtitleStop = (media_stop - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv;
         REFERENCE_TIME now = subtitleStart; //NOTE: It seems that the physically right way is (start + stop) / 2, but...
         m_last_requested = now;
 
@@ -2275,6 +2319,17 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
     }
 
     m_curSubStream = pSubStream;
+    m_external_subtitle = false;
+    POSITION pos = m_pSubStreams.GetHeadPosition(), pos2 = m_fIsSubStreamEmbeded.GetHeadPosition();
+    while (pos)
+    {
+        bool embedded = m_fIsSubStreamEmbeded.GetNext(pos2);
+        if (m_pSubStreams.GetNext(pos) == pSubStream)
+        {
+            m_external_subtitle = !embedded;
+            break;
+        }
+    }
 
     SetYuvMatrix();
     SetRgbOutputLevel();
@@ -2420,6 +2475,8 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     //fix me: is it right?
     //fix me: use REFERENCE_TIME instead?
     double fps = 10000000.0/rt_fps;
+    if (m_external_subtitle)
+        fps /= m_playback_rate; // external subtitles advance rate * frame duration per frame
     bool update_subtitle = false;
     //bool clear_consumer = false;
 
