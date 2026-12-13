@@ -71,8 +71,9 @@ interface IXySubRenderFrame;
 
 class CWord
 {
-    bool NeedTransform  ();
-    void Transform      (PathData* path_data, const CPointCoor2& org);
+    bool NeedTransform() { return NeedTransform(m_style.get()); }
+    bool NeedTransform(const STSStyle& style);
+    void Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
 //  void Transform_C    (PathData* path_data, const CPointCoor2 &org );
 //  void Transform_SSE2 (PathData* path_data, const CPointCoor2 &org );
     bool CreateOpaqueBox();
@@ -94,6 +95,7 @@ public:
     
     bool operator==(const CWord& rhs)const;
 
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style);
     static void PaintFromOverlay   (const CPointCoor2& p, const CPointCoor2& trans_org2, OverlayKey &subpixel_variance_key, SharedPtrOverlay& overlay);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
@@ -163,6 +165,9 @@ protected:
     virtual bool CreatePath(PathData* path_data);
 
 public:
+    friend class CRenderedTextSubtitle;
+    SharedPtrOverlay m_fixedOverlay;
+    int m_subpixelLevel = -1;
     CPolygon(const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
         , double scalex, double scaley, int baseline
         , double target_scale_x=1.0, double target_scale_y=1.0
@@ -268,6 +273,13 @@ class CSubtitle: private CAtlList<CLine*>
 public:
     int                      m_scrAlignment;
     int                      m_wrapStyle;
+    CPolygon*                m_simplePolygon = nullptr; // owned by m_words
+    struct PolygonAnimation {
+        STSStyle from, to, current;
+        int start, end;
+        double accel;
+    };
+    std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     bool                     m_fAnimated;
     bool                     m_fAnimated2; //If this Subtitle has animate effect
     int                      m_relativeTo;
@@ -429,6 +441,8 @@ private:
     int                      m_ktype, m_kstart, m_kend;
     int                      m_nPolygon;
     int                      m_polygonBaselineOffset;
+    SharedPtrCPolygon        m_lastPolygon;
+    AssTagList               m_drawingTags;
     double                   m_fps;
     int                      m_period;//1000/m_fps
     double                   m_target_scale_x, m_target_scale_y;
@@ -448,6 +462,7 @@ private:
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 
     double CalcAnimation(double dst, double src, bool fAnimate);
+    COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
 
     CSubtitle* GetSubtitle(int entry);
 

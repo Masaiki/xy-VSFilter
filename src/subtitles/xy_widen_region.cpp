@@ -121,8 +121,8 @@ private:
 
 WidenRegionCreater* WidenRegionCreater::GetDefaultWidenRegionCreater()
 {
-    static WidenRegionCreater result;
-    static WidenRegionCreaterImpl impl;
+    static thread_local WidenRegionCreater result;
+    static thread_local WidenRegionCreaterImpl impl;
     result.m_impl = &impl;
     return &result;
 }

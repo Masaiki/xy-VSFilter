@@ -90,7 +90,6 @@ public:
         xy_free(g_f); g_f=NULL;
     }
 
-private:
     int init(double sigma)
     {
         double a = -1 / (sigma * sigma * 2);
@@ -1105,13 +1104,12 @@ bool Rasterizer::GaussianBlur( const Overlay& input_overlay, double gaussian_blu
     if( gaussian_blur_radius_y < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
         gaussian_blur_radius_y = 1;//make sure that it really do a blur
 
-    flyweight<key_value<double, GaussianCoefficients, GaussianFilterKey<GaussianCoefficients>>, no_locking>
-        fw_filter_x(gaussian_blur_strength_x);
-    flyweight<key_value<double, GaussianCoefficients, GaussianFilterKey<GaussianCoefficients>>, no_locking>
-        fw_filter_y(gaussian_blur_strength_y);
-
-    const GaussianCoefficients& filter_x = fw_filter_x.get();
-    const GaussianCoefficients& filter_y = fw_filter_y.get();
+    // Keep the last kernel on each worker. Adjacent drawings tend to use the
+    // same blur radius, and workers must not mutate a shared flyweight table.
+    static thread_local GaussianCoefficients filter_x(gaussian_blur_strength_x);
+    static thread_local GaussianCoefficients filter_y(gaussian_blur_strength_y);
+    if (filter_x.sigma != gaussian_blur_strength_x) filter_x.init(gaussian_blur_strength_x);
+    if (filter_y.sigma != gaussian_blur_strength_y) filter_y.init(gaussian_blur_strength_y);
 
     int bluradjust_x = filter_x.g_r * 8;
     int bluradjust_y = filter_y.g_r * 8;
@@ -1913,6 +1911,47 @@ void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
     }
 }
 
+
+// A particle has a single color and no clip mask. Fuse coverage and blending
+// so that even a one-pixel shape does not allocate a temporary alpha plane.
+void Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
+                           CPoint p, DWORD color, bool body, bool border)
+{
+    if (!(color >> 24) || (border && !overlay.mBorder)) return;
+    const int left = (p.x + overlay.mOffsetX + 4) >> 3;
+    const int top = (p.y + overlay.mOffsetY + 4) >> 3;
+    clip &= CRect(left, top, left + overlay.mOverlayWidth, top + overlay.mOverlayHeight);
+    if (clip.IsRectEmpty()) return;
+    const BYTE* coverage = border ? overlay.mBorder.get() : overlay.mBody.get();
+    for (int y = clip.top; y < clip.bottom; ++y)
+    {
+        int src = (y - top) * overlay.mOverlayPitch + clip.left - left;
+        int dst = (y - target.y) * target.pitch;
+        for (int x = clip.left; x < clip.right; ++x, ++src)
+        {
+            int shape = coverage[src];
+            if (!body) shape -= overlay.mBody.get()[src];
+            if (shape <= 0) continue;
+            int alpha = (shape * (color >> 24) + 32) >> 6;
+            if (target.type == XyBitmap::PACK)
+            {
+                pixmix_c(reinterpret_cast<DWORD*>(target.plans[0] + dst) + x - target.x, color, alpha);
+            }
+            else
+            {
+                int off = dst + x - target.x;
+                int ia = 256 - alpha;
+                target.plans[0][off] = (target.plans[0][off] * ia) >> 8;
+                for (int i = 1; i < 4; ++i)
+                {
+                    int component = (color >> (8 * (3 - i))) & 255;
+                    BYTE& pixel = target.plans[i][off];
+                    pixel = (pixel * ia + component * (alpha + 1)) >> 8;
+                }
+            }
+        }
+    }
+}
 
 SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, const CRect& clipRect, 
     const GrayImage2* alpha_mask, 
@@ -3262,7 +3301,8 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
     mHeight = size.cy;
     // Initialize edge buffer.  We use edge 0 as a sentinel.
     mEdgeNext = 1;
-    mEdgeHeapSize = 2048;
+    // Small drawings usually cross each scanline twice. Grow on demand.
+    mEdgeHeapSize = mHeight < 128 ? 2 * mHeight + 1 : 2048;
     mpEdgeBuffer = (Edge*)malloc(sizeof(Edge)*mEdgeHeapSize);
     // Initialize scanline list.
     mpScanBuffer = DEBUG_NEW unsigned int[mHeight];
