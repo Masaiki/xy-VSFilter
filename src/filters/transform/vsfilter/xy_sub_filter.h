@@ -173,6 +173,9 @@ private:
     bool m_workaround_mpc_hc;//enable workaround for MPC-HC to prevent be removed from the graph
 
     bool m_disconnect_entered;
+    struct DeliveryQueue;
+    std::shared_ptr<DeliveryQueue> m_delivery;
+    void StopDelivery();
 
     std::shared_ptr<CSRI_Loader> m_csri_loader;
     CStringW m_loaded_csri_lib_path;

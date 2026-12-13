@@ -1,5 +1,19 @@
 #pragma once
 #include <ass/ass.h>
+#include <memory>
+#include <future>
+#include "XySubRenderIntf.h"
+
+class AssRenderPool;
+using AssFrame = std::shared_future<CComPtr<IXySubRenderFrame>>;
+
+class XySubRenderFrame;
+struct XySubRenderFrameConfig;
+
+XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
+                                        const XySubRenderFrameConfig& cfg,
+                                        int max_bitmap_count,
+                                        __int64 rt);
 
 struct ASS_LibraryDeleter
 {
@@ -18,8 +32,10 @@ struct ASS_TrackDeleter
 
 struct ASS_Context
 {
-	bool m_assloaded;
-	bool m_assfontloaded;
+	ASS_Context();
+	~ASS_Context();
+	bool m_assloaded = false;
+	bool m_assfontloaded = false;
 	std::unique_ptr<ASS_Library, ASS_LibraryDeleter> m_ass;
 	std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> m_renderer;
 	std::unique_ptr<ASS_Track, ASS_TrackDeleter> m_track;
@@ -27,4 +43,10 @@ struct ASS_Context
 	bool LoadASSTrack(char *data, int size);
 	void LoadASSFont(IPin *pPin, IFilterGraph *pGraph);
 	void UnloadASS();
+	void StopPreRendering();
+	bool CanPreRender() const { return !!m_pool; }
+	AssFrame QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
+	                    REFERENCE_TIME rt, double fps, bool predict);
+private:
+	std::unique_ptr<AssRenderPool> m_pool;
 };
