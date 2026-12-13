@@ -433,6 +433,18 @@ ModPaintLayerState::ModPaintLayerState()
     ZeroMemory(alpha, sizeof(alpha));
 }
 
+void ModPaintLayerState::BeginGradient(DWORD color, BYTE opacity)
+{
+    if (mode == MOD_PAINT_GRADIENT) return;
+    mode = MOD_PAINT_GRADIENT;
+    image.reset();
+    image_id.Empty();
+    for (int i = 0; i < 4; ++i) {
+        colors[i] = color;
+        alpha[i] = opacity;
+    }
+}
+
 bool ModPaintLayerState::operator==(const ModPaintLayerState& rhs) const
 {
     return mode == rhs.mode
@@ -478,7 +490,6 @@ CPoint ModJitterState::GetOffset(REFERENCE_TIME rt) const
 
 ModStyleState::ModStyleState()
     : feature_mask(MOD_FEATURE_NONE)
-    , hash(0)
     , path_hash(0)
     , vertical_spacing(0)
     , z(0)
@@ -501,14 +512,7 @@ bool ModStyleState::operator==(const ModStyleState& rhs) const
 {
     return feature_mask == rhs.feature_mask
         && vertical_spacing == rhs.vertical_spacing
-        && z == rhs.z
-        && random_x == rhs.random_x
-        && random_y == rhs.random_y
-        && random_z == rhs.random_z
-        && random_seed == rhs.random_seed
-        && font_orientation == rhs.font_orientation
-        && memcmp(distort_x, rhs.distort_x, sizeof(distort_x)) == 0
-        && memcmp(distort_y, rhs.distort_y, sizeof(distort_y)) == 0
+        && SamePath(rhs)
         && jitter == rhs.jitter
         && paint[0] == rhs.paint[0]
         && paint[1] == rhs.paint[1]
@@ -517,45 +521,29 @@ bool ModStyleState::operator==(const ModStyleState& rhs) const
         && body_gradient_alpha == rhs.body_gradient_alpha;
 }
 
-void ModStyleState::RecomputeHash()
+uint32_t ModStyleState::PathFeatures() const
 {
-    size_t value = static_cast<size_t>(1469598103934665603ull);
-    HashValue(value, feature_mask);
-    HashValue(value, vertical_spacing);
-    HashValue(value, z);
-    HashValue(value, random_x);
-    HashValue(value, random_y);
-    HashValue(value, random_z);
-    HashValue(value, random_seed);
-    HashValue(value, font_orientation);
-    HashBytes(value, distort_x, sizeof(distort_x));
-    HashBytes(value, distort_y, sizeof(distort_y));
-    HashValue(value, jitter.left);
-    HashValue(value, jitter.right);
-    HashValue(value, jitter.up);
-    HashValue(value, jitter.down);
-    HashValue(value, jitter.period_100ns);
-    HashValue(value, jitter.seed);
-    for (const auto& layer : paint) {
-        HashValue(value, layer.mode);
-        HashBytes(value, layer.colors, sizeof(layer.colors));
-        HashBytes(value, layer.alpha, sizeof(layer.alpha));
-        HashValue(value, layer.image_x_offset);
-        HashValue(value, layer.image_y_offset);
-        HashString(value, layer.image_id);
-        if (layer.image) {
-            HashValue(value, layer.image->GetHash());
-            HashString(value, layer.image->GetResourceId());
-        }
-    }
-    HashValue(value, body_gradient_alpha);
-    hash = value;
+    return feature_mask & (MOD_FEATURE_Z | MOD_FEATURE_RANDOM |
+                           MOD_FEATURE_SYMBOL_ROTATION | MOD_FEATURE_DISTORT);
+}
 
+bool ModStyleState::SamePath(const ModStyleState& rhs) const
+{
+    return PathFeatures() == rhs.PathFeatures()
+        && z == rhs.z
+        && random_x == rhs.random_x
+        && random_y == rhs.random_y
+        && random_z == rhs.random_z
+        && random_seed == rhs.random_seed
+        && font_orientation == rhs.font_orientation
+        && memcmp(distort_x, rhs.distort_x, sizeof(distort_x)) == 0
+        && memcmp(distort_y, rhs.distort_y, sizeof(distort_y)) == 0;
+}
+
+void ModStyleState::RecomputePathHash()
+{
     size_t path_value = static_cast<size_t>(1469598103934665603ull);
-    const uint32_t path_features = feature_mask
-        & (MOD_FEATURE_Z | MOD_FEATURE_RANDOM | MOD_FEATURE_SYMBOL_ROTATION
-            | MOD_FEATURE_DISTORT);
-    HashValue(path_value, path_features);
+    HashValue(path_value, PathFeatures());
     HashValue(path_value, z);
     HashValue(path_value, random_x);
     HashValue(path_value, random_y);
@@ -580,7 +568,7 @@ ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state)
 SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState& state)
 {
     if (state) {
-        state->RecomputeHash();
+        state->RecomputePathHash();
     }
     return state;
 }

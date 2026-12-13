@@ -3,6 +3,7 @@
 
 #include <atltypes.h>
 #include <boost/shared_ptr.hpp>
+#include "../subpic/color_conv_table.h"
 #include "XySubRenderIntf.h"
 
 class XyBitmap
@@ -27,7 +28,7 @@ public:
     }
     ~XyBitmap();
 
-    static XyBitmap *CreateBitmap(const CRect& target_rect, MemLayout layout);
+    static XyBitmap *CreateBitmap(const CRect& target_rect, MemLayout layout, bool inverted_alpha = true);
 
     static void FlipAlphaValue( LPVOID pixels, int w, int h, int pitch );
     static void AlphaBltPack(SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch);
@@ -35,7 +36,7 @@ public:
 
     static void BltPack( SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch );
 private:
-    static void ClearBitmap(XyBitmap *bitmap);
+    static void ClearBitmap(XyBitmap *bitmap, bool inverted_alpha);
 };
 
 class XySubRenderFrame: public CUnknown, public IXySubRenderFrame
@@ -59,7 +60,7 @@ public:
     void MoveTo(int x, int y);
 public:
     CAtlArray<SharedBitmap> m_bitmaps;
-    CAtlArray<int> m_bitmap_ids;
+    CAtlArray<ULONGLONG> m_bitmap_ids;
     CRect m_output_rect;
     CRect m_clip_rect;
     XyColorSpace m_xy_color_space;
@@ -68,6 +69,17 @@ public:
 };
 
 typedef ::boost::shared_ptr<XySubRenderFrame> SharedPtrXySubRenderFrame;
+
+struct XySubRenderFrameConfig
+{
+    CRect output_rect;
+    CRect clip_rect;
+    XyColorSpace xy_color_space = XY_CS_ARGB;
+    XyBitmap::MemLayout bitmap_layout = XyBitmap::PACK;
+    bool vsfilter_compact_rgb_correction = false;
+    bool rgb_output_tv_level = false;
+    ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
+};
 
 class XySubRenderFrameCreater
 {
@@ -86,8 +98,14 @@ public:
     bool GetVsfilterCompactRgbCorrection();
     bool GetRgbOutputTvLevel();
 
+    XySubRenderFrameConfig SnapshotConfig(XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect) const;
+
+    static XySubRenderFrame* NewXySubRenderFrame(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
+    static XyBitmap* CreateBitmap(const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha = true);
+    static DWORD TransColor(const XySubRenderFrameConfig& cfg, DWORD argb);
+
     XySubRenderFrame* NewXySubRenderFrame(UINT bitmap_count);
-    XyBitmap* CreateBitmap(const RECT& target_rect);
+    XyBitmap* CreateBitmap(const RECT& target_rect, bool inverted_alpha = true);
     DWORD TransColor(DWORD argb);
 
     XySubRenderFrameCreater():m_xy_color_space(XY_CS_ARGB), m_bitmap_layout(XyBitmap::PACK)

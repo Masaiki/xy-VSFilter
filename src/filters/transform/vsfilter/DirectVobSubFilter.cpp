@@ -324,18 +324,14 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	CopyHDRMediaSideData(pIn, pOut);
 	//
 
-	BITMAPINFOHEADER bihOut;
-	ExtractBIH(&m_pOutput->CurrentMediaType(), &bihOut);
-
 	bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
-	bool fOutputFlipped = bihOut.biHeight >= 0 && bihOut.biCompression <= 3;
 
-	bool fFlip = fInputFlipped != fOutputFlipped;
+	// CopyBuffer orients the rows for the output itself; fFlip only describes the source.
+	bool fFlip = fInputFlipped;
     if(m_xy_bool_opt[BOOL_FLIP_PICTURE]) fFlip = !fFlip;
 	if(m_fMSMpeg4Fix) fFlip = !fFlip;
 
-	bool fFlipSub = fOutputFlipped;
-    if(m_xy_bool_opt[BOOL_FLIP_SUBTITLE]) fFlipSub = !fFlipSub;
+	bool fFlipSub = m_xy_bool_opt[BOOL_FLIP_SUBTITLE];
 
 	//
 
@@ -2253,17 +2249,7 @@ void CDirectVobSubFilter::SetYuvMatrix()
 
 void CDirectVobSubFilter::UpdateLibassRenderOptions()
 {
-    const LibassRenderOptions options = GetLibassRenderOptions();
-
-    m_xy_int_opt[INT_LIBASS_HINTING_MODE] = static_cast<int>(options.hinting_mode);
-    m_xy_int_opt[INT_LIBASS_SHAPER] = static_cast<int>(options.shaper);
-    m_xy_int_opt[INT_LIBASS_STYLE_OVERRIDE] = static_cast<int>(options.style_override);
-    m_xy_int_opt[INT_LIBASS_GLYPH_CACHE_LIMIT] = options.glyph_cache_limit;
-    m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE] = options.bitmap_cache_max_size;
-    m_xy_double_opt[DOUBLE_LIBASS_FONT_SCALE] = options.font_scale;
-    m_xy_double_opt[DOUBLE_LIBASS_LINE_SPACING] = options.line_spacing;
-    m_xy_double_opt[DOUBLE_LIBASS_LINE_POSITION] = options.line_position;
-    m_xy_double_opt[DOUBLE_LIBASS_PRUNE_DELAY] = options.prune_delay;
+    const LibassRenderOptions options = NormalizeLibassOptionsInPlace();
 
     for(int i = 0; i < m_pTextInput.GetCount(); i++)
         m_pTextInput[i]->m_libass_options = options;
@@ -2323,6 +2309,7 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
                 rts->m_render_backend = backend;
             }
         }
+        InvalidateSubtitle();
         break;
     }
     case INT_TEXT_RENDERER_MODE:

@@ -90,7 +90,6 @@ public:
         xy_free(g_f); g_f=NULL;
     }
 
-private:
     int init(double sigma)
     {
         double a = -1 / (sigma * sigma * 2);
@@ -1285,13 +1284,12 @@ bool Rasterizer::GaussianBlur( const Overlay& input_overlay, double gaussian_blu
     if( gaussian_blur_radius_y < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
         gaussian_blur_radius_y = 1;//make sure that it really do a blur
 
-    flyweight<key_value<double, GaussianCoefficients, GaussianFilterKey<GaussianCoefficients>>, no_locking>
-        fw_filter_x(gaussian_blur_strength_x);
-    flyweight<key_value<double, GaussianCoefficients, GaussianFilterKey<GaussianCoefficients>>, no_locking>
-        fw_filter_y(gaussian_blur_strength_y);
-
-    const GaussianCoefficients& filter_x = fw_filter_x.get();
-    const GaussianCoefficients& filter_y = fw_filter_y.get();
+    // Keep the last kernel on each worker. Adjacent drawings tend to use the
+    // same blur radius, and workers must not mutate a shared flyweight table.
+    static thread_local GaussianCoefficients filter_x(gaussian_blur_strength_x);
+    static thread_local GaussianCoefficients filter_y(gaussian_blur_strength_y);
+    if (filter_x.sigma != gaussian_blur_strength_x) filter_x.init(gaussian_blur_strength_x);
+    if (filter_y.sigma != gaussian_blur_strength_y) filter_y.init(gaussian_blur_strength_y);
 
     int bluradjust_x = filter_x.g_r * 8;
     int bluradjust_y = filter_y.g_r * 8;
@@ -1545,6 +1543,9 @@ static __forceinline __m128i packed_pix_mix_sse2(const __m128i& dst,
 
 static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int w, DWORD color)
 {
+    if (w <= 0)
+        return;
+
     __m128i c_r = _mm_set1_epi32( (color & 0xFF0000) );
     __m128i c_g = _mm_set1_epi32( (color & 0xFF00)<<8 );
     __m128i c_b = _mm_set1_epi32( (color & 0xFF)<<16 );
@@ -1552,23 +1553,23 @@ static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int 
     __m128i zero = _mm_setzero_si128();
 
     __m128i ones = _mm_set1_epi16(0x1);
+    const __m128i all_ones = _mm_cmpeq_epi32(zero, zero);
 
     const BYTE *alpha_end0 = alpha + (w&~15);
+    const BYTE *alpha_end4 = alpha + (w&~3);
     const BYTE *alpha_end = alpha + w;
     for ( ; alpha<alpha_end0; alpha+=16, dst+=16*4 )
     {
         __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
+
         __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
         __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
         __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
         __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+48));
 
-        __m128i ra;
-#ifdef _DEBUG
-        ra = _mm_setzero_si128();
-#endif // _DEBUG
-        ra = _mm_cmpeq_epi32(ra, ra);
-        ra = _mm_xor_si128(ra, a);
+        __m128i ra = _mm_xor_si128(all_ones, a);
         __m128i a1 = _mm_unpacklo_epi8(ra, a);
         __m128i a2 = _mm_unpackhi_epi8(a1, zero);
         a1 = _mm_unpacklo_epi8(a1, zero);
@@ -1591,9 +1592,25 @@ static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int 
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+32), d3);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+48), d4);
     }
+    for ( ; alpha<alpha_end4; alpha+=4, dst+=4*4 )
+    {
+        const uint32_t raw4 = *reinterpret_cast<const uint32_t*>(alpha);
+        if (raw4 == 0)
+            continue;
+        __m128i a = _mm_cvtsi32_si128(static_cast<int>(raw4));
+        __m128i ra = _mm_xor_si128(all_ones, a);
+        __m128i a1 = _mm_unpacklo_epi8(ra, a);
+        a1 = _mm_unpacklo_epi8(a1, zero);
+        a1 = _mm_add_epi16(a1, ones);
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+        d1 = packed_pix_mix_sse2(d1, c_r, c_g, c_b, a1);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), d1);
+    }
     DWORD * dst_w = reinterpret_cast<DWORD*>(dst);
     for ( ; alpha<alpha_end; alpha++, dst_w++ )
     {
+        if (*alpha == 0)
+            continue;
         pixmix_sse2(dst_w, color, *alpha);
     }
 }
@@ -1726,11 +1743,16 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
 
     __m128i ones = _mm_set1_epi16(0x1);
 
+    if (w <= 0)
+        return;
+
     const BYTE *alpha_end0 = alpha + (w&~15);
     const BYTE *alpha_end = alpha + w;
     for ( ; alpha<alpha_end0; alpha+=16, dst+=16*4 )
     {
         __m128i a  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+            continue;
         __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
         __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
         __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
@@ -1762,6 +1784,8 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
     DWORD * dst_w = reinterpret_cast<DWORD*>(dst);
     for ( ; alpha<alpha_end; alpha++, dst_w++ )
     {
+        if (*alpha == 0)
+            continue;
         int a = *alpha + 1;
         DWORD r_b = ((_r_b * a)&0xff00ff00)>>8;
         DWORD a_g = ((_f_g * a)&0xff00ff00)>>8;// FF * (*alpha+1) >> 8 = alpha
@@ -1813,11 +1837,7 @@ void AlphaBlt8bppSse2(byte* pY,
     __m128i zero = _mm_setzero_si128();
     __m128i s = _mm_set1_epi16(Y);               //s = c  0  c  0  c  0  c  0  c  0  c  0  c  0  c  0    
 
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi32(ones, ones);
+    __m128i ones = _mm_cmpeq_epi32(zero, zero);
     ones = _mm_srli_epi16(ones, 15);
     ones = _mm_slli_epi16(ones, 8);
 
@@ -1837,7 +1857,13 @@ void AlphaBlt8bppSse2(byte* pY,
             }
             for(; dy < dy_end_mod16; sa+=8, dy+=16)
             {
-                __m128i a = _mm_loadl_epi64((__m128i*)sa);
+                const __m128i a16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sa));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi8(a16, zero)) == 0xFFFF)
+                {
+                    sa += 8;
+                    continue;
+                }
+                __m128i a = a16;
 
                 //Y
                 __m128i d = _mm_load_si128((__m128i*)dy);
@@ -2050,9 +2076,7 @@ void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
         }
     }
     // Copy over leftover spans.
-    while(itA != itAE)
-        dst.push_back(*itA);
-        ++itA;
+    dst.insert(dst.end(), itA, itAE);
     while(itB != itBE)
     {
         unsigned __int64 x1 = (*itB).first + offset1;
@@ -2066,6 +2090,47 @@ void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
     }
 }
 
+
+// A particle has a single color and no clip mask. Fuse coverage and blending
+// so that even a one-pixel shape does not allocate a temporary alpha plane.
+void Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
+                           CPoint p, DWORD color, bool body, bool border)
+{
+    if (!(color >> 24) || (border && !overlay.mBorder)) return;
+    const int left = (p.x + overlay.mOffsetX + 4) >> 3;
+    const int top = (p.y + overlay.mOffsetY + 4) >> 3;
+    clip &= CRect(left, top, left + overlay.mOverlayWidth, top + overlay.mOverlayHeight);
+    if (clip.IsRectEmpty()) return;
+    const BYTE* coverage = border ? overlay.mBorder.get() : overlay.mBody.get();
+    for (int y = clip.top; y < clip.bottom; ++y)
+    {
+        int src = (y - top) * overlay.mOverlayPitch + clip.left - left;
+        int dst = (y - target.y) * target.pitch;
+        for (int x = clip.left; x < clip.right; ++x, ++src)
+        {
+            int shape = coverage[src];
+            if (!body) shape -= overlay.mBody.get()[src];
+            if (shape <= 0) continue;
+            int alpha = (shape * (color >> 24) + 32) >> 6;
+            if (target.type == XyBitmap::PACK)
+            {
+                pixmix_c(reinterpret_cast<DWORD*>(target.plans[0] + dst) + x - target.x, color, alpha);
+            }
+            else
+            {
+                int off = dst + x - target.x;
+                int ia = 256 - alpha;
+                target.plans[0][off] = (target.plans[0][off] * ia) >> 8;
+                for (int i = 1; i < 4; ++i)
+                {
+                    int component = (color >> (8 * (3 - i))) & 255;
+                    BYTE& pixel = target.plans[i][off];
+                    pixel = (pixel * ia + component * (alpha + 1)) >> 8;
+                }
+            }
+        }
+    }
+}
 
 SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, const CRect& clipRect, 
     const GrayImage2* alpha_mask, 
@@ -3243,7 +3308,7 @@ bool PathData::EndPath(HDC hdc)
     if(succeeded)
     {
         mPathPoints = GetPath(hdc, NULL, NULL, 0);
-        if(!mPathPoints)
+        if(mPathPoints < 1)
             return true;
         mpPathTypes = (BYTE*)malloc(sizeof(BYTE) * mPathPoints);
         mpPathPoints = (POINT*)malloc(sizeof(POINT) * mPathPoints);
@@ -3271,7 +3336,7 @@ bool PathData::PartialEndPath(HDC hdc, long dx, long dy)
         BYTE* pNewTypes;
         POINT* pNewPoints;
         nPoints = GetPath(hdc, NULL, NULL, 0);
-        if(!nPoints)
+        if(nPoints < 1)
             return true;
         pNewTypes = (BYTE*)realloc(mpPathTypes, (mPathPoints + nPoints) * sizeof(BYTE));
         pNewPoints = (POINT*)realloc(mpPathPoints, (mPathPoints + nPoints) * sizeof(POINT));
@@ -3515,7 +3580,8 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
     mHeight = size.cy;
     // Initialize edge buffer.  We use edge 0 as a sentinel.
     mEdgeNext = 1;
-    mEdgeHeapSize = 2048;
+    // Small drawings usually cross each scanline twice. Grow on demand.
+    mEdgeHeapSize = mHeight < 128 ? 2 * mHeight + 1 : 2048;
     mpEdgeBuffer = (Edge*)malloc(sizeof(Edge)*mEdgeHeapSize);
     // Initialize scanline list.
     mpScanBuffer = DEBUG_NEW unsigned int[mHeight];

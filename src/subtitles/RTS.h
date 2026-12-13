@@ -72,8 +72,9 @@ interface IXySubRenderFrame;
 
 class CWord
 {
-    bool NeedTransform  ();
-    void Transform      (PathData* path_data, const CPointCoor2& org);
+    bool NeedTransform() { return NeedTransform(m_style.get()); }
+    bool NeedTransform(const STSStyle& style);
+    void Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
     void TransformMod   (PathData* path_data, const CPointCoor2& org);
 //  void Transform_C    (PathData* path_data, const CPointCoor2 &org );
 //  void Transform_SSE2 (PathData* path_data, const CPointCoor2 &org );
@@ -99,6 +100,7 @@ public:
     
     bool operator==(const CWord& rhs)const;
 
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style);
     static void PaintFromOverlay   (const CPointCoor2& p, const CPointCoor2& trans_org2, OverlayKey &subpixel_variance_key, SharedPtrOverlay& overlay);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
@@ -180,6 +182,9 @@ protected:
     virtual bool CreatePath(PathData* path_data);
 
 public:
+    friend class CRenderedTextSubtitle;
+    SharedPtrOverlay m_fixedOverlay;
+    int m_subpixelLevel = -1;
     CPolygon(const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
         , double scalex, double scaley, int baseline
         , double target_scale_x=1.0, double target_scale_y=1.0
@@ -287,11 +292,29 @@ class CSubtitle: private CAtlList<CLine*>
 public:
     int                      m_scrAlignment;
     int                      m_wrapStyle;
+    CPolygon*                m_simplePolygon = nullptr; // owned by m_words
+    struct PolygonAnimation {
+        STSStyle from, to, current;
+        int start, end;
+        double accel;
+    };
+    std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     bool                     m_fAnimated;
     bool                     m_fAnimated2; //If this Subtitle has animate effect
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
-    SharedPtrModEffectState      m_mod_effects;
+    SharedPtrModEffectState  m_mod_effects;
+
+    bool HasMovement() const
+    {
+        return m_effects[EF_MOVE] || (m_mod_effects && (m_mod_effects->feature_mask & MOD_EFFECT_MOVE));
+    }
+
+    bool HasOrigin() const
+    {
+        return m_effects[EF_ORG] || (m_mod_effects && (m_mod_effects->feature_mask & MOD_EFFECT_MOVING_ORG));
+    }
+
     CAtlList<SharedPtrCWord> m_words;
     SharedPtrCClipper        m_pClipper;
     CRect                    m_rect, m_clip;
@@ -358,7 +381,7 @@ public:
 };
 
 [uuid("537DCACA-2812-4a4f-B2C6-1A34C17ADEB0")]
-class CRenderedTextSubtitle : public CSubPicProviderImpl, public ISubStream, public ISubPicProviderEx2, public CSimpleTextSubtitle
+class CRenderedTextSubtitle : public CSubPicProviderImpl, public ISubStream, public ISubPicProviderEx2, public ISubPicProviderEx3, public CSimpleTextSubtitle
 {
 public:
     enum AssCmdType
@@ -417,7 +440,8 @@ public:
         CMD_xshad,
         CMD_ybord,
         CMD_yshad,
-        CMD_1img,
+        CMD_MOD_FIRST,
+        CMD_1img = CMD_MOD_FIRST,
         CMD_2img,
         CMD_3img,
         CMD_4img,
@@ -459,11 +483,6 @@ public:
         AssCmdType cmdType;
         CAtlArray<CStringW> strParams;
         AssTagList embeded;
-        // Legacy fallback for MOD-only commands in default (non-MOD) mode.
-        // legacyCmdType == CMD_COUNT means no legacy equivalent (skip the tag).
-        // legacyParam is set only for inline fallbacks; bracket fallbacks reuse strParams.
-        AssCmdType legacyCmdType = CMD_COUNT;
-        CStringW legacyParam;
     };
 public:
     static std::size_t SetMaxCacheSize(std::size_t max_cache_size);
@@ -485,10 +504,13 @@ private:
     int                      m_ktype, m_kstart, m_kend;
     int                      m_nPolygon;
     int                      m_polygonBaselineOffset;
+    SharedPtrCPolygon        m_lastPolygon;
+    AssTagList               m_drawingTags;
     double                   m_fps;
     int                      m_period;//1000/m_fps
     double                   m_target_scale_x, m_target_scale_y;
     bool                     m_movable;
+    int                      m_max_bitmap_count;
     // Set only while MOD CSRI rendering targets the caller's RGB32 surface.
     SubPicDesc*              m_direct_render_target;
 
@@ -498,7 +520,7 @@ private:
     void ParseString (CSubtitle* sub, CStringW str, const FwSTSStyle& style, const SharedPtrConstModStyleState& mod_style);
     void ParsePolygon(CSubtitle* sub, const CStringW& str, const FwSTSStyle& style, const SharedPtrConstModStyleState& mod_style);
 
-    static bool ParseSSATag(AssTagList *assTags, const CStringW& str);
+    bool ParseSSATag(AssTagList *assTags, const CStringW& str);
     bool ParseSSATag(CSubtitle* sub, const AssTagList& assTags, STSStyle& style, const STSStyle& org,
         SharedPtrModStyleState& mod_style, bool fAnimate = false);
     bool ParseSSATag(CSubtitle* sub, const CStringW& str, STSStyle& style, const STSStyle& org,
@@ -507,6 +529,7 @@ private:
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 
     double CalcAnimation(double dst, double src, bool fAnimate);
+    COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
 
     CSubtitle* GetSubtitle(int entry);
@@ -544,6 +567,9 @@ public:
         const RECT& video_rect, const RECT& subtitle_target_rect,
         const SIZE& original_video_size,
         REFERENCE_TIME rt, double fps);
+
+    // ISubPicProviderEx3
+    STDMETHODIMP SetMaxBitmapCount(int max_bitmap_count);
 
     // ISubPicProviderEx && ISubPicProviderEx2
     STDMETHODIMP_(POSITION) GetStartPosition(REFERENCE_TIME rt, double fps);

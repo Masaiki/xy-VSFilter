@@ -29,6 +29,10 @@ ASS/SSA subtitles. The in-memory buffer retains up to 256 messages (2 KiB per
 message, with longer messages marked as truncated); verbose debug output is
 excluded. Logs are not saved to disk and disappear when the DLL is unloaded.
 
+For libass, automatic event pruning only applies to streamed subtitles. External
+ASS files keep all events for backward seeking. Changing style overrides reparses
+the original file or stream header and preserves buffered stream packets.
+
 ## How to compile
 1. Clone or download release from https://github.com/ShiftMediaProject/VSYASM and https://github.com/ShiftMediaProject/VSNASM, and run install_script.bat as administrator.
 2. Clone the repo and run `git submodule update --init --recursive --remote` in the folder.
@@ -57,7 +61,10 @@ Ordinary solid-color subtitles continue to use the existing SSE2 rasterizer
 path. MOD state is allocated only after a MOD feature is applied, PNG files are
 decoded through WIC once per resource state, and only gradient/image draw items
 use the variable-paint pixel loop. Switching compatibility mode clears rendered
-subtitle and bitmap state while retaining the shared lexical ASS-tag cache.
+subtitle and bitmap state. The shared ASS tag cache keys each block by its text
+and compatibility mode. Each mode matches its longest known command prefix,
+so `\rnd20` selects style `nd20` via `\r` in xy mode and sets random displacement
+in MOD mode.
 
 ## Note
 This project (XySubFilter with libass) is a **variant** of XySubFilter, which uses [libass](https://github.com/libass/libass) to render **SSA/ASS**, so

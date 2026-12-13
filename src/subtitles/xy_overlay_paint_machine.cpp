@@ -12,9 +12,10 @@
 
 void OverlayPaintMachine::Paint(SharedPtrOverlay* overlay)
 {
-    if (!m_overlay)
+    if (!m_painted)
     {
         m_inner_paint_machine->Paint(m_layer, &m_overlay);
+        m_painted = true;
     }
     if(overlay)
         *overlay = m_overlay;
@@ -23,7 +24,11 @@ void OverlayPaintMachine::Paint(SharedPtrOverlay* overlay)
 CRectCoor2 OverlayPaintMachine::CalcDirtyRect()
 {
     ASSERT(m_inner_paint_machine);
-    m_inner_paint_machine->Paint(m_layer, &m_overlay);//fix me: not a decent state machine yet
+    if (!m_painted)
+    {
+        m_inner_paint_machine->Paint(m_layer, &m_overlay);//fix me: not a decent state machine yet
+        m_painted = true;
+    }
     if (m_overlay)
     {
         int x = m_overlay->mOffsetX;
@@ -59,7 +64,6 @@ void CWordPaintMachine::Paint( LAYER layer, SharedPtrOverlay* overlay )
 void CWordPaintMachine::PaintBody( const SharedPtrCWord& word, const CPointCoor2& p, SharedPtrOverlay* overlay )
 {
     if(!word->m_str.Get() || overlay==NULL) return;
-
     bool error = false;
     do 
     {

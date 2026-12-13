@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "LibassRenderOptions.h"
-#include "libass_context.h"
+#include "RTS.h"
 
 TEST(LibassOptionsTest, NormalizesShaper)
 {
@@ -122,7 +122,8 @@ TEST(LibassOptionsTest, ParsesStyleOverrideString)
 
 TEST(LibassOptionsTest, ContextRetainsNormalizedRenderOptions)
 {
-    ASS_Context context{};
+    STSStyle style;
+    ASS_Context context(style);
 
     LibassRenderOptions options;
     options.font_scale = 500.0;
@@ -130,7 +131,7 @@ TEST(LibassOptionsTest, ContextRetainsNormalizedRenderOptions)
     options.shaper = static_cast<LibassShaper>(-3);
     options.style_override = static_cast<LibassStyleOverride>(99);
     options.prune_delay = 20000.0;
-    context.ApplyRenderOptions(options, nullptr);
+    context.ApplyRenderOptions(options);
 
     EXPECT_DOUBLE_EQ(100.0, context.m_options.font_scale);
     EXPECT_DOUBLE_EQ(150.0, context.m_options.line_position);
@@ -140,4 +141,124 @@ TEST(LibassOptionsTest, ContextRetainsNormalizedRenderOptions)
 
     context.SetExtraStyleOverrides({"FontName=Arial"});
     context.SetExtraStyleOverrides({});
+}
+
+namespace {
+void OpenOptionsScript(CRenderedTextSubtitle& renderer)
+{
+    char script[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[V4+ Styles]\n"
+        "Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n"
+        "[Events]\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello\n"
+        "Dialogue: 0,0:00:03.00,0:00:05.00,Default,,0,0,0,,World\n";
+    ASSERT_TRUE(renderer.Open(reinterpret_cast<BYTE*>(script), sizeof(script) - 1,
+        DEFAULT_CHARSET, L"CSRI memory subtitles"));
+    ASSERT_TRUE(renderer.m_ass_context.m_assloaded);
+}
+
+ASS_Image* RenderOptionsFrame(ASS_Context& context, int time)
+{
+    ass_set_frame_size(context.m_renderer.get(), 640, 360);
+    return context.RenderFrame(time, nullptr);
+}
+}
+
+TEST(LibassOptionsTest, ForceUsesDefaultStyleAtOpenAndOnChange)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    LibassRenderOptions options;
+    options.style_override = LIBASS_STYLE_OVERRIDE_FORCE;
+    renderer.SetLibassRenderOptions(options);
+    ASSERT_NO_FATAL_FAILURE(OpenOptionsScript(renderer));
+    STSStyle style;
+    style.fontName = L"Arial";
+    style.colors[0] = RGB(17, 34, 51);
+    style.alpha[0] = 0x40;
+    ASSERT_TRUE(renderer.SetDefaultStyle(style));
+    for (int i = 0; i < 2; ++i) {
+        if (i == 1) {
+            options.style_override = LIBASS_STYLE_OVERRIDE_SCALE;
+            renderer.SetLibassRenderOptions(options);
+            options.style_override = LIBASS_STYLE_OVERRIDE_FORCE;
+            renderer.SetLibassRenderOptions(options);
+        }
+        ASS_Image* image = RenderOptionsFrame(renderer.m_ass_context, 1000);
+        while (image && image->type != ASS_Image::IMAGE_TYPE_CHARACTER) image = image->next;
+        ASSERT_NE(nullptr, image);
+        EXPECT_EQ(0x11223340u, image->color);
+    }
+}
+
+TEST(LibassOptionsTest, FileEventsSurviveBackwardSeekWithPruning)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    LibassRenderOptions options;
+    options.prune_delay = 0;
+    renderer.SetLibassRenderOptions(options);
+    ASSERT_NO_FATAL_FAILURE(OpenOptionsScript(renderer));
+    auto& context = renderer.m_ass_context;
+    EXPECT_NE(nullptr, RenderOptionsFrame(context, 1000));
+    EXPECT_NE(nullptr, RenderOptionsFrame(context, 4000));
+    EXPECT_NE(nullptr, RenderOptionsFrame(context, 1000));
+}
+
+TEST(LibassOptionsTest, RemovingOverridesRestoresOriginalTrack)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    LibassRenderOptions options;
+    options.style_overrides = L"FontSize=80,PlayResX=1280";
+    renderer.SetLibassRenderOptions(options);
+    ASSERT_NO_FATAL_FAILURE(OpenOptionsScript(renderer));
+    auto& track = renderer.m_ass_context.m_track;
+    ASSERT_EQ(2, track->n_events);
+    EXPECT_EQ(80, track->styles[track->events[0].Style].FontSize);
+    options.style_overrides = L"Bold=1";
+    renderer.SetLibassRenderOptions(options);
+    EXPECT_EQ(25, track->styles[track->events[0].Style].FontSize);
+    EXPECT_EQ(640, track->PlayResX);
+    options.style_overrides.Empty();
+    renderer.SetLibassRenderOptions(options);
+    EXPECT_EQ(0, track->styles[track->events[0].Style].Bold);
+}
+
+TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
+{
+    STSStyle style;
+    ASS_Context context(style);
+    char header[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[V4+ Styles]\n"
+        "Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n"
+        "[Events]\nFormat: Layer, Start, End, Name, Style, MarginL, MarginR, MarginV, Effect, Text\n";
+    LibassRenderOptions options;
+    options.prune_delay = 0;
+    context.ApplyRenderOptions(options);
+    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
+    char old[] = "1,0,,Default,0,0,0,,Expired";
+    char live[] = "2,1,Actor,Default,5,6,7,,Still, visible";
+    context.ProcessChunk(old, sizeof(old) - 1, 0, 1000);
+    context.ProcessChunk(live, sizeof(live) - 1, 2000, 2000);
+    ASSERT_NE(nullptr, RenderOptionsFrame(context, 2500));
+    ASSERT_EQ(1, context.m_track->n_events);
+    options.style_overrides = L"FontSize=80";
+    context.ApplyRenderOptions(options);
+    ASSERT_EQ(1, context.m_track->n_events);
+    const auto& event = context.m_track->events[0];
+    EXPECT_EQ(2, event.ReadOrder);
+    EXPECT_EQ(2000, event.Start);
+    EXPECT_STREQ("Actor", event.Name);
+    EXPECT_STREQ("Still, visible", event.Text);
+    EXPECT_EQ(80, context.m_track->styles[event.Style].FontSize);
+    options.style_override = LIBASS_STYLE_OVERRIDE_NO;
+    context.ApplyRenderOptions(options);
+    ASSERT_EQ(1, context.m_track->n_events);
+    EXPECT_EQ(25, context.m_track->styles[context.m_track->events[0].Style].FontSize);
+    context.FlushEvents();
+    context.SetExtraStyleOverrides({"FontSize=30"});
+    EXPECT_EQ(0, context.m_track->n_events);
 }

@@ -58,7 +58,8 @@ class OverlayPaintMachine
 public:
     OverlayPaintMachine(const SharedCWordPaintMachine& inner_paint_machine, CWordPaintMachine::LAYER layer)
         : m_inner_paint_machine(inner_paint_machine)
-        , m_layer(layer) {}
+        , m_layer(layer)
+        , m_painted(false) {}
  
     void Paint(SharedPtrOverlay* overlay);
     CRectCoor2 CalcDirtyRect();//return a 8x8 supersampled rect
@@ -68,6 +69,7 @@ private:
     CWordPaintMachine::LAYER m_layer;
 
     SharedPtrOverlay m_overlay;
+    bool m_painted;
 };
 
 

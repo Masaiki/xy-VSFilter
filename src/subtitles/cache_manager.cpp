@@ -141,7 +141,7 @@ ULONG PathDataCacheKey::UpdateHashValue()
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_text_renderer_mode;
     m_hash_value += (m_hash_value<<5);
-    const uint64_t mod_hash = static_cast<uint64_t>(m_mod_hash);
+    const uint64_t mod_hash = m_mod_geometry ? m_mod_geometry->path_hash : 0;
     m_hash_value += static_cast<ULONG>(mod_hash ^ (mod_hash >> 32));
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_mod_compatibility_mode;

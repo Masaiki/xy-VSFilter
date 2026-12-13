@@ -135,9 +135,6 @@ CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
 	// Check if pixel format is supported
 	switch (fmt->pixfmt) {
 		case CSRI_F_BGR_:
-		case CSRI_F_BGR:
-		case CSRI_F_YUY2:
-		case CSRI_F_YV12:
 			vsf_inst->pixfmt = fmt->pixfmt;
 			break;
 

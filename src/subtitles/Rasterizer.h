@@ -167,8 +167,8 @@ public:
 
     void CleanUp()
     {
-        mBody.reset((BYTE*)NULL);
-        mBorder.reset((BYTE*)NULL);
+        mBody.reset();
+        mBorder.reset();
         mOffsetX=mOffsetY=mWidth=mHeight=0;
         mOverlayWidth=mOverlayHeight=mOverlayPitch=0;
         mVsFilterModGradientWidth=mVsFilterModGradientHeight=0;
@@ -250,6 +250,9 @@ public:
     static bool GaussianBlur( const Overlay& input_overlay, double gaussian_blur_strength, 
         double target_scale_x, double target_scale_y, 
         SharedPtrOverlay output_overlay );
+
+    static void DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
+                          CPoint p, DWORD color, bool body, bool border);
 
     static SharedPtrByte CompositeAlphaMask(const SharedPtrOverlay& overlay, const CRect& clipRect, 
         const GrayImage2* alpha_mask, 

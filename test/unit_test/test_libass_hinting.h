@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "LibassHinting.h"
-#include "libass_context.h"
+#include "STS.h"
 
 TEST(LibassHintingTest, NormalizesValidModes)
 {
@@ -22,16 +22,17 @@ TEST(LibassHintingTest, NormalizesInvalidModesToNone)
 
 TEST(LibassHintingTest, ContextDefaultsToNoneAndRetainsConfiguredMode)
 {
-    ASS_Context context{};
+    STSStyle style;
+    ASS_Context context(style);
 
     EXPECT_EQ(LIBASS_HINTING_NONE, context.m_options.hinting_mode);
 
     LibassRenderOptions options;
     options.hinting_mode = LIBASS_HINTING_LIGHT;
-    context.ApplyRenderOptions(options, nullptr);
+    context.ApplyRenderOptions(options);
     EXPECT_EQ(LIBASS_HINTING_LIGHT, context.m_options.hinting_mode);
 
     options.hinting_mode = static_cast<LibassHintingMode>(100);
-    context.ApplyRenderOptions(options, nullptr);
+    context.ApplyRenderOptions(options);
     EXPECT_EQ(LIBASS_HINTING_NONE, context.m_options.hinting_mode);
 }

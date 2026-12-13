@@ -18,6 +18,8 @@
 #include "moreuuids.h"
 #include <Mfidl.h>
 #include <evr.h>
+#include <deque>
+#include <thread>
 
 #include "SubFrame.h"
 
@@ -55,7 +57,7 @@ const SubRenderOptionsImpl::OptionMap options[] =
 // Constructor
 //
 
-static void detect_style_changes(STSStyle *before, STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
+static void detect_style_changes(const STSStyle *before, const STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
     if (!after) return;
     CStringA prefix;
     if (name) {
@@ -194,6 +196,10 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     , m_hSystrayThread(0)
     , m_context_id(0)
     , m_last_requested(-1)
+    , m_segment_start(0)
+    , m_playback_rate(1.0)
+    , m_external_subtitle(false)
+    , m_paused_stream_time(0)
     , m_workaround_mpc_hc(false)
     , m_disconnect_entered(false)
 {
@@ -294,6 +300,7 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
 
 XySubFilter::~XySubFilter()
 {
+    StopDelivery();
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
     m_frd.EndThreadEvent.Set();
     CAMThread::Close();
@@ -352,6 +359,7 @@ int XySubFilter::GetPinCount()
 
 STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
 {
+    if (!pGraph) Disconnect();
     CAutoLock cAutoLock(&m_csFilter);
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this)<<" pGraph:"<<(void*)pGraph);
     HRESULT hr = NOERROR;
@@ -437,15 +445,6 @@ STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
     }
     else
     {
-        if (m_consumer)
-        {
-            if (FAILED(m_consumer->Disconnect())) {
-                XY_LOG_ERROR("Failed to disconnect consumer");
-            }
-            m_filter_info_string = m_xy_str_opt[STRING_NAME];
-            CAutoLock cAutoLock(&m_csConsumer);
-            m_consumer = NULL;
-        }
         ::DeleteSystray(&m_hSystrayThread, &m_tbid);
         m_workaround_mpc_hc   = false;
         m_not_first_pause     = false;
@@ -469,9 +468,27 @@ STDMETHODIMP XySubFilter::QueryFilterInfo( FILTER_INFO* pInfo )
     return hr;
 }
 
+STDMETHODIMP XySubFilter::Run(REFERENCE_TIME tStart)
+{
+    HRESULT hr = CBaseFilter::Run(tStart);
+    // On a plain resume stream time continues from where it paused; after a seek
+    // or rate change, even one done while paused, it restarts from zero.
+    CRefTime now;
+    if (SUCCEEDED(hr) && SUCCEEDED(StreamTime(now)) && (now <= 0 || now < m_paused_stream_time - 1000000))
+        UpdateSegment();
+    return hr;
+}
+
 STDMETHODIMP XySubFilter::Pause()
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
+    // Players stop the graph to seek or change the rate; frames are requested
+    // before Run, so pick up the new segment here.
+    CRefTime now;
+    if (m_State == State_Stopped)
+        UpdateSegment();
+    else if (m_State == State_Running && SUCCEEDED(StreamTime(now)))
+        m_paused_stream_time = now;
     HRESULT hr = NOERROR;
     CAutoLock lck(&m_csFilter);
     if (!m_not_first_pause)
@@ -499,23 +516,29 @@ STDMETHODIMP XySubFilter::Pause()
     return CBaseFilter::Pause();
 }
 
+// Only valid while stream time is zero, i.e. at the start of a segment.
+void XySubFilter::UpdateSegment()
+{
+    // Query the graph without holding m_csFilter: it may call into the renderer,
+    // whose threads take m_csFilter in RequestFrame.
+    CComQIPtr<IMediaSeeking> seeking = m_pGraph;
+    LONGLONG pos;
+    double rate;
+    if (!seeking || FAILED(seeking->GetRate(&rate)) || rate <= 0 || FAILED(seeking->GetCurrentPosition(&pos)))
+        return;
+    CAutoLock lock(&m_csFilter);
+    m_segment_start = pos;
+    m_playback_rate = rate;
+    m_paused_stream_time = 0;
+}
+
 //
 // XyOptionsImpl
 //
 
 void XySubFilter::UpdateLibassRenderOptions()
 {
-    const LibassRenderOptions options = GetLibassRenderOptions();
-
-    m_xy_int_opt[INT_LIBASS_HINTING_MODE] = static_cast<int>(options.hinting_mode);
-    m_xy_int_opt[INT_LIBASS_SHAPER] = static_cast<int>(options.shaper);
-    m_xy_int_opt[INT_LIBASS_STYLE_OVERRIDE] = static_cast<int>(options.style_override);
-    m_xy_int_opt[INT_LIBASS_GLYPH_CACHE_LIMIT] = options.glyph_cache_limit;
-    m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE] = options.bitmap_cache_max_size;
-    m_xy_double_opt[DOUBLE_LIBASS_FONT_SCALE] = options.font_scale;
-    m_xy_double_opt[DOUBLE_LIBASS_LINE_SPACING] = options.line_spacing;
-    m_xy_double_opt[DOUBLE_LIBASS_LINE_POSITION] = options.line_position;
-    m_xy_double_opt[DOUBLE_LIBASS_PRUNE_DELAY] = options.prune_delay;
+    const LibassRenderOptions options = NormalizeLibassOptionsInPlace();
 
     for(int i = 0; i < m_pSubtitleInputPin.GetCount(); i++)
         m_pSubtitleInputPin[i]->m_libass_options = options;
@@ -709,6 +732,8 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
                 rts->m_render_backend = backend;
             }
         }
+        m_context_id++;
+        InvalidateSubtitle();
         break;
     }
     case INT_TEXT_RENDERER_MODE:
@@ -911,24 +936,6 @@ STDMETHODIMP XySubFilter::XySetBool(unsigned field, bool      value)
                 m_xy_bool_opt[BOOL_IS_MOVABLE] = ((rts->IsMovable()) && ((rts->IsSimple()) || (value)));
         }
         break;
-    case BOOL_FORCE_DEFAULT_STYLE:
-        {
-            CAutoLock cAutolock1(&m_csFilter);
-            CRenderedTextSubtitle *pRTS = dynamic_cast<CRenderedTextSubtitle *>(m_curSubStream);
-            if (pRTS && pRTS->m_ass_context.m_assloaded) {
-                if (value) {
-                    pRTS->reserved_styles.clear();
-                    POSITION pos = pRTS->m_styles.GetStartPosition();
-                    while (pos) {
-                        CSTSStyleMap::CPair *pair = pRTS->m_styles.GetNext(pos);
-                        detect_style_changes(&m_defStyle, pair->m_value, pair->m_key.GetString(), pRTS->reserved_styles);
-                    }
-
-                    detect_style_changes(nullptr, &m_defStyle, nullptr, pRTS->styles_overrides);
-                }
-            }
-        }
-
     }
     return DirectVobSubImpl::XySetBool(field, value);
 }
@@ -978,24 +985,10 @@ HRESULT XySubFilter::SetCurStyles( const SubStyle sub_style[], int count )
 {
     HRESULT hr = NOERROR;
     CAutoLock cAutoLock(&m_csFilter);
-    auto new_defStyle = static_cast<STSStyle *>(sub_style[0].style);
-    sub_style += 1;
+    ++sub_style; // The first entry is the separately applied default style.
     CRenderedTextSubtitle *rts;
     if (rts = dynamic_cast<CRenderedTextSubtitle *>(m_curSubStream))
     {
-        if (rts->m_ass_context.m_assloaded) {
-            if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                rts->reserved_styles.clear();
-                POSITION pos = rts->m_styles.GetStartPosition();
-                while (pos) {
-                    CSTSStyleMap::CPair *pair = rts->m_styles.GetNext(pos);
-                    detect_style_changes(new_defStyle, pair->m_value, pair->m_key.GetString(), rts->reserved_styles);
-                }
-
-                detect_style_changes(nullptr, new_defStyle, nullptr, rts->styles_overrides);
-            }
-        }
-
         if (count != rts->m_styles.GetCount())
         {
             return E_INVALIDARG;
@@ -1015,13 +1008,10 @@ HRESULT XySubFilter::SetCurStyles( const SubStyle sub_style[], int count )
             ASSERT(style);
             if (sub_style[i].style)
             {
-                if (rts->m_ass_context.m_assloaded) {
-                    if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE])
-                        detect_style_changes(style, static_cast<STSStyle *>(sub_style[i].style), sub_style[i].name, rts->reserved_styles);
-                    else
-                        detect_style_changes(style, static_cast<STSStyle *>(sub_style[i].style), sub_style[i].name, rts->styles_overrides);
-                }
-                *style = *static_cast<STSStyle *>(sub_style[i].style);
+                const auto& edited = *static_cast<STSStyle*>(sub_style[i].style);
+                if (rts->m_ass_context.m_assloaded && *style != edited)
+                    rts->m_original_styles.emplace(sub_style[i].name, *style);
+                *style = edited;
                 changed = true;
             }
         }
@@ -1606,6 +1596,81 @@ DWORD XySubFilter::ThreadProc()
 // ISubRenderProvider
 //
 
+// Workers finish out of order. Only this FIFO calls the consumer, without
+// holding any filter or renderer locks. No job retains the provider.
+struct XySubFilter::DeliveryQueue
+{
+    struct Entry {
+        REFERENCE_TIME start, stop;
+        LPVOID context;
+        ULONGLONG context_id;
+        AssFrame pending;
+        CComPtr<IXySubRenderFrame> frame;
+    };
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Entry> entries;
+    bool stopped = false;
+    std::thread thread;
+
+    void Run(CComPtr<ISubRenderConsumer> consumer)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            changed.wait(lock, [&] { return stopped || !entries.empty(); });
+            if (stopped) return;
+            Entry item = std::move(entries.front());
+            entries.pop_front();
+            changed.notify_all();
+            lock.unlock();
+            if (item.pending.valid()) {
+                item.frame = new XySubRenderFrameWrapper2(item.pending.get(), item.context_id);
+            }
+            lock.lock();
+            if (stopped) return;
+            lock.unlock();
+            consumer->DeliverFrame(item.start, item.stop, item.context, item.frame);
+            lock.lock();
+        }
+    }
+
+    bool WaitForSpace()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return stopped || entries.size() < (sizeof(void*) == 8 ? 16 : 4); });
+        return !stopped;
+    }
+
+    void Push(Entry entry)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.push_back(std::move(entry));
+        changed.notify_all();
+    }
+};
+
+void XySubFilter::StopDelivery()
+{
+    std::shared_ptr<DeliveryQueue> queue;
+    {
+        CAutoLock lock(&m_csFilter);
+        queue.swap(m_delivery);
+    }
+    if (!queue) return;
+    {
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        queue->stopped = true;
+        queue->entries.clear();
+        queue->changed.notify_all();
+    }
+    // A consumer can disconnect from inside DeliverFrame.
+    if (queue->thread.get_id() == std::this_thread::get_id())
+        queue->thread.detach();
+    else
+        queue->thread.join();
+}
+
 STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context )
 {
     TRACE_RENDERER_REQUEST_TIMING("Look up subpic for start:"<<start
@@ -1614,10 +1679,19 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 
     HRESULT hr;
 
+    std::shared_ptr<DeliveryQueue> delivery;
+    {
+        CAutoLock lock(&m_csFilter);
+        delivery = m_delivery;
+    }
+    if (delivery && !delivery->WaitForSpace()) return VFW_E_WRONG_STATE;
+
     CComPtr<IXySubRenderFrame> sub_render_frame;
     {
         CAutoLock cAutoLock(&m_csFilter);
 
+        if (!m_consumer || m_disconnect_entered || (delivery && delivery != m_delivery))
+            return VFW_E_WRONG_STATE;
         hr = UpdateParamFromConsumer();
         if (FAILED(hr))
         {
@@ -1626,13 +1700,47 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
         }
 
         //
-        REFERENCE_TIME subtitleStart = (start - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv; // no, it won't overflow if we use normal parameters (__int64 is enough for about 2000 hours if we multiply it by the max: 65536 as m_SubtitleSpeedMul)
-        REFERENCE_TIME subtitleStop = (stop - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv;
+        REFERENCE_TIME media_start = start, media_stop = stop;
+        if (m_external_subtitle && m_playback_rate != 1.0)
+        {
+            media_start = m_segment_start + static_cast<REFERENCE_TIME>((start - m_segment_start) * m_playback_rate);
+            media_stop = m_segment_start + static_cast<REFERENCE_TIME>((stop - m_segment_start) * m_playback_rate);
+        }
+        REFERENCE_TIME subtitleStart = (media_start - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv; // no, it won't overflow if we use normal parameters (__int64 is enough for about 2000 hours if we multiply it by the max: 65536 as m_SubtitleSpeedMul)
+        REFERENCE_TIME subtitleStop = (media_stop - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv;
         REFERENCE_TIME now = subtitleStart; //NOTE: It seems that the physically right way is (start + stop) / 2, but...
         m_last_requested = now;
 
         if(m_sub_provider)
         {
+            auto rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
+#ifndef SUBTITLE_FRAME_DUMP_FILE
+            if (rts && rts->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS &&
+                rts->m_ass_context.CanPreRender() && !m_xy_str_opt[STRING_CONNECTED_CONSUMER].IsEmpty() &&
+                m_xy_str_opt[STRING_CONNECTED_CONSUMER].CompareNoCase(L"XySubFilterConsumer") != 0) {
+                XySubRenderProviderWrapper2::Params params;
+                if (SUCCEEDED(params.Read(this)) && (params.output_rect & params.subtitle_target_rect) == params.output_rect) {
+                    params.output_rect.MoveToXY(0, 0);
+                    auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(
+                        params.use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F, params.output_rect, params.subtitle_target_rect);
+                    AssFrame pending = rts->m_ass_context.QueueFrame(cfg, params.original_video_size,
+                        params.max_bitmap_count, now, params.fps, false);
+                    if (pending.valid()) {
+                        if (!m_delivery) {
+                            auto queue = std::make_shared<DeliveryQueue>();
+                            queue->thread = std::thread([queue, consumer = m_consumer] {
+                                HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+                                queue->Run(consumer);
+                                if (SUCCEEDED(result)) CoUninitialize();
+                            });
+                            m_delivery = queue;
+                        }
+                        m_delivery->Push({start, stop, context, m_context_id, pending, {}});
+                        return S_OK;
+                    }
+                }
+            }
+#endif
             hr = m_sub_provider->RequestFrame(&sub_render_frame, now);
             if (FAILED(hr))
             {
@@ -1672,11 +1780,15 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
                 ASSERT(0);
             }
 
-            CRenderedTextSubtitle * rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
             m_xy_bool_opt[BOOL_IS_MOVABLE] = (!rts) || ((rts->IsMovable()) && ((rts->IsSimple()) || (m_xy_bool_opt[BOOL_ALLOW_MOVING])));
+        }
+        if (m_delivery) {
+            m_delivery->Push({start, stop, context, m_context_id, {}, sub_render_frame});
+            return S_OK;
         }
     }
     CAutoLock cAutoLock(&m_csConsumer);
+    if (!m_consumer) return VFW_E_WRONG_STATE;
     //fix me: print osd message
     TRACE_RENDERER_REQUEST("Returnning "<<XY_LOG_VAR_2_STR(hr)<<XY_LOG_VAR_2_STR(sub_render_frame));
     hr =  m_consumer->DeliverFrame(start, stop, context, sub_render_frame);
@@ -1686,32 +1798,25 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 STDMETHODIMP XySubFilter::Disconnect( void )
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
-    //If the consumer also calls provider->Disconnect inside its Disconnect implementation, 
-    //we won't fall into a dead loop.
-    if (!m_disconnect_entered)
+    // Detach before calling the consumer. Disconnect may be reentrant.
+    CComPtr<ISubRenderConsumer> consumer;
     {
-        CAutoLock cAutoLock(&m_csFilter);
+        CAutoLock lock(&m_csFilter);
+        if (!m_consumer || m_disconnect_entered) return S_FALSE;
         m_disconnect_entered = true;
-        ASSERT(m_consumer);
-        if (m_consumer)
-        {
-            HRESULT hr = m_consumer->Disconnect();
-            if (FAILED(hr))
-            {
-                XY_LOG_WARN("Failed to disconnect with consumer!");
-            }
-            CAutoLock cAutoLock(&m_csConsumer);
-            m_consumer = NULL;
-        }
-        else
-        {
-            XY_LOG_ERROR("No consumer connected. It is expected to be called by a consumer!");
-        }
+        CAutoLock consumer_lock(&m_csConsumer);
+        consumer.Attach(m_consumer.Detach());
         m_filter_info_string = m_xy_str_opt[STRING_NAME];
-        m_disconnect_entered = false;
-        return S_OK;
     }
-    return S_FALSE;
+    StopDelivery();
+    if (FAILED(consumer->Disconnect())) {
+        XY_LOG_WARN("Failed to disconnect with consumer!");
+    }
+    {
+        CAutoLock lock(&m_csFilter);
+        m_disconnect_entered = false;
+    }
+    return S_OK;
 }
 
 //
@@ -2186,31 +2291,19 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
             }
             pRTS->SetForceDefaultStyle(m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]);
             if (pRTS->m_ass_context.m_assloaded) {
-                if (pSubStream != m_curSubStream) {
-                    if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                        pRTS->reserved_styles.clear();
-                        POSITION pos = pRTS->m_styles.GetStartPosition();
-                        while (pos) {
-                            CSTSStyleMap::CPair *pair = pRTS->m_styles.GetNext(pos);
-                            detect_style_changes(&m_defStyle, pair->m_value, pair->m_key.GetString(), pRTS->reserved_styles);
-                        }
-
-                        detect_style_changes(nullptr, &m_defStyle, nullptr, pRTS->styles_overrides);
+                // Always derive the full set of edits from the original styles.
+                // A toggle or track rebuild must not lose earlier property edits.
+                std::vector<CStringA> overrides;
+                if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
+                    detect_style_changes(nullptr, &m_defStyle, nullptr, overrides);
+                } else {
+                    for (const auto& original : pRTS->m_original_styles) {
+                        STSStyle* current;
+                        if (pRTS->m_styles.Lookup(original.first, current))
+                            detect_style_changes(&original.second, current, original.first, overrides);
                     }
                 }
-
-                std::vector<CStringA> styles_overrides;
-
-                if (pRTS->styles_overrides.size()) {
-                    styles_overrides.swap(pRTS->styles_overrides);
-                }
-                else if (!m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                    styles_overrides.swap(pRTS->reserved_styles);
-                }
-
-                // Combines the generated overrides with the user's libass style
-                // override string (see STRING_LIBASS_STYLE_OVERRIDES).
-                pRTS->m_ass_context.SetExtraStyleOverrides(std::move(styles_overrides));
+                pRTS->m_ass_context.SetExtraStyleOverrides(std::move(overrides));
             }
 
             pRTS->m_ePARCompensationType = CSimpleTextSubtitle::EPCTDisabled;
@@ -2343,6 +2436,17 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
     }
 
     m_curSubStream = pSubStream;
+    m_external_subtitle = false;
+    POSITION pos = m_pSubStreams.GetHeadPosition(), pos2 = m_fIsSubStreamEmbeded.GetHeadPosition();
+    while (pos)
+    {
+        bool embedded = m_fIsSubStreamEmbeded.GetNext(pos2);
+        if (m_pSubStreams.GetNext(pos) == pSubStream)
+        {
+            m_external_subtitle = !embedded;
+            break;
+        }
+    }
 
     SetYuvMatrix();
     SetRgbOutputLevel();
@@ -2364,7 +2468,7 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
     else
     {
         m_sub_provider = NULL;
-        if (pSubStream!=NULL) 
+        if (pSubStream!=NULL)
         {
             XY_LOG_WARN("This subtitle stream is NOT supported");
         }
@@ -2488,6 +2592,8 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     //fix me: is it right?
     //fix me: use REFERENCE_TIME instead?
     double fps = 10000000.0/rt_fps;
+    if (m_external_subtitle)
+        fps /= m_playback_rate; // external subtitles advance rate * frame duration per frame
     bool update_subtitle = false;
     //bool clear_consumer = false;
 

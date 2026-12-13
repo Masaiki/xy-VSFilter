@@ -148,7 +148,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::NewSegment( REFERENCE_TIME tStart, REF
     m_pRTS->RemoveAllEntries();
     m_pRTS->CreateSegments();
     if (m_pRTS->m_ass_context.m_assloaded) {
-        ass_flush_events(m_pRTS->m_ass_context.m_track.get());
+        m_pRTS->m_ass_context.FlushEvents();
     }
     if (m_pRTS->m_csri_context.m_csri_loaded) {
         m_pRTS->m_csri_context.discard(1);
@@ -257,7 +257,8 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
         else if(m_mt.subtype == MEDIASUBTYPE_SSA || m_mt.subtype == MEDIASUBTYPE_ASS || m_mt.subtype == MEDIASUBTYPE_ASS2)
         {
             if (m_pRTS->m_ass_context.m_assloaded && m_pRTS->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
-                ass_process_chunk(m_pRTS->m_ass_context.m_track.get(), (char *)pData, len, tStart / 10000, (tStop - tStart) / 10000);
+                m_pRTS->m_ass_context.ProcessChunk(reinterpret_cast<const char*>(pData), len,
+                    tStart / 10000, (tStop - tStart) / 10000);
                 return S_OK;
             }
             if (m_pRTS->m_csri_context.m_csri_loaded && m_pRTS->m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI) {

@@ -1,6 +1,7 @@
 #include <afx.h>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <vector>
 
 #define XY_UNIT_TEST
 //#include "test_interlaced_uv_alphablend.h"
@@ -20,19 +21,44 @@
 #include "test_vsfilter_mod.h"
 #include "test_overall.h"
 
+#ifdef DEBUG
+extern bool g_fUseKASSERT;
+#endif
 
 int wmain(int argc, wchar_t ** argv)
 {
-    if (argc!=2)
-    {
-        std::wcout<<argv[0]<<L" script_name"<<std::endl;
-        return -1;
+    if (GetEnvironmentVariableW(L"XY_TEST_NONINTERACTIVE", NULL, 0)) {
+        SetErrorMode(SEM_FAILCRITICALERRORS |
+                     SEM_NOGPFAULTERRORBOX |
+                     SEM_NOOPENFILEERRORBOX);
+#ifdef DEBUG
+        g_fUseKASSERT = true;
+#endif
     }
-    char namebuf[256];
-    WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, namebuf, sizeof(namebuf)/sizeof(char), NULL, NULL);
-    OpenTestScript(namebuf);
 
     testing::InitGoogleTest(&argc, argv);
+    if (testing::GTEST_FLAG(list_tests)) {
+        return RUN_ALL_TESTS();
+    }
 
-    return RUN_ALL_TESTS();
+    if (argc != 2) {
+        std::wcerr << argv[0] << L" script_name [GoogleTest options]" << std::endl;
+        return 1;
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, argv[1], -1,
+                                           NULL, 0, NULL, NULL);
+    if (!length) {
+        std::wcerr << L"Cannot encode script path: " << argv[1] << std::endl;
+        return 1;
+    }
+    std::vector<char> filename(length);
+    if (!WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, filename.data(), length,
+                            NULL, NULL) || !OpenTestScript(filename.data())) {
+        std::wcerr << L"Cannot open test script: " << argv[1] << std::endl;
+        return 1;
+    }
+
+    const int result = RUN_ALL_TESTS();
+    CloseTestScript();
+    return result;
 }

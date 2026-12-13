@@ -1126,6 +1126,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
     bool fComment = false;
 
     int start_time = 0;
+    bool fSync = false; // anything before the first SYNC is header, not a caption
 
     while(file->ReadString(buff))
     {
@@ -1146,7 +1147,7 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             {
                 int time = 0;
 
-                for(i = 12; i < ubuff.GetLength(); i++)
+                for(i += 12; i < ubuff.GetLength(); i++)
                 {
                     if(ubuff[i] != '>' && ubuff[i] != 'M')
                     {
@@ -1159,11 +1160,13 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
                     else break;
                 }
 
-                ret.Add(
-                    SMI2SSA(caption, CharSet),
-                    file->IsUnicode(),
-                    start_time, time);
+                if(fSync)
+                    ret.Add(
+                        SMI2SSA(caption, CharSet),
+                        file->IsUnicode(),
+                        start_time, time);
 
+                fSync = true;
                 start_time = time;
                 caption.Empty();
             }
@@ -1175,10 +1178,11 @@ static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
             fComment = false;
     }
 
-    ret.Add(
-        SMI2SSA(caption, CharSet),
-        file->IsUnicode(),
-        start_time, MAXLONG);
+    if(fSync)
+        ret.Add(
+            SMI2SSA(caption, CharSet),
+            file->IsUnicode(),
+            start_time, MAXLONG);
 
     return(true);
 }
@@ -1420,87 +1424,59 @@ static bool LoadUUEFont(CTextFile* file)
     return(true);
 }
 
-static bool DecodeUUEGraphic(const CStringW& encoded, std::vector<BYTE>& output)
-{
-    const int len = encoded.GetLength();
-    if (len == 0 || (len & 3) == 1) {
-        return false;
-    }
-
-    std::vector<BYTE> data(static_cast<size_t>(len));
-    for (int i = 0; i < len; ++i) {
-        data[i] = static_cast<BYTE>(encoded[i] - 33);
-    }
-
-    size_t decoded_length = 0;
-    const int complete = len & ~3;
-    for (int i = 0; i < complete; i += 4) {
-        output.push_back(static_cast<BYTE>(
-            ((data[i] & 63) << 2) | ((data[i + 1] >> 4) & 3)));
-        output.push_back(static_cast<BYTE>(
-            ((data[i + 1] & 15) << 4) | ((data[i + 2] >> 2) & 15)));
-        output.push_back(static_cast<BYTE>(
-            ((data[i + 2] & 3) << 6) | (data[i + 3] & 63)));
-        decoded_length += 3;
-    }
-
-    if ((len & 3) == 2) {
-        output.push_back(static_cast<BYTE>(
-            ((data[complete] & 63) << 2) | ((data[complete + 1] >> 4) & 3)));
-        ++decoded_length;
-    } else if ((len & 3) == 3) {
-        output.push_back(static_cast<BYTE>(
-            ((data[complete] & 63) << 2) | ((data[complete + 1] >> 4) & 3)));
-        output.push_back(static_cast<BYTE>(
-            ((data[complete + 1] & 15) << 4) | ((data[complete + 2] >> 2) & 15)));
-        decoded_length += 2;
-    }
-    return decoded_length == output.size();
-}
-
 static void RegisterEmbeddedGraphic(CSimpleTextSubtitle& subtitle,
     const CStringW& resource_id, const CStringW& encoded)
 {
-    if (resource_id.IsEmpty() || encoded.IsEmpty()) {
-        return;
-    }
+    const int length = encoded.GetLength();
+    if (resource_id.IsEmpty() || !length || length % 4 == 1) return;
 
+    // ASS attachments encode six bits per character without padding.
     std::vector<BYTE> decoded;
-    decoded.reserve(static_cast<size_t>(encoded.GetLength()) * 3 / 4 + 2);
-    if (DecodeUUEGraphic(encoded, decoded) && !decoded.empty()) {
-        subtitle.m_mod_image_cache.RegisterEmbedded(resource_id, &decoded[0], decoded.size());
+    decoded.reserve(static_cast<size_t>(length) * 3 / 4);
+    unsigned bits = 0;
+    int available = 0;
+    for (int i = 0; i < length; ++i) {
+        if (encoded[i] < 33 || encoded[i] > 96) return;
+        bits = (bits << 6) | (encoded[i] - 33);
+        available += 6;
+        if (available >= 8) {
+            available -= 8;
+            decoded.push_back(static_cast<BYTE>(bits >> available));
+        }
     }
+    subtitle.m_mod_image_cache.RegisterEmbedded(resource_id, decoded.data(), decoded.size());
 }
 
-static bool LoadUUEGraphic(CTextFile* file, CSimpleTextSubtitle& subtitle,
-    CStringW resource_id)
+static void LoadGraphics(CTextFile* file, CSimpleTextSubtitle& subtitle)
 {
-    CStringW line;
-    CStringW encoded;
-    resource_id.Trim();
-    while (file->ReadString(line)) {
+    CStringW line, resource_id, encoded;
+    for (;;) {
+        const ULONGLONG pos = file->GetPosition();
+        if (!file->ReadString(line)) break;
         FastTrim(line);
-        if (line.IsEmpty()) {
-            break;
-        }
-        if (line[0] == L'[') {
-            break;
-        }
+        if (line.IsEmpty()) continue;
 
-        CStringW lower(line);
-        lower.MakeLower();
-        if (lower.Find(L"filename:") == 0) {
+        // UUE includes '[' and ']'. Only hand actual section headers back
+        // to the outer parser, which must still process the next section.
+        if (line[0] == L'[' && (line.CompareNoCase(L"[Events]") == 0
+                || line.CompareNoCase(L"[Fonts]") == 0
+                || line.CompareNoCase(L"[Script Info]") == 0
+                || line.CompareNoCase(L"[V4 Styles]") == 0
+                || line.CompareNoCase(L"[V4+ Styles]") == 0
+                || line.CompareNoCase(L"[V4++ Styles]") == 0
+                || line.CompareNoCase(L"[Aegisub Project Garbage]") == 0)) {
+            file->Seek(pos, CFile::begin);
+            break;
+        }
+        if (line.Left(9).CompareNoCase(L"filename:") == 0) {
             RegisterEmbeddedGraphic(subtitle, resource_id, encoded);
-            resource_id = line.Mid(9);
-            resource_id.Trim();
+            resource_id = line.Mid(9).Trim();
             encoded.Empty();
-            continue;
+        } else if (!resource_id.IsEmpty()) {
+            encoded += line;
         }
-        encoded += line;
     }
-
     RegisterEmbeddedGraphic(subtitle, resource_id, encoded);
-    return true;
 }
 
 static bool IsAegisubProcess()
@@ -1520,7 +1496,7 @@ static bool IsAegisubProcess()
     return executable.Find(L"aegisub") >= 0;
 }
 
-static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet, bool skip_events, bool skip_styles)
 {
     bool fRet = false;
 
@@ -1595,6 +1571,7 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
         }
         else if(entry == L"style")
         {
+            if (skip_styles) { if (fEOF) break; continue; }
             STSStyle* style = DEBUG_NEW STSStyle;
             if(!style) return(false);
 
@@ -1724,14 +1701,15 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
         else if(entry == L"[events]")
         {
             fRet = true;
+            if (skip_events) break;
         }
         else if(entry == L"fontname")
         {
             LoadUUEFont(file);
         }
-        else if(entry == L"filename")
+        else if(entry == L"[graphics]")
         {
-            LoadUUEGraphic(file, ret, GetStr(buff));
+            LoadGraphics(file, ret);
         }
         else if(entry == L"update details" && IsAegisubProcess())
         {
@@ -1788,6 +1766,11 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
     }
 //    ret.Sort();
     return(fRet);
+}
+
+static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+{
+    return OpenSubStationAlphaEx(file, ret, CharSet, false, false);
 }
 
 static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
@@ -2085,11 +2068,13 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_eYCbCrRange          = YCbCrRange_AUTO;
     m_fForcedDefaultStyle  = false;
     m_defaultStyle.charSet = DEFAULT_CHARSET;
-    m_ass_context          = {};
     m_render_backend       = SUBTITLE_RENDER_BACKEND_LIBASS;
     m_text_renderer_mode   = TEXT_RENDERER_LEGACY_GDI;
     m_vsfilter_compatibility_mode = VSFILTER_COMPATIBILITY_XY;
     m_csri_context = {};
+    m_legacy_events_deferred = false;
+    m_deferred_charset     = DEFAULT_CHARSET;
+    m_opening_from_memory  = false;
 }
 
 CSimpleTextSubtitle::~CSimpleTextSubtitle()
@@ -2099,6 +2084,7 @@ CSimpleTextSubtitle::~CSimpleTextSubtitle()
 
 void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
 {
+    sts.EnsureLegacyEventsLoaded();
     Empty();
 
     m_name                         = sts.m_name;
@@ -2117,6 +2103,7 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_text_renderer_mode           = NormalizeTextRendererMode(sts.m_text_renderer_mode);
     m_vsfilter_compatibility_mode  = NormalizeVsFilterCompatibilityMode(sts.m_vsfilter_compatibility_mode);
     CopyStyles     (sts.m_styles  );
+    m_original_styles = sts.m_original_styles;
     m_segments.Copy(sts.m_segments);
     m_entries.Copy (sts.m_entries );
 }
@@ -2162,9 +2149,12 @@ void CSimpleTextSubtitle::Empty()
     m_dstScreenSize = CSize(0, 0);
     m_mod_resource_path.Empty();
     m_mod_image_cache.Clear();
+    m_original_styles.clear();
     m_styles.Free();
     m_segments.RemoveAll();
     m_entries.RemoveAll();
+    m_legacy_events_deferred = false;
+    m_deferred_charset = DEFAULT_CHARSET;
 }
 
 static bool SegmentCompStart(const STSSegment& segment, int start)
@@ -2436,6 +2426,10 @@ bool CSimpleTextSubtitle::SetDefaultStyle(STSStyle& s)
     LogStyles(m_styles);
 
     m_defaultStyle = s;
+    if (m_ass_context.m_options.style_override == LIBASS_STYLE_OVERRIDE_FORCE) {
+        m_ass_context.ApplyDefaultStyle();
+        m_last_frame.Release();
+    }
     return true;
 }
 
@@ -2452,6 +2446,7 @@ void CSimpleTextSubtitle::SetForceDefaultStyle( bool value )
 
 void CSimpleTextSubtitle::ConvertToTimeBased(double fps)
 {
+    EnsureLegacyEventsLoaded();
     if(m_mode == TIME) return;
 
     for(int i = 0, j = m_entries.GetCount(); i < j; i++)
@@ -2468,6 +2463,7 @@ void CSimpleTextSubtitle::ConvertToTimeBased(double fps)
 
 void CSimpleTextSubtitle::ConvertToFrameBased(double fps)
 {
+    EnsureLegacyEventsLoaded();
     if(m_mode == FRAME) return;
 
     for(int i = 0, j = m_entries.GetCount(); i < j; i++)
@@ -2484,6 +2480,7 @@ void CSimpleTextSubtitle::ConvertToFrameBased(double fps)
 
 int CSimpleTextSubtitle::SearchSub(int t, double fps)
 {
+    EnsureLegacyEventsLoaded();
     int i = 0, j = m_entries.GetCount() - 1, ret = -1;
 
     if(j >= 0 && t >= TranslateStart(j, fps))
@@ -2522,6 +2519,7 @@ int CSimpleTextSubtitle::SearchSub(int t, double fps)
 
 const STSSegment* CSimpleTextSubtitle::SearchSubs(int t, double fps, /*[out]*/ int* iSegment, int* nSegments)
 {
+    EnsureLegacyEventsLoaded();
     int segmentsCount = m_segments.GetCount();
     int i = 0, j = segmentsCount - 1;
 
@@ -2568,6 +2566,7 @@ const STSSegment* CSimpleTextSubtitle::SearchSubs(int t, double fps, /*[out]*/ i
 
 STSSegment* CSimpleTextSubtitle::SearchSubs2(int t, double fps, /*[out]*/ int* iSegment, int* nSegments)
 {
+    EnsureLegacyEventsLoaded();
     int segmentsCount = m_segments.GetCount();
     int i = 0, j = segmentsCount - 1;
 
@@ -2781,6 +2780,7 @@ static int comp2(const void* a, const void* b)
 
 void CSimpleTextSubtitle::Sort(bool fRestoreReadorder)
 {
+    EnsureLegacyEventsLoaded();
     qsort(m_entries.GetData(), m_entries.GetCount(), sizeof(STSEntry), !fRestoreReadorder ? comp1 : comp2);
     CreateSegments();
 }
@@ -2852,6 +2852,8 @@ void CSimpleTextSubtitle::CreateSegments()
 bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
 {
     Empty();
+    m_ass_context.UnloadASS();
+    m_last_frame.Release();
 
     CWebTextFile f(CTextFile::UTF8);
     if(!f.Open(fn)) return(false);
@@ -2865,7 +2867,8 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
     }
 
     const wchar_t *ext = PathFindExtensionW(fn);
-    if (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"))
+    const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"));
+    if (is_ass_ssa)
     {
         m_ass_context.LoadASSFile(f.GetFilePath());
         if (m_csri_context.m_loader && m_csri_context.m_loader->is_loaded()) {
@@ -2873,7 +2876,9 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
         }
     }
 
-    return(Open(&f, CharSet, name));
+    const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
+        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.CanPreRender();
+    return(Open(&f, CharSet, name, defer_events));
 }
 
 static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s = CString())
@@ -2886,6 +2891,11 @@ static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s 
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
+    return Open(f, CharSet, name, false);
+}
+
+bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events)
+{
     Empty();
 
     ULONGLONG pos = f->GetPosition();
@@ -2893,7 +2903,11 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
     for(int i = 0; i < nOpenFuncts; i++)
     {
         XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<func_name[i]<<" begin" );
-        if(!OpenFuncts[i].open(f, *this, CharSet) /*|| !GetCount()*/)
+        const bool skip_events = defer_events && OpenFuncts[i].open == OpenSubStationAlpha;
+        const bool opened = skip_events
+            ? OpenSubStationAlphaEx(f, *this, CharSet, true, false)
+            : OpenFuncts[i].open(f, *this, CharSet);
+        if(!opened /*|| !GetCount()*/)
         {
             if(m_entries.GetCount() > 0)
             {
@@ -2922,10 +2936,19 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
         if(f2.Open(f->GetFilePath() + _T(".style")))
             OpenSubStationAlpha(&f2, *this, CharSet);
 
-        //      Sort();
-        CreateSegments();
+        if (skip_events && m_entries.GetCount() == 0)
+        {
+            m_legacy_events_deferred = true;
+            m_deferred_charset = CharSet;
+            OnChanged();
+        }
+        else
+        {
+            //      Sort();
+            CreateSegments();
 
-        ChangeUnknownStylesToDefault();
+            ChangeUnknownStylesToDefault();
+        }
 
         if(m_dstScreenSize == CSize(0, 0)) m_dstScreenSize = CSize(384, 288);
 
@@ -2952,15 +2975,33 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 
     fclose(tmp);
 
+    m_opening_from_memory = true;
     bool fRet = Open(fn, CharSet, name);
+    m_opening_from_memory = false;
 
     _tremove(fn);
 
     return(fRet);
 }
 
+void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
+{
+    if (!m_legacy_events_deferred) return;
+    // Try once. A missing file would otherwise be reopened on every lookup.
+    m_legacy_events_deferred = false;
+    CWebTextFile f(CTextFile::UTF8);
+    if (!f.Open(m_path) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
+        m_entries.RemoveAll();
+        XY_LOG_ERROR("Failed to read deferred subtitle events");
+        return;
+    }
+    CreateSegments();
+    ChangeUnknownStylesToDefault();
+}
+
 bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::enc e)
 {
+    EnsureLegacyEventsLoaded();
     if(fn.Mid(fn.ReverseFind('.')+1).CompareNoCase(G_EXTTYPESTR[et]))
     {
         if(fn[fn.GetLength()-1] != '.') fn += _T(".");
@@ -3213,6 +3254,9 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
 
 bool CSimpleTextSubtitle::IsEmpty()
 {
+    if (m_legacy_events_deferred && m_ass_context.m_assloaded &&
+        m_ass_context.m_track && m_ass_context.m_track->n_events > 0)
+        return false;
     return m_entries.IsEmpty();
 }
 

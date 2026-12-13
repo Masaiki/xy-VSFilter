@@ -203,20 +203,19 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
 TEST(VsFilterModTest, PaintOnlyStateDoesNotFragmentPathCache)
 {
     ModStyleState plain_state;
-    plain_state.RecomputeHash();
+    plain_state.RecomputePathHash();
 
     ModStyleState gradient_state;
-    gradient_state.feature_mask = MOD_FEATURE_GRADIENT;
     gradient_state.paint[0].mode = MOD_PAINT_GRADIENT;
     gradient_state.paint[0].colors[3] = 0x00112233;
-    gradient_state.RecomputeHash();
+    gradient_state.RecomputePathHash();
 
-    EXPECT_NE(plain_state.hash, gradient_state.hash);
+    EXPECT_TRUE(plain_state.SamePath(gradient_state));
     EXPECT_EQ(plain_state.path_hash, gradient_state.path_hash);
 
     gradient_state.feature_mask |= MOD_FEATURE_DISTORT;
     gradient_state.distort_x[1] = 1.25;
-    gradient_state.RecomputeHash();
+    gradient_state.RecomputePathHash();
     EXPECT_NE(plain_state.path_hash, gradient_state.path_hash);
 }
 
@@ -259,9 +258,17 @@ TEST(VsFilterModTest, SwitchesSemanticsWithoutDiscardingLexicalTagCache)
     ASSERT_NE(nullptr, mod_first.get());
     ASSERT_NE(nullptr, mod_second.get());
     ASSERT_NE(nullptr, mod_first->m_mod_style.get());
-    EXPECT_NE(0u, mod_first->m_mod_style->feature_mask & MOD_FEATURE_GRADIENT);
+    EXPECT_EQ(MOD_PAINT_GRADIENT, mod_first->m_mod_style->paint[0].mode);
     EXPECT_EQ(nullptr, mod_second->m_mod_style.get());
-    EXPECT_EQ(cached_tag_count, tag_cache->GetCurItemNum());
+    EXPECT_GT(tag_cache->GetCurItemNum(), cached_tag_count);
+
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_XY);
+    CSubtitle2List again;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &again));
+    ASSERT_FALSE(again.IsEmpty());
+    const auto word = FindTextWord(again.GetHead().s, 0);
+    ASSERT_NE(nullptr, word.get());
+    EXPECT_EQ(nullptr, word->m_mod_style.get());
 }
 
 TEST(VsFilterModTest, ModModeWithoutModTagsKeepsSidecarsEmpty)
@@ -330,6 +337,21 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     opaque_box_key.UpdateHashValue();
     EXPECT_FALSE(base_key == opaque_box_key);
     EXPECT_NE(base_key.GetHashValue(), opaque_box_key.GetHashValue());
+
+    // Force a collision on both architectures, including the Win32 case.
+    auto first = boost::make_shared<ModStyleState>();
+    first->feature_mask = MOD_FEATURE_Z;
+    first->z = 15.48483 * 80;
+    first->RecomputePathHash();
+    word->m_mod_style = first;
+    PathDataCacheKey near_key(*word);
+    auto second = boost::make_shared<ModStyleState>(*first);
+    second->z = 30.87822 * 80;
+    second->path_hash = first->path_hash;
+    word->m_mod_style = second;
+    PathDataCacheKey far_key(*word);
+    EXPECT_EQ(near_key.UpdateHashValue(), far_key.UpdateHashValue());
+    EXPECT_FALSE(near_key == far_key);
 }
 
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
@@ -437,7 +459,7 @@ TEST(VsFilterModTest, DefaultModeKeepsLegacyRemainderForEmptyBrackets)
 }
 
 // \rndx must skip the MOD prefix "rnd" (CMD_rnd) and fall back to \r, not degrade
-// into another MOD command. Guards the legacy_type < CMD_1img check.
+// into another MOD command. Guards the xy command lookup check.
 TEST(VsFilterModTest, DefaultModeDegradesRndxSkippingModPrefix)
 {
     CCritSec lock;
@@ -485,7 +507,7 @@ TEST(VsFilterModTest, DefaultModeDegradesMoverToMoveEffect)
 }
 
 // MOD-only tags whose shorter prefixes match no legacy command are skipped
-// entirely in default mode (legacyCmdType == CMD_COUNT -> continue).
+// entirely in default mode.
 TEST(VsFilterModTest, DefaultModeSkipsModTagsWithoutLegacyPrefix)
 {
     CCritSec lock;
@@ -559,3 +581,84 @@ TEST(VsFilterModTest, ModModeScalesGeometryMatchingTargetScale)
     EXPECT_NEAR(xy_size.cy, mod_size.cy, 2);
 }
 
+
+TEST(VsFilterModTest, ReadsGraphicsWithBracketAtStartOfDataLine)
+{
+    // UUE of an 8x8 solid RGBA(0,1,2,232) PNG, wrapped at 80 columns.
+    char script[] = R"ass([Script Info]
+ScriptType: v4.00+
+Filename: not-an-attachment
+PlayResX: 640
+PlayResY: 360
+[Graphics]
+filename: swatch.png
+C6"/2QU+'AI!!!!.35B%5A!!!!A!!!!)#!9!!!$%$\[,!!!"%UF%162Y!1%)!@@_!!!"!OA!!1,I!!%#
+[!!"!OA!!1,I!!%#[!!"!OA!!1,I!!!"!OA!!1,I!!%#[!!"!OA!!1,I!!%#[!!"!OA!!1,I!!!"!OA!
+!1,I!!%#[!!"!OA!!1,I!!%#[!!"!OA!!1,I!!!"!OA!!1,I!!%#[!!"!OA!!1,I!!%#[!!"!OA!!1,I
+!!!"!OA!!1,I!!%#[!!"!OA!!1,I!!%#[!!"!OA!!1,I!!!"!OA!!1,I!!%#[!!"!OA!!1,I!!%#[!!"
+!OA!!1,I!!!"!OA!!1,I!!%#[!!"!OA!!1,I!!%#[!!"!OA!!1,I!!!"!OA!!1,I!!%#[!!"!OA!!1,I
+!!%#[!!"!OA!!1,I^JM[Q2YLG[)!!!!!356/2+Z#9))
+[V4+ Styles]
+Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1
+[Events]
+Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello
+)ass";
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    ASSERT_TRUE(renderer.Open(reinterpret_cast<BYTE*>(script), sizeof(script) - 1, DEFAULT_CHARSET, L"graphics"));
+    EXPECT_EQ(640, renderer.m_dstScreenSize.cx);
+    ASSERT_EQ(1u, renderer.m_styles.GetCount());
+    auto image = renderer.m_mod_image_cache.Resolve(L"swatch.png", L"", L"");
+    ASSERT_NE(nullptr, image.get());
+    ASSERT_EQ(256u, image->GetByteCount());
+    EXPECT_EQ(232, image->GetPixels()[255]);
+}
+
+TEST(VsFilterModTest, FirstValidOriginAndMovementWinAcrossDialects)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\org(10,20)\\org(30,40,50,60)\\moves3(0,0,10,10,20,0)\\pos(1,2,30)}A", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+
+    CSubtitle2List subtitles;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &subtitles));
+    ASSERT_FALSE(subtitles.IsEmpty());
+    const CSubtitle2& line = subtitles.GetHead();
+    EXPECT_EQ(10 * 8, line.org2.x);
+    EXPECT_EQ(20 * 8, line.org2.y);
+    ASSERT_NE(nullptr, line.s->m_mod_effects.get());
+    EXPECT_NE(0u, line.s->m_mod_effects->feature_mask & MOD_EFFECT_MOVE);
+    EXPECT_EQ(nullptr, line.s->m_effects[EF_MOVE]);
+    const auto word = FindTextWord(line.s, 0);
+    ASSERT_NE(nullptr, word.get());
+    EXPECT_EQ(nullptr, word->m_mod_style.get());
+}
+
+TEST(VsFilterModTest, XyRecognizesNamedStyleWithModPrefix)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.m_dstScreenSize = CSize(640, 360);
+    auto style = new STSStyle(*renderer.CreateDefaultStyle(DEFAULT_CHARSET));
+    style->fontSize = 51;
+    renderer.AddStyle(L"nd20", style);
+    renderer.Add(L"{\\fs80\\rnd20}A\\N{\\fs51}B", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    CSubtitle2List subtitles;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &subtitles));
+    ASSERT_FALSE(subtitles.IsEmpty());
+    const auto word = FindTextWord(subtitles.GetHead().s, 0);
+    const auto control = FindTextWord(subtitles.GetHead().s, 1);
+    ASSERT_TRUE(word && control);
+    EXPECT_EQ(control->m_style.get().fontSize, word->m_style.get().fontSize);
+}

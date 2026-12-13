@@ -1,5 +1,10 @@
 #include "stdafx.h"
 #include "libass_context.h"
+#include "STS.h"
+#include "xy_bitmap.h"
+#include <algorithm>
+#include <deque>
+#include <thread>
 #include "LibassLog.h"
 
 static void LibassMessageCallback(int level, const char* format, va_list args, void*)
@@ -36,6 +41,10 @@ static std::unique_ptr<char[]> read_file_bytes(FILE *fp, size_t *bufsize)
         return nullptr;
     }
     long sz = ftell(fp);
+    if (sz <= 0 || sz == LONG_MAX) {
+        fclose(fp);
+        return nullptr;
+    }
     rewind(fp);
     std::unique_ptr<char[]> buf = std::make_unique<char[]>(sz + 1);
     size_t bytes_read = 0;
@@ -84,6 +93,232 @@ static ASS_Hinting ToAssHinting(LibassHintingMode mode)
     }
 }
 
+static void ConfigureRenderer(ASS_Renderer* renderer, const LibassRenderOptions& opts)
+{
+    ass_set_font_scale(renderer, opts.font_scale);
+    ass_set_line_spacing(renderer, opts.line_spacing);
+    ass_set_line_position(renderer, 100.0 - opts.line_position);
+    ass_set_shaper(renderer, opts.shaper == LIBASS_SHAPER_SIMPLE ? ASS_SHAPING_SIMPLE : ASS_SHAPING_COMPLEX);
+    ass_set_hinting(renderer, ToAssHinting(opts.hinting_mode));
+    ass_set_cache_limits(renderer, opts.glyph_cache_limit, opts.bitmap_cache_max_size);
+    ass_set_selective_style_override_enabled(renderer,
+        LibassOverrideBits(opts.style_override, opts.justify, opts.scale_signs));
+}
+
+// Each worker owns its libass caches. Only immutable file tracks can be replicated.
+// Streaming tracks keep their original renderer and chunk/flush ordering.
+class AssRenderPool
+{
+    struct Job {
+        XySubRenderFrameConfig cfg;
+        CSize storage;
+        int limit;
+        REFERENCE_TIME rt;
+        std::promise<CComPtr<IXySubRenderFrame>> result;
+        AssFrame frame = result.get_future().share();
+        bool requested = false;
+
+        bool Matches(const XySubRenderFrameConfig& c, SIZE size, int count, REFERENCE_TIME time) const
+        {
+            return rt / 10000 == time / 10000 && storage == size && limit == count &&
+                cfg.output_rect == c.output_rect && cfg.clip_rect == c.clip_rect &&
+                cfg.xy_color_space == c.xy_color_space && cfg.rgb_to_yuv == c.rgb_to_yuv &&
+                cfg.rgb_output_tv_level == c.rgb_output_tv_level &&
+                cfg.vsfilter_compact_rgb_correction == c.vsfilter_compact_rgb_correction;
+        }
+    };
+
+    using Task = std::shared_ptr<Job>;
+    ASS_Library* library;
+    char* data;
+    LibassRenderOptions options;
+    size_t length;
+    std::vector<std::pair<long long, long long>> ranges;
+    std::vector<std::thread> workers;
+    std::deque<Task> pending, ahead;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stopping = false;
+    unsigned ready = 0;
+    REFERENCE_TIME anchor = 0;
+    int index = 0;
+
+    void Run()
+    {
+        std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> renderer(ass_renderer_init(library));
+        std::unique_ptr<ASS_Track, ASS_TrackDeleter> track(ass_read_memory(
+            library, data, length, const_cast<char*>(detect_bom(data, length))));
+        if (!track || !renderer) return;
+        ass_set_fonts(renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, 0);
+        ConfigureRenderer(renderer.get(), options);
+
+        std::unique_lock<std::mutex> lock(mutex);
+        ++ready;
+        for (;;) {
+            wake.wait(lock, [&] { return stopping || !pending.empty(); });
+            if (pending.empty()) return;
+            Task job = pending.front();
+            pending.pop_front();
+            lock.unlock();
+            ass_set_storage_size(renderer.get(), job->storage.cx, job->storage.cy);
+            ass_set_frame_size(renderer.get(), job->cfg.clip_rect.Width(), job->cfg.clip_rect.Height());
+            ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, nullptr);
+            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit));
+            lock.lock();
+        }
+    }
+
+    void DropPredictions()
+    {
+        ahead.clear();
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+            [](const Task& task) { return !task->requested; }), pending.end());
+    }
+
+public:
+    AssRenderPool(const ASS_Track& track, char* bytes, size_t size, const LibassRenderOptions& opts)
+        : library(track.library), data(bytes), options(opts), length(size)
+    {
+        if (!options.glyph_cache_limit) options.glyph_cache_limit = 10000;
+        if (!options.bitmap_cache_max_size) options.bitmap_cache_max_size = 48;
+        // Overlapping unpositioned lines can keep a collision offset from a previous
+        // frame. Keep the entire overlapping interval on the original renderer.
+        struct Edge { long long time; int delta, automatic; };
+        std::vector<Edge> edges;
+        edges.reserve(2 * track.n_events);
+        for (int i = 0; i < track.n_events; ++i) {
+            const ASS_Event& e = track.events[i];
+            if (e.Duration <= 0 || !e.Text) continue;
+            const int automatic = !strstr(e.Text, "\\pos(") && !strstr(e.Text, "\\move(");
+            edges.push_back({ e.Start, 1, automatic });
+            edges.push_back({ e.Start + e.Duration, -1, -automatic });
+        }
+        std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+            return a.time != b.time ? a.time < b.time : a.delta < b.delta;
+        });
+        int active = 0, automatic = 0;
+        bool collision = false;
+        for (size_t i = 0; i + 1 < edges.size(); ++i) {
+            const Edge& edge = edges[i];
+            active += edge.delta;
+            automatic += edge.automatic;
+            if (!automatic) collision = false;
+            if (automatic > 1) collision = true;
+            if (active < 512 || collision || edge.time == edges[i + 1].time) continue;
+            if (!ranges.empty() && ranges.back().second == edge.time)
+                ranges.back().second = edges[i + 1].time;
+            else
+                ranges.emplace_back(edge.time, edges[i + 1].time);
+        }
+    }
+
+    bool Empty() const { return ranges.empty(); }
+
+    ~AssRenderPool()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+            DropPredictions();
+        }
+        wake.notify_all();
+        for (auto& worker : workers) worker.join();
+    }
+
+    AssFrame Queue(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
+                   REFERENCE_TIME rt, double fps, bool predict)
+    {
+        const long long ms = rt / 10000;
+        auto range = std::lower_bound(ranges.begin(), ranges.end(), ms,
+            [](const std::pair<long long, long long>& r, long long t) { return r.second <= t; });
+        std::lock_guard<std::mutex> lock(mutex);
+        if (range == ranges.end() || range->first > ms + 1000) {
+            DropPredictions();
+            index = 0;
+            return {};
+        }
+        if (workers.empty()) {
+            MEMORYSTATUSEX memory = { sizeof(memory) };
+            GlobalMemoryStatusEx(&memory);
+            // Budget for parsing, a track replica, renderer caches and in-flight images.
+            const auto available = (std::min)(memory.ullAvailPhys, memory.ullAvailVirtual);
+            const auto per_worker = 4ULL * length + (128ULL << 20);
+            unsigned count = (std::min)(sizeof(void*) == 8 ? 6u : 2u, std::thread::hardware_concurrency() / 2);
+            count = static_cast<unsigned>((std::min<ULONGLONG>)(count, available / 2 / per_worker));
+            if (count < 2) return {};
+            for (unsigned i = 0; i < count; ++i) {
+                workers.emplace_back([this] {
+                    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+                    Run();
+                    if (SUCCEEDED(hr)) CoUninitialize();
+                });
+            }
+        }
+        const double step = fps > 0 ? 10000000.0 / fps : 0;
+        if (!predict || !index || llabs(rt - anchor - llround(index * step)) > 10000) {
+            DropPredictions();
+            anchor = rt;
+            index = 0;
+        }
+        if (!ready || range->first > ms) {
+            ++index;
+            return {};
+        }
+        // A quantized timestamp can miss by 1 ms. Discard that prediction
+        // without losing the following frames if the layout is unchanged.
+        if (!ahead.empty() && !ahead.front()->Matches(cfg, storage, limit, rt)) {
+            if (ahead.front()->Matches(cfg, storage, limit, ahead.front()->rt) && llabs(ahead.front()->rt - rt) <= 10000) {
+                auto wrong = std::find(pending.begin(), pending.end(), ahead.front());
+                if (wrong != pending.end()) pending.erase(wrong);
+                ahead.pop_front();
+            } else {
+                DropPredictions();
+            }
+        }
+        auto find = [&](REFERENCE_TIME time) {
+            for (const auto& task : ahead)
+                if (task->Matches(cfg, storage, limit, time)) return task;
+            Task task = std::make_shared<Job>();
+            task->cfg = cfg;
+            task->storage = storage;
+            task->limit = limit;
+            task->rt = time;
+            pending.push_back(task);
+            if (time != rt) ahead.push_back(task);
+            return task;
+        };
+        Task current = find(rt);
+        current->requested = true;
+        auto pos = std::find(pending.begin(), pending.end(), current);
+        if (pos != pending.end() && predict) std::rotate(pending.begin(), pos, pos + 1);
+        if (!ahead.empty() && ahead.front() == current) ahead.pop_front();
+
+        if (predict && step >= 10000) {
+            const auto area = static_cast<long long>(cfg.clip_rect.Width()) * cfg.clip_rect.Height();
+            const int depth = (std::min)(static_cast<int>(2 * workers.size()),
+                static_cast<int>((sizeof(void*) == 8 ? 64LL : 16LL) * 1024 * 1024 / (std::max)(1LL, area)));
+            for (int i = 1; i <= depth; ++i) {
+                REFERENCE_TIME next = anchor + llround((index + i) * step);
+                if (anchor % 10000 == 0) next = ((next + 5000) / 10000) * 10000;
+                if (next / 10000 >= range->second) break;
+                find(next);
+            }
+        }
+        ++index;
+        wake.notify_all();
+        return current->frame;
+    }
+};
+
+ASS_Context::ASS_Context(STSStyle& default_style) : m_default_style(default_style) {}
+ASS_Context::~ASS_Context() = default;
+
+AssFrame ASS_Context::QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
+                                REFERENCE_TIME rt, double fps, bool predict)
+{
+    return m_pool ? m_pool->Queue(cfg, storage, limit, rt, fps, predict) : AssFrame();
+}
+
 std::vector<CStringA> ParseLibassStyleOverrideString(const CStringW &str)
 {
     std::vector<CStringA> result;
@@ -98,154 +333,219 @@ std::vector<CStringA> ParseLibassStyleOverrideString(const CStringW &str)
     return result;
 }
 
-void ASS_Context::ApplyRenderOptions(const LibassRenderOptions &opts, const ASS_Style *selective_style)
+void ASS_Context::ApplyDefaultStyle()
 {
-    m_options = NormalizeLibassRenderOptions(opts);
+    if (!m_renderer || m_options.style_override != LIBASS_STYLE_OVERRIDE_FORCE) return;
 
-    if (m_ass) {
-        if (!m_options.fonts_dir.IsEmpty()) {
-            ass_set_fonts_dir(m_ass.get(), UTF16To8(m_options.fonts_dir.GetString()).GetString());
+    const STSStyle& sts = m_default_style;
+    // ASS_Style stores RRGGBBAA, unlike the AABBGGRR script representation.
+    auto color = [&](int i) {
+        return _byteswap_ulong((DWORD(sts.alpha[i]) << 24) | (sts.colors[i] & 0xffffff));
+    };
+    CStringA font = UTF16To8(sts.fontName.GetString());
+    ASS_Style style{};
+    style.FontName = const_cast<char*>(font.GetString()); // libass takes its own copy
+    style.FontSize = sts.fontSize;
+    style.PrimaryColour = color(0);
+    style.SecondaryColour = color(1);
+    style.OutlineColour = color(2);
+    style.BackColour = color(3);
+    style.ScaleX = sts.fontScaleX / 100.0;
+    style.ScaleY = sts.fontScaleY / 100.0;
+    style.Spacing = sts.fontSpacing;
+    style.BorderStyle = sts.borderStyle ? 3 : 1;
+    style.Outline = sts.outlineWidthX;
+    style.Shadow = sts.shadowDepthX;
+#if LIBASS_VERSION >= 0x01703020
+    style.Blur = sts.fGaussianBlur;
+#endif
+    ass_set_selective_style_override(m_renderer.get(), &style);
+}
+
+void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
+{
+    const auto next = NormalizeLibassRenderOptions(opts);
+    const bool rebuild = next.style_overrides != m_options.style_overrides ||
+        next.styles_file != m_options.styles_file ||
+        next.fonts_dir != m_options.fonts_dir ||
+        next.use_embedded_fonts != m_options.use_embedded_fonts ||
+        ((next.style_override == LIBASS_STYLE_OVERRIDE_NO) !=
+         (m_options.style_override == LIBASS_STYLE_OVERRIDE_NO));
+    const auto previous = m_options;
+    m_options = next;
+    if (!m_assloaded) return;
+
+    if (rebuild) {
+        if (!BuildTrack()) {
+            m_options = previous;
+            XY_LOG_ERROR("Cannot rebuild libass track after changing options");
         }
-        ass_set_extract_fonts(m_ass.get(), m_options.use_embedded_fonts ? 1 : 0);
+    } else {
+        ConfigureRendering();
     }
-
-    if (m_renderer) {
-        ass_set_font_scale(m_renderer.get(), m_options.font_scale);
-        ass_set_line_spacing(m_renderer.get(), m_options.line_spacing);
-        // libass: 0 = bottom (default), 100 = top; mpv --sub-pos: 0 = top, 100 = bottom (default)
-        ass_set_line_position(m_renderer.get(), 100.0 - m_options.line_position);
-        ass_set_shaper(m_renderer.get(), m_options.shaper == LIBASS_SHAPER_SIMPLE ? ASS_SHAPING_SIMPLE : ASS_SHAPING_COMPLEX);
-        ass_set_hinting(m_renderer.get(), ToAssHinting(m_options.hinting_mode));
-        ass_set_cache_limits(m_renderer.get(), m_options.glyph_cache_limit, m_options.bitmap_cache_max_size);
-        ass_set_selective_style_override_enabled(m_renderer.get(),
-            LibassOverrideBits(m_options.style_override, m_options.justify, m_options.scale_signs));
-        if (selective_style) {
-            // libass only reads the style (strings are copied by the function).
-            ass_set_selective_style_override(m_renderer.get(), const_cast<ASS_Style *>(selective_style));
-        }
-    }
-
-    if (m_track) {
-        ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
-
-        // Read the styles file at most once per track and per file, so repeated
-        // option changes do not accumulate styles in the track.
-        const bool read_styles = m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.styles_file.IsEmpty();
-        if (read_styles && m_styles_file_applied != m_options.styles_file) {
-            ass_read_styles(m_track.get(), UTF16To8(m_options.styles_file.GetString()).GetString(), NULL);
-            m_styles_file_applied = m_options.styles_file;
-        } else if (!read_styles) {
-            m_styles_file_applied.Empty();
-        }
-    }
-
-    ApplyStyleOverrides();
 }
 
 void ASS_Context::SetExtraStyleOverrides(std::vector<CStringA> extra)
 {
-    m_extra_style_overrides = std::move(extra);
-    ApplyStyleOverrides();
+    if (extra == m_extra_style_overrides) return;
+    m_extra_style_overrides.swap(extra);
+    if (m_assloaded && !BuildTrack()) {
+        m_extra_style_overrides.swap(extra);
+        XY_LOG_ERROR("Cannot rebuild libass track after changing subtitle styles");
+    }
 }
 
-void ASS_Context::ApplyStyleOverrides()
+void ASS_Context::ConfigureRendering()
 {
-    if (!m_ass) return;
+    m_pool.reset();
+    ConfigureRenderer(m_renderer.get(), m_options);
+    ApplyDefaultStyle();
 
-    // Combine the filter-generated overrides (Force Default Style) with the
-    // user override string; ass_set_style_overrides replaces the list as a whole.
-    std::vector<CStringA> overrides = m_extra_style_overrides;
-    if (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO) {
-        std::vector<CStringA> user = ParseLibassStyleOverrideString(m_options.style_overrides);
-        overrides.insert(overrides.end(), user.begin(), user.end());
-    }
-
-    if (overrides.empty()) {
-        ass_set_style_overrides(m_ass.get(), NULL);
+    // Only a demuxer can supply old events again after a backward seek.
+    if (m_streaming) {
+        ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
         return;
     }
 
-    std::vector<const char *> tmp;
-    tmp.reserve(overrides.size() + 1);
-    for (const auto &override : overrides) {
-        tmp.push_back(override.GetString());
+    // Worker replicas parse the original file. Keep mutable style overrides
+    // on the primary renderer, including the filter's default style.
+    if (m_track->n_events >= 512 && m_extra_style_overrides.empty() &&
+        m_options.style_overrides.IsEmpty() && m_options.styles_file.IsEmpty() &&
+        m_options.style_override != LIBASS_STYLE_OVERRIDE_FORCE) {
+        auto pool = std::make_unique<AssRenderPool>(*m_track, m_source.get(), m_source_size, m_options);
+        if (!pool->Empty()) m_pool = std::move(pool);
     }
-    tmp.push_back(NULL);
-    ass_set_style_overrides(m_ass.get(), tmp.data());
-    if (m_track) {
-        ass_process_force_style(m_track.get());
+}
+
+bool ASS_Context::BuildTrack()
+{
+    // libass overrides mutate the parsed track, including header fields.
+    // Reparse the original file or codec header before applying a new set.
+    decltype(m_ass) library(ass_library_init());
+    if (!library) return false;
+    ass_set_message_cb(library.get(), LibassMessageCallback, nullptr);
+    decltype(m_renderer) renderer(ass_renderer_init(library.get()));
+    if (!renderer) return false;
+    if (!m_options.fonts_dir.IsEmpty())
+        ass_set_fonts_dir(library.get(), UTF16To8(m_options.fonts_dir.GetString()).GetString());
+    ass_set_extract_fonts(library.get(), m_options.use_embedded_fonts);
+
+    decltype(m_track) track;
+    if (m_streaming) {
+        track.reset(ass_new_track(library.get()));
+        if (!track) return false;
+        ass_process_codec_private(track.get(), m_source.get(), static_cast<int>(m_source_size));
+    } else {
+        const char* encoding = detect_bom(m_source.get(), m_source_size);
+        track.reset(ass_read_memory(library.get(), m_source.get(), m_source_size, const_cast<char*>(encoding)));
+        if (!track) return false;
     }
+    ass_set_extract_fonts(library.get(), 0);
+
+    std::vector<CStringA> overrides = m_extra_style_overrides;
+    if (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO) {
+        if (!m_options.styles_file.IsEmpty() &&
+            ass_read_styles(track.get(), UTF16To8(m_options.styles_file.GetString()).GetString(), nullptr)) {
+            XY_LOG_WARN("Cannot load libass styles file");
+        }
+        auto user = ParseLibassStyleOverrideString(m_options.style_overrides);
+        overrides.insert(overrides.end(), user.begin(), user.end());
+    }
+    if (!overrides.empty()) {
+        std::vector<const char*> list;
+        for (const auto& value : overrides) list.push_back(value.GetString());
+        list.push_back(nullptr);
+        ass_set_style_overrides(library.get(), list.data());
+        ass_process_force_style(track.get());
+    }
+
+    if (m_streaming && m_track) {
+        // Packet field order is defined by the codec header. Do not serialize
+        // ASS_Event back into a guessed format, or resurrect pruned events.
+        for (int i = 0; i < m_track->n_events; ++i) {
+            const ASS_Event& e = m_track->events[i];
+            const auto packet = m_packets.find(e.ReadOrder);
+            if (packet == m_packets.end()) continue; // already in the codec header
+            ass_process_chunk(track.get(), packet->second.GetString(), packet->second.GetLength(),
+                              e.Start, e.Duration);
+        }
+        if (track->n_events != m_track->n_events) return false;
+    }
+
+    ass_set_fonts(renderer.get(), nullptr, nullptr, ASS_FONTPROVIDER_DIRECTWRITE, nullptr, 0);
+    m_pool.reset();
+    m_track = std::move(track);
+    m_renderer = std::move(renderer);
+    m_ass = std::move(library);
+    ConfigureRendering();
+    m_assfontloaded = !m_streaming;
+    m_assloaded = true;
+    return true;
 }
 
 bool ASS_Context::LoadASSFile(CString path)
 {
     UnloadASS();
-
     if (path.IsEmpty()) return false;
-
-    m_ass = decltype(m_ass)(ass_library_init());
-    if (!m_ass) return false;
-    ass_set_message_cb(m_ass.get(), LibassMessageCallback, nullptr);
-    m_renderer = decltype(m_renderer)(ass_renderer_init(m_ass.get()));
-    if (!m_renderer) return false;
-
-    // Library-level options (font extraction, fonts dir, style overrides) must
-    // be set before the file is read, so they apply while parsing.
-    ApplyRenderOptions(m_options, nullptr);
-
-    size_t bufsize = 0;
-    FILE *fp = _wfopen(path.GetString(), L"rb");
-    auto buf = read_file_bytes(fp, &bufsize);
-    const char *encoding = detect_bom(buf.get(), bufsize);
-
-    m_track = decltype(m_track)(ass_read_memory(m_ass.get(), buf.get(), bufsize, const_cast<char *>(encoding)));
-
-    if (!m_track) return false;
-
-    ass_set_fonts(m_renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, 0);
-    ApplyRenderOptions(m_options, nullptr);
-
-    m_assloaded = true;
-    m_assfontloaded = true;
-    return true;
+    FILE* fp = _wfopen(path.GetString(), L"rb");
+    if (!fp) return false;
+    m_source = read_file_bytes(fp, &m_source_size);
+    m_streaming = false;
+    return m_source && BuildTrack();
 }
 
-bool ASS_Context::LoadASSTrack(char *data, int size)
+bool ASS_Context::LoadASSTrack(char* data, int size)
 {
     UnloadASS();
+    if (size < 0 || (size && !data)) return false;
+    m_source = std::make_unique<char[]>(size_t(size) + 1);
+    if (size) memcpy(m_source.get(), data, size);
+    m_source_size = size;
+    m_streaming = true;
+    return BuildTrack();
+}
 
-    m_ass = decltype(m_ass)(ass_library_init());
-    if (!m_ass) return false;
-    ass_set_message_cb(m_ass.get(), LibassMessageCallback, nullptr);
-    m_renderer = decltype(m_renderer)(ass_renderer_init(m_ass.get()));
-    if (!m_renderer) return false;
+void ASS_Context::ProcessChunk(const char* data, int size, long long start, long long duration)
+{
+    const int index = m_track->n_events;
+    ass_process_chunk(m_track.get(), data, size, start, duration);
+    if (m_track->n_events > index)
+        m_packets.emplace(m_track->events[index].ReadOrder, CStringA(data, size));
+}
 
-    // Library-level options (font extraction, fonts dir, style overrides) must
-    // be set before the track data is processed.
-    ApplyRenderOptions(m_options, nullptr);
+void ASS_Context::FlushEvents()
+{
+    ass_flush_events(m_track.get());
+    m_packets.clear();
+}
 
-    m_track = decltype(m_track)(ass_new_track(m_ass.get()));
-
-    if (!m_track) return false;
-
-    ass_process_codec_private(m_track.get(), data, size);
-
-    ass_set_fonts(m_renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, 0);
-    ApplyRenderOptions(m_options, nullptr);
-
-    m_assloaded = true;
-    return true;
+ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
+{
+    const int count = m_track->n_events;
+    ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
+    if (m_streaming && m_track->n_events < count) {
+        // libass prunes at the end of rendering. Keep exactly its survivors.
+        decltype(m_packets) retained;
+        for (int i = 0; i < m_track->n_events; ++i) {
+            auto packet = m_packets.find(m_track->events[i].ReadOrder);
+            if (packet != m_packets.end()) retained.emplace(packet->first, std::move(packet->second));
+        }
+        m_packets.swap(retained);
+    }
+    return image;
 }
 
 void ASS_Context::UnloadASS()
 {
+    m_pool.reset();
     m_assloaded = false;
     m_assfontloaded = false;
-    m_styles_file_applied.Empty();
+    m_source.reset();
+    m_packets.clear();
     m_extra_style_overrides.clear();
-    if (m_track) m_track.reset();
-    if (m_renderer) m_renderer.reset();
-    if (m_ass) m_ass.reset();
+    m_track.reset();
+    m_renderer.reset();
+    m_ass.reset();
 }
 
 #include <DSMPropertyBag.h>

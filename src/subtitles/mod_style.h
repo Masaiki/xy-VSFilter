@@ -19,8 +19,6 @@ enum ModFeature : uint32_t
     MOD_FEATURE_VERTICAL_SPACING = 1u << 0,
     MOD_FEATURE_Z                = 1u << 1,
     MOD_FEATURE_RANDOM           = 1u << 2,
-    MOD_FEATURE_GRADIENT         = 1u << 3,
-    MOD_FEATURE_IMAGE            = 1u << 4,
     MOD_FEATURE_SYMBOL_ROTATION  = 1u << 5,
     MOD_FEATURE_DISTORT          = 1u << 6,
     MOD_FEATURE_JITTER           = 1u << 7,
@@ -86,6 +84,7 @@ struct ModPaintLayerState
     int image_y_offset;
 
     ModPaintLayerState();
+    void BeginGradient(DWORD color, BYTE opacity);
     bool operator==(const ModPaintLayerState& rhs) const;
 };
 
@@ -106,7 +105,6 @@ struct ModJitterState
 struct ModStyleState
 {
     uint32_t feature_mask;
-    size_t hash;
     size_t path_hash;
 
     double vertical_spacing;
@@ -124,7 +122,9 @@ struct ModStyleState
 
     ModStyleState();
     bool operator==(const ModStyleState& rhs) const;
-    void RecomputeHash();
+    uint32_t PathFeatures() const;
+    bool SamePath(const ModStyleState& rhs) const;
+    void RecomputePathHash();
 };
 
 typedef boost::shared_ptr<ModStyleState> SharedPtrModStyleState;

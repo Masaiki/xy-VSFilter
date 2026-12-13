@@ -4,7 +4,7 @@
 #include <memory>
 #include <thread>
 #include "LibassLog.h"
-#include "libass_context.h"
+#include "STS.h"
 
 TEST(LibassLogTest, KeepsRecentMessagesInOrder)
 {
@@ -58,7 +58,8 @@ TEST(LibassLogTest, ConcurrentWritersAndSnapshots)
 TEST(LibassLogTest, CapturesEmbeddedTrackInitialization)
 {
     GetLibassLog().Append("embedded callback test");
-    ASS_Context context;
+    STSStyle style;
+    ASS_Context context(style);
     char header[] = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 480\n";
     ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
     const std::string snapshot = GetLibassLog().Snapshot();
@@ -81,7 +82,8 @@ TEST(LibassLogTest, CapturesExternalFileInitialization)
     fwrite(script, 1, sizeof(script) - 1, file);
     fclose(file);
     GetLibassLog().Append("external callback test");
-    ASS_Context context;
+    STSStyle style;
+    ASS_Context context(style);
     const bool loaded = context.LoadASSFile(CString(filename));
     DeleteFileW(filename);
     ASSERT_TRUE(loaded);

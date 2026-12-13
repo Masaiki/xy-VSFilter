@@ -1090,6 +1090,22 @@ LibassRenderOptions DirectVobSubImpl::GetLibassRenderOptions() const
     return NormalizeLibassRenderOptions(options);
 }
 
+LibassRenderOptions DirectVobSubImpl::NormalizeLibassOptionsInPlace()
+{
+    const LibassRenderOptions options = GetLibassRenderOptions();
+
+    m_xy_int_opt[INT_LIBASS_HINTING_MODE] = static_cast<int>(options.hinting_mode);
+    m_xy_int_opt[INT_LIBASS_SHAPER] = static_cast<int>(options.shaper);
+    m_xy_int_opt[INT_LIBASS_STYLE_OVERRIDE] = static_cast<int>(options.style_override);
+    m_xy_int_opt[INT_LIBASS_GLYPH_CACHE_LIMIT] = options.glyph_cache_limit;
+    m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE] = options.bitmap_cache_max_size;
+    m_xy_double_opt[DOUBLE_LIBASS_FONT_SCALE] = options.font_scale;
+    m_xy_double_opt[DOUBLE_LIBASS_LINE_SPACING] = options.line_spacing;
+    m_xy_double_opt[DOUBLE_LIBASS_LINE_POSITION] = options.line_position;
+    m_xy_double_opt[DOUBLE_LIBASS_PRUNE_DELAY] = options.prune_delay;
+    return options;
+}
+
 void DirectVobSubImpl::LoadLibassRenderOptionsFromRegistry()
 {
     m_xy_int_opt[INT_LIBASS_HINTING_MODE] = static_cast<int>(NormalizeLibassHintingMode(
@@ -1738,7 +1754,7 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
     m_xy_str_opt[STRING_YUV_MATRIX] = "None";
 
     m_xy_int_opt[INT_MAX_BITMAP_COUNT] = theApp.GetProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_MAX_BITMAP_COUNT)
-        , 8);
+        , 16);
     if (m_xy_int_opt[INT_MAX_BITMAP_COUNT]<= 1)
     {
         m_xy_int_opt[INT_MAX_BITMAP_COUNT] = 1;

@@ -76,6 +76,7 @@ protected:
     CString GetCompatibleProfileString(LPCTSTR lpszSection, LPCTSTR lpszEntry, LPCTSTR lpszDefault);
 
     LibassRenderOptions GetLibassRenderOptions() const;
+    LibassRenderOptions NormalizeLibassOptionsInPlace();
     void LoadLibassRenderOptionsFromRegistry();
     void SaveLibassRenderOptionsToRegistry() const;
 
