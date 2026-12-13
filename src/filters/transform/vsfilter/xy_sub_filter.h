@@ -44,6 +44,7 @@ public:
     STDMETHODIMP QueryFilterInfo(FILTER_INFO* pInfo);
 
     STDMETHODIMP Pause();
+    STDMETHODIMP Run(REFERENCE_TIME tStart);
 
     // XyOptionsImpl
     virtual HRESULT OnOptionChanged(unsigned field);
@@ -104,6 +105,7 @@ private:
 
     HRESULT GetRidOfVSFilter();
     HRESULT StartStreaming();
+    void UpdateSegment();
 
     HRESULT FindAndConnectConsumer(IFilterGraph* pGraph);
 
@@ -160,6 +162,13 @@ private:
     ULONGLONG m_context_id;
 
     REFERENCE_TIME m_last_requested;
+
+    // Renderers stamp frames with segment start + scaled stream time; external
+    // subtitles are timed in media time, so remember the segment to map back.
+    REFERENCE_TIME m_segment_start;
+    double m_playback_rate;
+    bool m_external_subtitle;
+    REFERENCE_TIME m_paused_stream_time;
 
     bool m_workaround_mpc_hc;//enable workaround for MPC-HC to prevent be removed from the graph
 
