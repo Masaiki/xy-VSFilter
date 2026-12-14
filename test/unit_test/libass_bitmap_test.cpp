@@ -2,7 +2,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "xy_bitmap.h"
@@ -169,8 +171,11 @@ namespace
 
         const int count = BitmapCount(frame);
 
-        Canvas canvas = { kFrameSize.cx, kFrameSize.cy, planar,
-                          std::vector<BYTE>(static_cast<size_t>(kFrameSize.cx) * kFrameSize.cy * 4, 0) };
+        RECT output = {};
+        EXPECT_HRESULT_SUCCEEDED(frame->GetOutputRect(&output));
+        const int width = output.right - output.left, height = output.bottom - output.top;
+        Canvas canvas = { width, height, planar,
+                          std::vector<BYTE>(static_cast<size_t>(width) * height * 4, 0) };
         if (color_space != XY_CS_ARGB_F) {
             if (planar) {
                 std::fill(canvas.bytes.begin(), canvas.bytes.begin() +
@@ -499,4 +504,127 @@ TEST_F(LibassBitmapTest, CombineBitmapsOptionHasSingleAndMultiBitmapModes)
         ASSERT_EQ(1, BitmapCount(combined));
         ExpectPixelEquivalent(combined, separate, format.name);
     }
+}
+
+TEST(LibassBitmapScalingTest, ManyDisconnectedTilesCollapseCleanlyViaSpatialPreclustering)
+{
+    std::string script =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 640\n"
+        "PlayResY: 360\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,32,&H001122EE,&H000000FF,&H00EE4411,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    char line[256];
+    for (int row = 0; row < 10; ++row) {
+        for (int col = 0; col < 12; ++col) {
+            const int x = 20 + col * 48;
+            const int y = 20 + row * 32;
+            std::snprintf(line, sizeof(line),
+                "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(%d,%d)\\bord0\\shad0}m 0 0 l 12 0 12 10 0 10{\\p0}\n",
+                x, y);
+            script += line;
+        }
+    }
+
+    CCritSec lock;
+    CComPtr<CRenderedTextSubtitle> subtitle = DEBUG_NEW CRenderedTextSubtitle(&lock);
+    ASSERT_TRUE(subtitle != NULL);
+    std::vector<BYTE> bytes(script.begin(), script.end());
+    ASSERT_TRUE(subtitle->Open(bytes.data(), static_cast<int>(bytes.size()),
+                               DEFAULT_CHARSET, _T("CSRI memory subtitles")));
+    subtitle->m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+
+    const REFERENCE_TIME time = 10000000;
+    auto render_with_limit = [&](int limit) {
+        EXPECT_HRESULT_SUCCEEDED(subtitle->SetMaxBitmapCount(limit));
+        subtitle->m_last_frame = NULL;
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_HRESULT_SUCCEEDED(subtitle->RenderEx(&frame, MSP_RGBA, kFrameRect, kFrameRect,
+                                                    kFrameSize, time, kFps));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+
+    CComPtr<IXySubRenderFrame> single = render_with_limit(1);
+    CComPtr<IXySubRenderFrame> clustered_mid = render_with_limit(80);
+    CComPtr<IXySubRenderFrame> clustered_small = render_with_limit(8);
+    EXPECT_EQ(80, BitmapCount(clustered_mid));
+    EXPECT_EQ(8, BitmapCount(clustered_small));
+    ExpectPixelEquivalent(single, clustered_mid, "ARGB_limit80");
+    ExpectPixelEquivalent(single, clustered_small, "ARGB_limit8");
+}
+
+TEST(LibassBitmapScalingTest, SweepLineHandlesNestedTallAndDisconnectedTiles)
+{
+    std::string script =
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1920\n"
+        "PlayResY: 1080\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,32,&H001122EE,&H000000FF,&H00EE4411,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        // Component 1: three overlapping/nested boxes (subsumed in sweep line)
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(40,40)\\bord0\\shad0}m 0 0 l 40 0 40 40 0 40{\\p0}\n"
+        "Dialogue: 1,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(40,40)\\bord0\\shad0}m 0 0 l 20 0 20 20 0 20{\\p0}\n"
+        "Dialogue: 2,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(50,50)\\bord0\\shad0}m 0 0 l 20 0 20 20 0 20{\\p0}\n"
+        // Component 2: one tall tile spanning many Y strips bridged with two small tiles
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(200,10)\\bord0\\shad0}m 0 0 l 16 0 16 260 0 260{\\p0}\n"
+        "Dialogue: 1,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(196,150)\\bord0\\shad0}m 0 0 l 24 0 24 20 0 20{\\p0}\n"
+        "Dialogue: 2,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(210,260)\\bord0\\shad0}m 0 0 l 20 0 20 20 0 20{\\p0}\n"
+        // Components 3 and 4: isolated tiles
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(400,40)\\bord0\\shad0}m 0 0 l 20 0 20 20 0 20{\\p0}\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(500,220)\\bord0\\shad0}m 0 0 l 20 0 20 20 0 20{\\p0}\n";
+
+    // Components 5..204: enough isolated tiles to exceed the incremental search's work budget,
+    // so the whole frame is regrouped by the segment tree. libass rasterizes in tiles of up to
+    // 32 pixels, hence the 1080p frame and the 40-pixel pitch.
+    char line[256];
+    for (int row = 0; row < 5; ++row) {
+        for (int col = 0; col < 40; ++col) {
+            std::snprintf(line, sizeof(line),
+                "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\p1\\pos(%d,%d)\\bord0\\shad0}m 0 0 l 4 0 4 4 0 4{\\p0}\n",
+                300 + col * 40, 400 + row * 40);
+            script += line;
+        }
+    }
+
+    CCritSec lock;
+    CComPtr<CRenderedTextSubtitle> subtitle = DEBUG_NEW CRenderedTextSubtitle(&lock);
+    ASSERT_TRUE(subtitle != NULL);
+    std::vector<BYTE> bytes(script.begin(), script.end());
+    ASSERT_TRUE(subtitle->Open(bytes.data(), static_cast<int>(bytes.size()),
+                               DEFAULT_CHARSET, _T("CSRI memory subtitles")));
+    subtitle->m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+
+    const RECT frame_rect = { 0, 0, 1920, 1080 };
+    const SIZE frame_size = { 1920, 1080 };
+    const REFERENCE_TIME time = 10000000;
+    auto render_with_limit = [&](int limit) {
+        EXPECT_HRESULT_SUCCEEDED(subtitle->SetMaxBitmapCount(limit));
+        subtitle->m_last_frame = NULL;
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_HRESULT_SUCCEEDED(subtitle->RenderEx(&frame, MSP_RGBA, frame_rect, frame_rect,
+                                                    frame_size, time, kFps));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+
+    CComPtr<IXySubRenderFrame> single = render_with_limit(1);
+    CComPtr<IXySubRenderFrame> split = render_with_limit(INT_MAX);
+    CComPtr<IXySubRenderFrame> merged = render_with_limit(32);
+    EXPECT_EQ(204, BitmapCount(split));
+    EXPECT_EQ(32, BitmapCount(merged));
+    ExpectPixelEquivalent(single, split, "ARGB_sweep");
+    ExpectPixelEquivalent(single, merged, "ARGB_sweep_limit32");
 }

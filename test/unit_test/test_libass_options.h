@@ -1,9 +1,11 @@
 #pragma once
 
 #include <gtest/gtest.h>
+#include <thread>
 
 #include "LibassRenderOptions.h"
 #include "RTS.h"
+#include "xy_bitmap.h"
 
 TEST(LibassOptionsTest, NormalizesShaper)
 {
@@ -261,4 +263,137 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     context.FlushEvents();
     context.SetExtraStyleOverrides({"FontSize=30"});
     EXPECT_EQ(0, context.m_track->n_events);
+}
+
+TEST(LibassOptionsTest, EmptyLinesAndOverridesEngagePoolAndMatchPrimary)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    LibassRenderOptions options;
+    options.style_override = LIBASS_STYLE_OVERRIDE_FORCE;
+    options.style_overrides = L"FontSize=36";
+    renderer.SetLibassRenderOptions(options);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+
+    char script[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[V4+ Styles]\n"
+        "Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n"
+        "[Events]\n"
+        "Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,\n"
+        "Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{}\n"
+        "Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\pos(320,180)}Hi\n";
+    ASSERT_TRUE(renderer.Open(reinterpret_cast<BYTE*>(script), sizeof(script) - 1,
+        DEFAULT_CHARSET, L"CSRI memory subtitles"));
+    ASSERT_TRUE(renderer.m_ass_context.m_assloaded);
+    EXPECT_TRUE(renderer.m_ass_context.CanPreRender());
+
+    STSStyle style;
+    style.fontName = L"Arial";
+    style.fontSize = 36;
+    style.colors[0] = RGB(32, 96, 200);
+    style.alpha[0] = 0x20;
+    ASSERT_TRUE(renderer.SetDefaultStyle(style));
+    EXPECT_TRUE(renderer.m_ass_context.CanPreRender());
+
+    const RECT rect = { 0, 0, 640, 360 };
+    const SIZE size = { 640, 360 };
+    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, rect, rect);
+
+    renderer.m_ass_context.RecordFrameTime(10000000LL, 25.0, 30.0);
+    renderer.m_ass_context.RecordFrameTime(10400000LL, 25.0, 30.0);
+    renderer.m_ass_context.RecordFrameTime(10800000LL, 25.0, 30.0);
+
+    if (std::thread::hardware_concurrency() < 4)
+        return;
+
+    AssFrame queued;
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        queued = renderer.m_ass_context.QueueFrame(
+            cfg, size, 8, 11200000LL + attempt * 400000LL, 25.0, false);
+        if (queued.valid()) break;
+        Sleep(10);
+    }
+    ASSERT_TRUE(queued.valid());
+    CComPtr<IXySubRenderFrame> pooled = queued.get();
+    ASSERT_TRUE(pooled != NULL);
+
+    ass_set_storage_size(renderer.m_ass_context.m_renderer.get(), size.cx, size.cy);
+    ass_set_frame_size(renderer.m_ass_context.m_renderer.get(), size.cx, size.cy);
+    int changed = 0;
+    ASS_Image* img = renderer.m_ass_context.RenderFrame(1120, &changed);
+    CComPtr<IXySubRenderFrame> primary = CompositeLibassImages(img, cfg, 8);
+    ASSERT_TRUE(primary != NULL);
+
+    int pooled_count = 0, primary_count = 0;
+    EXPECT_HRESULT_SUCCEEDED(pooled->GetBitmapCount(&pooled_count));
+    EXPECT_HRESULT_SUCCEEDED(primary->GetBitmapCount(&primary_count));
+    ASSERT_GT(pooled_count, 0);
+    ASSERT_EQ(primary_count, pooled_count);
+    for (int i = 0; i < pooled_count; ++i) {
+        POINT p1 = {}, p2 = {};
+        SIZE s1 = {}, s2 = {};
+        LPCVOID buf1 = nullptr, buf2 = nullptr;
+        int pitch1 = 0, pitch2 = 0;
+        EXPECT_HRESULT_SUCCEEDED(pooled->GetBitmap(i, NULL, &p1, &s1, &buf1, &pitch1));
+        EXPECT_HRESULT_SUCCEEDED(primary->GetBitmap(i, NULL, &p2, &s2, &buf2, &pitch2));
+        EXPECT_EQ(p1.x, p2.x);
+        EXPECT_EQ(p1.y, p2.y);
+        EXPECT_EQ(s1.cx, s2.cx);
+        EXPECT_EQ(s1.cy, s2.cy);
+        EXPECT_EQ(pitch1, pitch2);
+        for (int y = 0; y < s1.cy; ++y) {
+            EXPECT_EQ(0, memcmp(static_cast<const BYTE*>(buf1) + y * pitch1,
+                                static_cast<const BYTE*>(buf2) + y * pitch2,
+                                static_cast<size_t>(s1.cx) * 4));
+        }
+    }
+}
+
+TEST(LibassOptionsTest, PoolBlocksLinesLibassStillCollides)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+
+    // libass positions only \pos and \org with 2 arguments and \move with 4 or 6, so the
+    // 0-11 s and 40-51 s lines still collide and must stay on the primary renderer.
+    char script[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[V4+ Styles]\n"
+        "Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n"
+        "[Events]\n"
+        "Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{\\pos(1)}A\n"
+        "Dialogue: 0,0:00:01.00,0:00:11.00,Default,,0,0,0,,{\\pos(1)}B\n"
+        "Dialogue: 0,0:00:20.00,0:00:30.00,Default,,0,0,0,,{\\pos(100,100)}C\n"
+        "Dialogue: 0,0:00:21.00,0:00:31.00,Default,,0,0,0,,{\\pos(100,200)}D\n"
+        "Dialogue: 0,0:00:40.00,0:00:50.00,Default,,0,0,0,,{\\move(1,2,3)}E\n"
+        "Dialogue: 0,0:00:41.00,0:00:51.00,Default,,0,0,0,,{\\move(1,2,3)}F\n";
+    ASSERT_TRUE(renderer.Open(reinterpret_cast<BYTE*>(script), sizeof(script) - 1,
+        DEFAULT_CHARSET, L"CSRI memory subtitles"));
+    ASSERT_TRUE(renderer.m_ass_context.CanPreRender());
+
+    const RECT rect = { 0, 0, 640, 360 };
+    const SIZE size = { 640, 360 };
+    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, rect, rect);
+
+    // Three slow primary frames engage the pool.
+    renderer.m_ass_context.RecordFrameTime(220000000LL, 25.0, 30.0);
+    renderer.m_ass_context.RecordFrameTime(220400000LL, 25.0, 30.0);
+    renderer.m_ass_context.RecordFrameTime(220800000LL, 25.0, 30.0);
+
+    if (std::thread::hardware_concurrency() < 4)
+        return;
+
+    AssFrame queued;
+    for (int attempt = 0; attempt < 200 && !queued.valid(); ++attempt) {
+        queued = renderer.m_ass_context.QueueFrame(cfg, size, 8, 225000000LL, 25.0, false);
+        if (!queued.valid()) Sleep(10);
+    }
+    ASSERT_TRUE(queued.valid());
+    queued.wait();
+
+    EXPECT_FALSE(renderer.m_ass_context.QueueFrame(cfg, size, 8, 50000000LL, 25.0, false).valid());
+    EXPECT_FALSE(renderer.m_ass_context.QueueFrame(cfg, size, 8, 450000000LL, 25.0, false).valid());
+    EXPECT_TRUE(renderer.m_ass_context.QueueFrame(cfg, size, 8, 226000000LL, 25.0, false).valid());
 }

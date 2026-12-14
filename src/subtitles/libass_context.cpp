@@ -3,6 +3,8 @@
 #include "STS.h"
 #include "xy_bitmap.h"
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <deque>
 #include <thread>
 #include "LibassLog.h"
@@ -105,6 +107,120 @@ static void ConfigureRenderer(ASS_Renderer* renderer, const LibassRenderOptions&
         LibassOverrideBits(opts.style_override, opts.justify, opts.scale_signs));
 }
 
+static void ApplyDefaultStyleToRenderer(ASS_Renderer* renderer, const STSStyle& sts, const LibassRenderOptions& opts)
+{
+    if (!renderer || opts.style_override != LIBASS_STYLE_OVERRIDE_FORCE) return;
+
+    // ASS_Style stores RRGGBBAA, unlike the AABBGGRR script representation.
+    auto color = [&](int i) {
+        return _byteswap_ulong((DWORD(sts.alpha[i]) << 24) | (sts.colors[i] & 0xffffff));
+    };
+    CStringA font = UTF16To8(sts.fontName.GetString());
+    ASS_Style style{};
+    style.FontName = const_cast<char*>(font.GetString()); // libass takes its own copy
+    style.FontSize = sts.fontSize;
+    style.PrimaryColour = color(0);
+    style.SecondaryColour = color(1);
+    style.OutlineColour = color(2);
+    style.BackColour = color(3);
+    style.ScaleX = sts.fontScaleX / 100.0;
+    style.ScaleY = sts.fontScaleY / 100.0;
+    style.Spacing = sts.fontSpacing;
+    style.BorderStyle = sts.borderStyle ? 3 : 1;
+    style.Outline = sts.outlineWidthX;
+    style.Shadow = sts.shadowDepthX;
+#if LIBASS_VERSION >= 0x01703020
+    style.Blur = sts.fGaussianBlur;
+#endif
+    ass_set_selective_style_override(renderer, &style);
+}
+
+// Number of arguments libass splits from `name(...)` (it stops at ')' or a backslash
+// argument, and tolerates a missing ')'), or -1 if the tag is not `name(`.
+static int ComplexTagArgCount(const char* p, const char* close, const char* name)
+{
+    const size_t len = strlen(name);
+    if (static_cast<size_t>(close - p) <= len || strncmp(p, name, len) != 0)
+        return -1;
+    const char* q = p + len;
+    while (q < close && (*q == ' ' || *q == '\t')) ++q;
+    if (q >= close || *q != '(')
+        return -1;
+    int count = 1;
+    for (++q; q < close && *q != ')' && *q != '\\'; ++q)
+        if (*q == ',') ++count;
+    return count;
+}
+
+static bool AssEventParticipatesInCollisions(const ASS_Event& e)
+{
+    if (e.Duration <= 0 || !e.Text || !*e.Text)
+        return false;
+
+    bool has_visible_content = false;
+    bool positioned = false;
+    const char* p = e.Text;
+    while (*p) {
+        if (*p == '{') {
+            const char* close = strchr(p + 1, '}');
+            if (!close) {
+                has_visible_content = true;
+                break;
+            }
+            if (!positioned) {
+                for (const char* q = p + 1; q < close; ++q) {
+                    if (*q != '\\') continue;
+                    const char* tag_name = q + 1;
+                    if (tag_name >= close) break;
+                    // libass clears detect_collisions only for these argument counts.
+                    const int move_args = ComplexTagArgCount(tag_name, close, "move");
+                    if (ComplexTagArgCount(tag_name, close, "pos") == 2 ||
+                        move_args == 4 || move_args == 6 ||
+                        ComplexTagArgCount(tag_name, close, "org") == 2 ||
+                        ComplexTagArgCount(tag_name, close, "t") >= 1) {
+                        positioned = true;
+                        break;
+                    }
+                }
+            }
+            p = close + 1;
+        } else {
+            has_visible_content = true;
+            p = strchr(p + 1, '{');
+            if (!p) break;
+        }
+    }
+    return has_visible_content && !positioned;
+}
+
+static bool SameJobLayout(const XySubRenderFrameConfig& a, SIZE storage_a, int limit_a,
+                          const XySubRenderFrameConfig& b, SIZE storage_b, int limit_b)
+{
+    return storage_a.cx == storage_b.cx && storage_a.cy == storage_b.cy && limit_a == limit_b &&
+        a.output_rect == b.output_rect && a.clip_rect == b.clip_rect &&
+        a.xy_color_space == b.xy_color_space && a.rgb_to_yuv == b.rgb_to_yuv &&
+        a.rgb_output_tv_level == b.rgb_output_tv_level &&
+        a.vsfilter_compact_rgb_correction == b.vsfilter_compact_rgb_correction;
+}
+
+static double FramePeriodMs(double fps)
+{
+    return (fps > 1.0 && fps < 240.0) ? (1000.0 / fps) : (1000.0 / 24.0);
+}
+
+// Engage only when the primary renderer uses half a frame period, so files it
+// renders in time do not pay for replicas.
+static double EngageThresholdMs(double fps)
+{
+    return (std::max)(5.0, FramePeriodMs(fps) * 0.5);
+}
+
+static unsigned DesiredWorkers(double cost_ms, double fps)
+{
+    const double target_ms = (std::max)(2.5, FramePeriodMs(fps) * 0.12);
+    return (std::max)(2u, static_cast<unsigned>(std::ceil(cost_ms / target_ms)));
+}
+
 // Each worker owns its libass caches. Only immutable file tracks can be replicated.
 // Streaming tracks keep their original renderer and chunk/flush ordering.
 class AssRenderPool
@@ -120,11 +236,7 @@ class AssRenderPool
 
         bool Matches(const XySubRenderFrameConfig& c, SIZE size, int count, REFERENCE_TIME time) const
         {
-            return rt / 10000 == time / 10000 && storage == size && limit == count &&
-                cfg.output_rect == c.output_rect && cfg.clip_rect == c.clip_rect &&
-                cfg.xy_color_space == c.xy_color_space && cfg.rgb_to_yuv == c.rgb_to_yuv &&
-                cfg.rgb_output_tv_level == c.rgb_output_tv_level &&
-                cfg.vsfilter_compact_rgb_correction == c.vsfilter_compact_rgb_correction;
+            return rt / 10000 == time / 10000 && SameJobLayout(cfg, storage, limit, c, size, count);
         }
     };
 
@@ -132,39 +244,135 @@ class AssRenderPool
     ASS_Library* library;
     char* data;
     LibassRenderOptions options;
+    STSStyle default_style;
     size_t length;
-    std::vector<std::pair<long long, long long>> ranges;
+    bool has_style_overrides;
+    std::vector<std::pair<long long, long long>> blocked_ranges;
     std::vector<std::thread> workers;
     std::deque<Task> pending, ahead;
     std::mutex mutex;
+    std::mutex parse_mutex;
     std::condition_variable wake;
     bool stopping = false;
+    bool engaged = false;
+    unsigned slow_streak = 0;
+    unsigned fast_streak = 0;
+    double peak_slow_ms = 0.0;
+    double last_fps = 24.0;
     unsigned ready = 0;
     REFERENCE_TIME anchor = 0;
     int index = 0;
 
+    bool IsBlocked(long long ms) const
+    {
+        auto it = std::lower_bound(blocked_ranges.begin(), blocked_ranges.end(), ms,
+            [](const std::pair<long long, long long>& r, long long t) { return r.second <= t; });
+        return it != blocked_ranges.end() && it->first <= ms;
+    }
+
+    void EnsureWorkersLocked(unsigned desired)
+    {
+        if (stopping || desired <= workers.size())
+            return;
+        const unsigned hard_cap = (std::min)(sizeof(void*) == 8 ? 6u : 2u, std::thread::hardware_concurrency() / 2);
+        if (hard_cap < 2)
+            return;
+        MEMORYSTATUSEX memory = { sizeof(memory) };
+        GlobalMemoryStatusEx(&memory);
+        // Budget for parsing, a track replica, renderer caches and in-flight images.
+        const auto available = (std::min)(memory.ullAvailPhys, memory.ullAvailVirtual);
+        const auto per_worker = 4ULL * length + (128ULL << 20);
+        const unsigned add_limit = static_cast<unsigned>(available / 2 / per_worker);
+        const unsigned target = (std::min)((std::min)(desired, hard_cap),
+            static_cast<unsigned>(workers.size()) + add_limit);
+        if (target <= workers.size() || (workers.empty() && target < 2))
+            return;
+        for (unsigned i = static_cast<unsigned>(workers.size()); i < target; ++i) {
+            workers.emplace_back([this] {
+                HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+                Run();
+                if (SUCCEEDED(hr)) CoUninitialize();
+            });
+        }
+    }
+
     void Run()
     {
         std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> renderer(ass_renderer_init(library));
-        std::unique_ptr<ASS_Track, ASS_TrackDeleter> track(ass_read_memory(
-            library, data, length, const_cast<char*>(detect_bom(data, length))));
-        if (!track || !renderer) return;
+        if (!renderer) return;
+        std::unique_ptr<ASS_Track, ASS_TrackDeleter> track;
+        {
+            // ass_process_force_style mutates library->style_overrides in place; serialize parsing when active.
+            const bool need_parse_lock = has_style_overrides ||
+                (options.style_override != LIBASS_STYLE_OVERRIDE_NO && !options.styles_file.IsEmpty());
+            std::unique_lock<std::mutex> parse_lock(parse_mutex, std::defer_lock);
+            if (need_parse_lock) parse_lock.lock();
+            track.reset(ass_read_memory(
+                library, data, length, const_cast<char*>(detect_bom(data, length))));
+            if (!track) return;
+            if (options.style_override != LIBASS_STYLE_OVERRIDE_NO && !options.styles_file.IsEmpty()) {
+                ass_read_styles(track.get(), UTF16To8(options.styles_file.GetString()).GetString(), nullptr);
+                ass_process_force_style(track.get());
+            }
+        }
         ass_set_fonts(renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, 0);
         ConfigureRenderer(renderer.get(), options);
+        ApplyDefaultStyleToRenderer(renderer.get(), default_style, options);
+
+        CComPtr<IXySubRenderFrame> last_frame;
+        XySubRenderFrameConfig last_cfg{};
+        CSize last_storage{};
+        int last_limit = 0;
 
         std::unique_lock<std::mutex> lock(mutex);
         ++ready;
         for (;;) {
+            if (pending.empty() && !engaged)
+                last_frame.Release();
             wake.wait(lock, [&] { return stopping || !pending.empty(); });
             if (pending.empty()) return;
             Task job = pending.front();
             pending.pop_front();
             lock.unlock();
+
+            const auto start = std::chrono::steady_clock::now();
             ass_set_storage_size(renderer.get(), job->storage.cx, job->storage.cy);
             ass_set_frame_size(renderer.get(), job->cfg.clip_rect.Width(), job->cfg.clip_rect.Height());
-            ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, nullptr);
-            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit));
+            int changed = 0;
+            ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, &changed);
+            CComPtr<IXySubRenderFrame> frame;
+            if (!changed && last_frame &&
+                SameJobLayout(last_cfg, last_storage, last_limit, job->cfg, job->storage, job->limit)) {
+                frame = last_frame;
+            } else {
+                frame = CompositeLibassImages(images, job->cfg, job->limit);
+                last_frame = frame;
+                last_cfg = job->cfg;
+                last_storage = job->storage;
+                last_limit = job->limit;
+            }
+            const double job_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            job->result.set_value(frame);
+
             lock.lock();
+            if (!stopping && engaged) {
+                const double fps = last_fps;
+                const double engage_ms = EngageThresholdMs(fps);
+                if (job_ms < engage_ms * 0.5) {
+                    if (++fast_streak >= 24) {
+                        engaged = false;
+                        slow_streak = 0;
+                        peak_slow_ms = 0.0;
+                        fast_streak = 0;
+                        DropPredictions();
+                    }
+                } else {
+                    fast_streak = 0;
+                    if (job_ms >= engage_ms)
+                        EnsureWorkersLocked(DesiredWorkers(job_ms, fps));
+                }
+            }
         }
     }
 
@@ -176,43 +384,67 @@ class AssRenderPool
     }
 
 public:
-    AssRenderPool(const ASS_Track& track, char* bytes, size_t size, const LibassRenderOptions& opts)
-        : library(track.library), data(bytes), options(opts), length(size)
+    AssRenderPool(const ASS_Track& track, char* bytes, size_t size,
+                  const LibassRenderOptions& opts, const STSStyle& def_style, bool overrides_active)
+        : library(track.library), data(bytes), options(opts), default_style(def_style),
+          length(size), has_style_overrides(overrides_active)
     {
         if (!options.glyph_cache_limit) options.glyph_cache_limit = 10000;
         if (!options.bitmap_cache_max_size) options.bitmap_cache_max_size = 48;
-        // Overlapping unpositioned lines can keep a collision offset from a previous
-        // frame. Keep the entire overlapping interval on the original renderer.
-        struct Edge { long long time; int delta, automatic; };
-        std::vector<Edge> edges;
-        edges.reserve(2 * track.n_events);
+        // Overlapping unpositioned lines on the same layer can keep a collision offset from a
+        // previous frame. Block each connected overlapping cluster with staggered lifetimes.
+        struct Interval { int layer; long long start, end; };
+        std::vector<Interval> auto_events;
+        auto_events.reserve(track.n_events);
         for (int i = 0; i < track.n_events; ++i) {
             const ASS_Event& e = track.events[i];
-            if (e.Duration <= 0 || !e.Text) continue;
-            const int automatic = !strstr(e.Text, "\\pos(") && !strstr(e.Text, "\\move(");
-            edges.push_back({ e.Start, 1, automatic });
-            edges.push_back({ e.Start + e.Duration, -1, -automatic });
+            if (AssEventParticipatesInCollisions(e))
+                auto_events.push_back({ e.Layer, e.Start, e.Start + e.Duration });
         }
-        std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
-            return a.time != b.time ? a.time < b.time : a.delta < b.delta;
+        std::sort(auto_events.begin(), auto_events.end(), [](const Interval& a, const Interval& b) {
+            if (a.layer != b.layer) return a.layer < b.layer;
+            if (a.start != b.start) return a.start < b.start;
+            return a.end < b.end;
         });
-        int active = 0, automatic = 0;
-        bool collision = false;
-        for (size_t i = 0; i + 1 < edges.size(); ++i) {
-            const Edge& edge = edges[i];
-            active += edge.delta;
-            automatic += edge.automatic;
-            if (!automatic) collision = false;
-            if (automatic > 1) collision = true;
-            if (active < 512 || collision || edge.time == edges[i + 1].time) continue;
-            if (!ranges.empty() && ranges.back().second == edge.time)
-                ranges.back().second = edges[i + 1].time;
-            else
-                ranges.emplace_back(edge.time, edges[i + 1].time);
+        for (size_t i = 0; i < auto_events.size();) {
+            const int layer = auto_events[i].layer;
+            long long cluster_start = auto_events[i].start;
+            long long cluster_end = auto_events[i].end;
+            int cluster_count = 1;
+            bool same_bounds = true;
+            ++i;
+            while (i < auto_events.size() && auto_events[i].layer == layer) {
+                if (auto_events[i].start < cluster_end) {
+                    if (auto_events[i].start != cluster_start || auto_events[i].end != cluster_end)
+                        same_bounds = false;
+                    cluster_end = (std::max)(cluster_end, auto_events[i].end);
+                    ++cluster_count;
+                    ++i;
+                } else {
+                    if (cluster_count > 1 && !same_bounds)
+                        blocked_ranges.emplace_back(cluster_start, cluster_end);
+                    cluster_start = auto_events[i].start;
+                    cluster_end = auto_events[i].end;
+                    cluster_count = 1;
+                    same_bounds = true;
+                    ++i;
+                }
+            }
+            if (cluster_count > 1 && !same_bounds)
+                blocked_ranges.emplace_back(cluster_start, cluster_end);
+        }
+        if (blocked_ranges.size() > 1) {
+            std::sort(blocked_ranges.begin(), blocked_ranges.end());
+            size_t write = 0;
+            for (size_t read = 1; read < blocked_ranges.size(); ++read) {
+                if (blocked_ranges[read].first <= blocked_ranges[write].second)
+                    blocked_ranges[write].second = (std::max)(blocked_ranges[write].second, blocked_ranges[read].second);
+                else
+                    blocked_ranges[++write] = blocked_ranges[read];
+            }
+            blocked_ranges.resize(write + 1);
         }
     }
-
-    bool Empty() const { return ranges.empty(); }
 
     ~AssRenderPool()
     {
@@ -225,34 +457,46 @@ public:
         for (auto& worker : workers) worker.join();
     }
 
+    void RecordPrimaryTime(REFERENCE_TIME rt, double fps, double render_ms)
+    {
+        const long long ms = rt / 10000;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (stopping) return;
+        if (fps > 0) last_fps = fps;
+        // Parse two idle replicas on the first libass frame. A slow section is then
+        // handed over at once, instead of after the replicas parse the whole script.
+        if (workers.empty())
+            EnsureWorkersLocked(2);
+        if (IsBlocked(ms)) return;
+        if (engaged) {
+            if (workers.empty() || render_ms >= EngageThresholdMs(fps))
+                EnsureWorkersLocked(DesiredWorkers(render_ms, fps));
+            return;
+        }
+        if (render_ms >= EngageThresholdMs(fps)) {
+            ++slow_streak;
+            peak_slow_ms = (std::max)(peak_slow_ms, render_ms);
+            if (slow_streak >= 3) {
+                engaged = true;
+                fast_streak = 0;
+                EnsureWorkersLocked(DesiredWorkers(peak_slow_ms, fps));
+            }
+        } else {
+            slow_streak = 0;
+            peak_slow_ms = 0.0;
+        }
+    }
+
     AssFrame Queue(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
                    REFERENCE_TIME rt, double fps, bool predict)
     {
         const long long ms = rt / 10000;
-        auto range = std::lower_bound(ranges.begin(), ranges.end(), ms,
-            [](const std::pair<long long, long long>& r, long long t) { return r.second <= t; });
         std::lock_guard<std::mutex> lock(mutex);
-        if (range == ranges.end() || range->first > ms + 1000) {
+        if (fps > 0) last_fps = fps;
+        if (!engaged || IsBlocked(ms)) {
             DropPredictions();
             index = 0;
             return {};
-        }
-        if (workers.empty()) {
-            MEMORYSTATUSEX memory = { sizeof(memory) };
-            GlobalMemoryStatusEx(&memory);
-            // Budget for parsing, a track replica, renderer caches and in-flight images.
-            const auto available = (std::min)(memory.ullAvailPhys, memory.ullAvailVirtual);
-            const auto per_worker = 4ULL * length + (128ULL << 20);
-            unsigned count = (std::min)(sizeof(void*) == 8 ? 6u : 2u, std::thread::hardware_concurrency() / 2);
-            count = static_cast<unsigned>((std::min<ULONGLONG>)(count, available / 2 / per_worker));
-            if (count < 2) return {};
-            for (unsigned i = 0; i < count; ++i) {
-                workers.emplace_back([this] {
-                    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-                    Run();
-                    if (SUCCEEDED(hr)) CoUninitialize();
-                });
-            }
         }
         const double step = fps > 0 ? 10000000.0 / fps : 0;
         if (!predict || !index || llabs(rt - anchor - llround(index * step)) > 10000) {
@@ -260,7 +504,7 @@ public:
             anchor = rt;
             index = 0;
         }
-        if (!ready || range->first > ms) {
+        if (!ready) {
             ++index;
             return {};
         }
@@ -295,12 +539,12 @@ public:
 
         if (predict && step >= 10000) {
             const auto area = static_cast<long long>(cfg.clip_rect.Width()) * cfg.clip_rect.Height();
-            const int depth = (std::min)(static_cast<int>(2 * workers.size()),
+            const int depth = (std::min)(static_cast<int>(2 * ready),
                 static_cast<int>((sizeof(void*) == 8 ? 64LL : 16LL) * 1024 * 1024 / (std::max)(1LL, area)));
             for (int i = 1; i <= depth; ++i) {
                 REFERENCE_TIME next = anchor + llround((index + i) * step);
                 if (anchor % 10000 == 0) next = ((next + 5000) / 10000) * 10000;
-                if (next / 10000 >= range->second) break;
+                if (IsBlocked(next / 10000)) break;
                 find(next);
             }
         }
@@ -319,6 +563,11 @@ AssFrame ASS_Context::QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage
     return m_pool ? m_pool->Queue(cfg, storage, limit, rt, fps, predict) : AssFrame();
 }
 
+void ASS_Context::RecordFrameTime(REFERENCE_TIME rt, double fps, double render_ms)
+{
+    if (m_pool) m_pool->RecordPrimaryTime(rt, fps, render_ms);
+}
+
 std::vector<CStringA> ParseLibassStyleOverrideString(const CStringW &str)
 {
     std::vector<CStringA> result;
@@ -335,31 +584,13 @@ std::vector<CStringA> ParseLibassStyleOverrideString(const CStringW &str)
 
 void ASS_Context::ApplyDefaultStyle()
 {
-    if (!m_renderer || m_options.style_override != LIBASS_STYLE_OVERRIDE_FORCE) return;
-
-    const STSStyle& sts = m_default_style;
-    // ASS_Style stores RRGGBBAA, unlike the AABBGGRR script representation.
-    auto color = [&](int i) {
-        return _byteswap_ulong((DWORD(sts.alpha[i]) << 24) | (sts.colors[i] & 0xffffff));
-    };
-    CStringA font = UTF16To8(sts.fontName.GetString());
-    ASS_Style style{};
-    style.FontName = const_cast<char*>(font.GetString()); // libass takes its own copy
-    style.FontSize = sts.fontSize;
-    style.PrimaryColour = color(0);
-    style.SecondaryColour = color(1);
-    style.OutlineColour = color(2);
-    style.BackColour = color(3);
-    style.ScaleX = sts.fontScaleX / 100.0;
-    style.ScaleY = sts.fontScaleY / 100.0;
-    style.Spacing = sts.fontSpacing;
-    style.BorderStyle = sts.borderStyle ? 3 : 1;
-    style.Outline = sts.outlineWidthX;
-    style.Shadow = sts.shadowDepthX;
-#if LIBASS_VERSION >= 0x01703020
-    style.Blur = sts.fGaussianBlur;
-#endif
-    ass_set_selective_style_override(m_renderer.get(), &style);
+    ApplyDefaultStyleToRenderer(m_renderer.get(), m_default_style, m_options);
+    if (!m_streaming && m_pool && m_track && m_track->n_events > 0 && m_source && m_source_size > 0) {
+        const bool overrides_active = !m_extra_style_overrides.empty() ||
+            (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.style_overrides.IsEmpty());
+        m_pool = std::make_unique<AssRenderPool>(
+            *m_track, m_source.get(), m_source_size, m_options, m_default_style, overrides_active);
+    }
 }
 
 void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
@@ -399,7 +630,7 @@ void ASS_Context::ConfigureRendering()
 {
     m_pool.reset();
     ConfigureRenderer(m_renderer.get(), m_options);
-    ApplyDefaultStyle();
+    ApplyDefaultStyleToRenderer(m_renderer.get(), m_default_style, m_options);
 
     // Only a demuxer can supply old events again after a backward seek.
     if (m_streaming) {
@@ -407,13 +638,11 @@ void ASS_Context::ConfigureRendering()
         return;
     }
 
-    // Worker replicas parse the original file. Keep mutable style overrides
-    // on the primary renderer, including the filter's default style.
-    if (m_track->n_events >= 512 && m_extra_style_overrides.empty() &&
-        m_options.style_overrides.IsEmpty() && m_options.styles_file.IsEmpty() &&
-        m_options.style_override != LIBASS_STYLE_OVERRIDE_FORCE) {
-        auto pool = std::make_unique<AssRenderPool>(*m_track, m_source.get(), m_source_size, m_options);
-        if (!pool->Empty()) m_pool = std::move(pool);
+    if (m_track && m_track->n_events > 0 && m_source && m_source_size > 0) {
+        const bool overrides_active = !m_extra_style_overrides.empty() ||
+            (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.style_overrides.IsEmpty());
+        m_pool = std::make_unique<AssRenderPool>(
+            *m_track, m_source.get(), m_source_size, m_options, m_default_style, overrides_active);
     }
 }
 

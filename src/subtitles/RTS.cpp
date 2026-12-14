@@ -22,8 +22,10 @@
 #include "stdafx.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <math.h>
 #include <memory>
+#include <numeric>
 #include <queue>
 #include <stdint.h>
 #include <time.h>
@@ -4991,8 +4993,188 @@ namespace
         return static_cast<__int64>(rect.right - rect.left) * (rect.bottom - rect.top);
     }
 
+    class TileDsu
+    {
+        std::vector<int> parent;
+        std::vector<unsigned char> rank;
+
+    public:
+        explicit TileDsu(int count) : parent(count), rank(count, 0)
+        {
+            std::iota(parent.begin(), parent.end(), 0);
+        }
+
+        int Find(int x)
+        {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        void Unite(int a, int b)
+        {
+            a = Find(a);
+            b = Find(b);
+            if (a == b)
+                return;
+            if (rank[a] < rank[b])
+                std::swap(a, b);
+            parent[b] = a;
+            if (rank[a] == rank[b])
+                ++rank[a];
+        }
+    };
+
+    struct OverlapSegNode
+    {
+        LONG cover_max_r;
+        int cover_rep;
+        LONG sub_max_r;
+        int sub_rep;
+        bool sub_unified;
+    };
+
+    class OverlapSegTree
+    {
+        std::vector<OverlapSegNode> nodes;
+        TileDsu &dsu;
+
+    public:
+        OverlapSegTree(int m, TileDsu &d)
+            : nodes(static_cast<size_t>(m) * 4, { 0, -1, 0, -1, true }), dsu(d) {}
+
+        void UniteSubtree(int u, int nl, int nr, LONG r_left, int tile_idx)
+        {
+            OverlapSegNode &node = nodes[u];
+            if (node.sub_rep < 0 || node.sub_max_r <= r_left)
+                return;
+            if (node.cover_rep >= 0 && node.cover_max_r > r_left)
+                dsu.Unite(tile_idx, node.cover_rep);
+            if (node.sub_unified) {
+                dsu.Unite(tile_idx, node.sub_rep);
+                return;
+            }
+            if (nr - nl > 1) {
+                const int mid = nl + (nr - nl) / 2;
+                UniteSubtree(u * 2, nl, mid, r_left, tile_idx);
+                UniteSubtree(u * 2 + 1, mid, nr, r_left, tile_idx);
+            }
+            node.sub_unified = true;
+        }
+
+        void Visit(int u, int nl, int nr, int ql, int qr, LONG r_left, LONG r_right, int tile_idx)
+        {
+            OverlapSegNode &node = nodes[u];
+            if (node.cover_rep >= 0 && node.cover_max_r > r_left)
+                dsu.Unite(tile_idx, node.cover_rep);
+
+            if (ql <= nl && nr <= qr) {
+                if (node.sub_rep >= 0 && node.sub_max_r > r_left) {
+                    if (node.sub_unified)
+                        dsu.Unite(tile_idx, node.sub_rep);
+                    else
+                        UniteSubtree(u, nl, nr, r_left, tile_idx);
+                }
+                if (node.cover_rep < 0 || r_right > node.cover_max_r) {
+                    node.cover_max_r = r_right;
+                    node.cover_rep = tile_idx;
+                }
+                if (node.sub_rep < 0 || r_right > node.sub_max_r) {
+                    node.sub_max_r = r_right;
+                    node.sub_rep = tile_idx;
+                }
+                node.sub_unified = true;
+                return;
+            }
+
+            const int mid = nl + (nr - nl) / 2;
+            if (ql < mid)
+                Visit(u * 2, nl, mid, ql, qr, r_left, r_right, tile_idx);
+            if (qr > mid)
+                Visit(u * 2 + 1, mid, nr, ql, qr, r_left, r_right, tile_idx);
+
+            LONG best_r = node.cover_max_r;
+            int best_rep = node.cover_rep;
+            const OverlapSegNode &left_child = nodes[u * 2];
+            if (left_child.sub_rep >= 0 && (best_rep < 0 || left_child.sub_max_r > best_r)) {
+                best_r = left_child.sub_max_r;
+                best_rep = left_child.sub_rep;
+            }
+            const OverlapSegNode &right_child = nodes[u * 2 + 1];
+            if (right_child.sub_rep >= 0 && (best_rep < 0 || right_child.sub_max_r > best_r)) {
+                best_r = right_child.sub_max_r;
+                best_rep = right_child.sub_rep;
+            }
+            node.sub_max_r = best_r;
+            node.sub_rep = best_rep;
+            node.sub_unified = false;
+        }
+    };
+
+    std::vector<LibassComponent> FindOverlapComponentsSegTree(const std::vector<LibassTile> &tiles)
+    {
+        TileDsu dsu(static_cast<int>(tiles.size()));
+        std::vector<LONG> ys;
+        ys.reserve(tiles.size() * 2);
+        std::vector<int> order;
+        order.reserve(tiles.size());
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            const RECT &r = tiles[i].allocation_rect;
+            if (r.left >= r.right || r.top >= r.bottom)
+                continue;
+            ys.push_back(r.top);
+            ys.push_back(r.bottom);
+            order.push_back(static_cast<int>(i));
+        }
+        if (order.size() >= 2) {
+            std::sort(ys.begin(), ys.end());
+            ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+            const int m = static_cast<int>(ys.size()) - 1;
+            std::sort(order.begin(), order.end(), [&tiles](int a, int b) {
+                return tiles[a].allocation_rect.left < tiles[b].allocation_rect.left;
+            });
+            OverlapSegTree tree(m, dsu);
+            for (int tile_index : order) {
+                const RECT &r = tiles[tile_index].allocation_rect;
+                const int ql = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), r.top) - ys.begin());
+                const int qr = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), r.bottom) - ys.begin());
+                tree.Visit(1, 0, m, ql, qr, r.left, r.right, tile_index);
+            }
+        }
+
+        std::vector<int> root_to_component(tiles.size(), -1);
+        std::vector<LibassComponent> components;
+        components.reserve(tiles.size());
+        // Emit components ordered by first libass tile while preserving tile draw order inside each.
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            const int root = dsu.Find(static_cast<int>(i));
+            int comp_index = root_to_component[root];
+            if (comp_index < 0) {
+                comp_index = static_cast<int>(components.size());
+                root_to_component[root] = comp_index;
+                components.push_back({ tiles[i].allocation_rect, std::vector<int>(1, static_cast<int>(i)) });
+            } else {
+                LibassComponent &component = components[comp_index];
+                component.allocation_rect = BoundingRect(component.allocation_rect, tiles[i].allocation_rect);
+                component.tile_indices.push_back(static_cast<int>(i));
+            }
+        }
+        return components;
+    }
+
     std::vector<LibassComponent> FindOverlapComponents(const std::vector<LibassTile> &tiles)
     {
+        // The incremental search is fastest when a frame has few components, but it compares
+        // each tile with every component so far. Give it the segment tree's O(N log N) order of
+        // work, and regroup the frame with the segment tree if it needs more.
+        size_t log2_tiles = 1;
+        while ((size_t(1) << log2_tiles) < tiles.size())
+            ++log2_tiles;
+        const size_t work_budget = 8 * tiles.size() * log2_tiles + 64;
+        size_t work = 0;
+
         std::vector<LibassComponent> components;
         components.reserve(tiles.size());
         std::vector<size_t> matching_components;
@@ -5002,6 +5184,9 @@ namespace
             const RECT &tile_rect = tiles[tile_index].allocation_rect;
             matching_components.clear();
 
+            work += components.size();
+            if (work > work_budget)
+                return FindOverlapComponentsSegTree(tiles);
             for (size_t component_index = 0;
                  component_index < components.size();
                  ++component_index) {
@@ -5016,11 +5201,14 @@ namespace
                 for (auto member = component.tile_indices.rbegin();
                      member != component.tile_indices.rend();
                      ++member) {
+                    ++work;
                     if (RectanglesOverlap(tiles[*member].allocation_rect, tile_rect)) {
                         overlaps_member = true;
                         break;
                     }
                 }
+                if (work > work_budget)
+                    return FindOverlapComponentsSegTree(tiles);
 
                 if (overlaps_member)
                     matching_components.push_back(component_index);
@@ -5045,6 +5233,7 @@ namespace
             for (size_t match_index = 1;  match_index < matching_components.size(); ++match_index) {
                 LibassComponent &source = components[matching_components[match_index]];
                 merged_rect = BoundingRect(merged_rect, source.allocation_rect);
+                work += merged_indices.size() + source.tile_indices.size();
 
                 std::vector<int> combined_indices;
                 combined_indices.reserve(merged_indices.size() + source.tile_indices.size());
@@ -5059,13 +5248,38 @@ namespace
 
             // The destination is the first (lowest) match, so removing later matches in reverse
             // keeps its index stable and retains component order by first libass tile.
+            work += components.size() - matching_components[1];
             for (size_t match_index = matching_components.size(); match_index > 1; --match_index) {
                 components.erase(components.begin() + matching_components[match_index - 1]);
             }
+            if (work > work_budget)
+                return FindOverlapComponentsSegTree(tiles);
         }
 
         return components;
     }
+
+    struct SpatialCluster
+    {
+        size_t begin;
+        size_t end;
+        RECT bounds;
+        __int64 area;
+    };
+
+    struct SpatialClusterLess
+    {
+        bool operator()(const SpatialCluster &a, const SpatialCluster &b) const
+        {
+            if (a.area != b.area)
+                return a.area < b.area;
+            const size_t count_a = a.end - a.begin;
+            const size_t count_b = b.end - b.begin;
+            if (count_a != count_b)
+                return count_a < count_b;
+            return a.begin < b.begin;
+        }
+    };
 
     struct ComponentMergeCandidate
     {
@@ -5103,6 +5317,99 @@ namespace
     {
         if (components.size() <= limit)
             return;
+
+        // Avoid O(C^2) pairwise heap construction when frames contain hundreds or thousands of tiles.
+        const size_t kExactMergeThreshold = 64;
+        if (components.size() > kExactMergeThreshold) {
+            const size_t target = (std::max)(limit, kExactMergeThreshold);
+            std::vector<size_t> indices(components.size());
+            std::iota(indices.begin(), indices.end(), 0);
+
+            auto make_cluster = [&](size_t begin, size_t end) {
+                RECT bounds = components[indices[begin]].allocation_rect;
+                for (size_t i = begin + 1; i < end; ++i)
+                    bounds = BoundingRect(bounds, components[indices[i]].allocation_rect);
+                return SpatialCluster{ begin, end, bounds, RectArea(bounds) };
+            };
+
+            std::priority_queue<SpatialCluster,
+                                std::vector<SpatialCluster>,
+                                SpatialClusterLess> splittable;
+            std::vector<SpatialCluster> done_clusters;
+            splittable.push(make_cluster(0, indices.size()));
+
+            while (splittable.size() + done_clusters.size() < target && !splittable.empty()) {
+                SpatialCluster c = splittable.top();
+                splittable.pop();
+
+                const bool split_x = (static_cast<__int64>(c.bounds.right) - c.bounds.left) >=
+                                     (static_cast<__int64>(c.bounds.bottom) - c.bounds.top);
+                const size_t mid = c.begin + (c.end - c.begin) / 2;
+                std::nth_element(indices.begin() + c.begin, indices.begin() + mid, indices.begin() + c.end,
+                    [&components, split_x](size_t a, size_t b) {
+                        const RECT &ra = components[a].allocation_rect;
+                        const RECT &rb = components[b].allocation_rect;
+                        const __int64 ax = static_cast<__int64>(ra.left) + ra.right;
+                        const __int64 bx = static_cast<__int64>(rb.left) + rb.right;
+                        const __int64 ay = static_cast<__int64>(ra.top) + ra.bottom;
+                        const __int64 by = static_cast<__int64>(rb.top) + rb.bottom;
+                        const __int64 pa = split_x ? ax : ay;
+                        const __int64 pb = split_x ? bx : by;
+                        if (pa != pb)
+                            return pa < pb;
+                        const __int64 sa = split_x ? ay : ax;
+                        const __int64 sb = split_x ? by : bx;
+                        if (sa != sb)
+                            return sa < sb;
+                        return a < b;
+                    });
+
+                const SpatialCluster left = make_cluster(c.begin, mid);
+                const SpatialCluster right = make_cluster(mid, c.end);
+                if (left.end - left.begin > 1)
+                    splittable.push(left);
+                else
+                    done_clusters.push_back(left);
+                if (right.end - right.begin > 1)
+                    splittable.push(right);
+                else
+                    done_clusters.push_back(right);
+            }
+
+            while (!splittable.empty()) {
+                done_clusters.push_back(splittable.top());
+                splittable.pop();
+            }
+
+            std::vector<LibassComponent> collapsed;
+            collapsed.reserve(done_clusters.size());
+            for (const SpatialCluster &c : done_clusters) {
+                if (c.end - c.begin == 1) {
+                    collapsed.push_back(std::move(components[indices[c.begin]]));
+                } else {
+                    size_t total_tiles = 0;
+                    for (size_t i = c.begin; i < c.end; ++i)
+                        total_tiles += components[indices[i]].tile_indices.size();
+                    std::vector<int> merged_indices;
+                    merged_indices.reserve(total_tiles);
+                    for (size_t i = c.begin; i < c.end; ++i) {
+                        const auto &src = components[indices[i]].tile_indices;
+                        merged_indices.insert(merged_indices.end(), src.begin(), src.end());
+                    }
+                    std::sort(merged_indices.begin(), merged_indices.end());
+                    collapsed.push_back({ c.bounds, std::move(merged_indices) });
+                }
+            }
+            components.swap(collapsed);
+
+            if (components.size() <= limit) {
+                std::sort(components.begin(), components.end(),
+                    [](const LibassComponent &first, const LibassComponent &second) {
+                        return first.tile_indices.front() < second.tile_indices.front();
+                    });
+                return;
+            }
+        }
 
         components.reserve(components.size() * 2);
         std::vector<bool> active(components.size(), true);
@@ -5639,6 +5946,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             return S_OK;
         }
 
+        const auto render_start = std::chrono::steady_clock::now();
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);
         ass_set_frame_size(m_ass_context.m_renderer.get(), subtitle_target_rect.right-subtitle_target_rect.left, subtitle_target_rect.bottom-subtitle_target_rect.top);
 
@@ -5649,12 +5957,18 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             int cached_color_space = -1;
             if (SUCCEEDED(m_last_frame->GetXyColorSpace(&cached_color_space)) &&
                 cached_color_space == static_cast<int>(color_space)) {
+                const double render_ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - render_start).count();
+                m_ass_context.RecordFrameTime(rt, fps, render_ms);
                 (*subRenderFrame = m_last_frame)->AddRef();
                 return S_OK;
             }
         }
 
         XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count);
+        const double render_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - render_start).count();
+        m_ass_context.RecordFrameTime(rt, fps, render_ms);
         m_last_frame = sub_render_frame;
         (*subRenderFrame = sub_render_frame)->AddRef();
 

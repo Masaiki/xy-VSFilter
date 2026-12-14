@@ -55,6 +55,7 @@ struct ASS_Context
     bool CanPreRender() const { return !!m_pool; }
     AssFrame QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
                         REFERENCE_TIME rt, double fps, bool predict);
+    void RecordFrameTime(REFERENCE_TIME rt, double fps, double render_ms);
 private:
     // The enclosing subtitle owns the style. Pool workers borrow the source
     // bytes only while the library and its configuration are immutable.
