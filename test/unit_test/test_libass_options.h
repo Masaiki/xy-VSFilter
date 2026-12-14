@@ -265,6 +265,107 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     EXPECT_EQ(0, context.m_track->n_events);
 }
 
+TEST(LibassOptionsTest, StreamingWorkersUseAcceptedPacketsAndInvalidatePredictions)
+{
+    if (std::thread::hardware_concurrency() < 4) return;
+    STSStyle style;
+    ASS_Context context(style);
+    char header[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[V4+ Styles]\n"
+        "Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    LibassRenderOptions options;
+    options.prune_delay = 0;
+    context.ApplyRenderOptions(options);
+    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
+    const RECT rect = { 0, 0, 640, 360 };
+    const SIZE size = { 640, 360 };
+    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, rect, rect);
+    auto queue = [&](int ms) { return context.QueueFrame(cfg, size, 8, ms * 10000LL, 25, true); };
+    auto engage = [&]() {
+        for (int i = 0; i < 3; ++i) context.RecordFrameTime(i * 400000LL, 25, 30);
+        for (int i = 0; i < 200; ++i) {
+            auto frame = queue(120);
+            if (frame.valid()) return frame;
+            Sleep(10);
+        }
+        return AssFrame();
+    };
+    auto count = [](const AssFrame& frame) {
+        int n = -1;
+        if (frame.valid()) frame.get()->GetBitmapCount(&n);
+        return n;
+    };
+    const char first[] = "1,0,Default,,0,0,0,,{\\pos(80,100)}First";
+    const char late[] = "2,0,Default,,0,0,0,,{\\pos(480,100)}Late";
+    context.ProcessChunk(first, sizeof(first) - 1, 0, 190);
+    auto requested = engage();
+    context.ProcessChunk(late, sizeof(late) - 1, 100, 900);
+    context.ProcessChunk(late, sizeof(late) - 1, 100, 900);
+    EXPECT_EQ(1, count(requested));
+    EXPECT_EQ(2, count(queue(160)));
+    EXPECT_EQ(1, count(queue(200)));
+    ASSERT_EQ(1, context.m_track->n_events);
+    EXPECT_EQ(1, count(queue(120)));
+    context.FlushEvents();
+    EXPECT_EQ(0, count(engage()));
+    context.ProcessChunk(first, sizeof(first) - 1, 0, 500);
+    EXPECT_EQ(1, count(queue(160)));
+    const char a[] = "3,0,Default,,0,0,0,,One";
+    const char b[] = "4,0,Default,,0,0,0,,Two";
+    context.ProcessChunk(a, sizeof(a) - 1, 0, 500);
+    context.ProcessChunk(b, sizeof(b) - 1, 100, 500);
+    EXPECT_FALSE(queue(200).valid());
+}
+
+TEST(LibassOptionsTest, WorkerTimingMatchesPrimaryAcrossDormantTransformsAndSeek)
+{
+    if (std::thread::hardware_concurrency() < 4) return;
+    STSStyle style;
+    ASS_Context context(style);
+    char header[] =
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
+    const char packet[] = "1,0,Default,,0,0,0,,{\\pos(100,100)\\p1\\bord0\\shad0\\fad(80,100)"
+        "\\t(300.5,600.2,\\1c&H0000FF&)}m 0 0 l 80 0 80 40 0 40";
+    context.ProcessChunk(packet, sizeof(packet) - 1, 0, 1000);
+    const RECT rect = {0, 0, 640, 360};
+    const SIZE size = {640, 360};
+    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, rect, rect);
+    ass_set_frame_size(context.m_renderer.get(), 640, 360);
+    ass_set_storage_size(context.m_renderer.get(), 640, 360);
+    for (int i = 0; i < 3; ++i) context.RecordFrameTime(i * 400000LL, 25, 30);
+    for (int ms : {100, 150, 200, 299, 300, 301, 450, 600, 601, 750, 899, 901, 950, 1000, 400, 50}) {
+        SCOPED_TRACE(ms);
+        AssFrame task;
+        for (int i = 0; i < 200 && !task.valid(); ++i) {
+            task = context.QueueFrame(cfg, size, 1, ms * 10000LL, 25, false);
+            if (!task.valid()) Sleep(10);
+        }
+        ASSERT_TRUE(task.valid());
+        auto actual = task.get();
+        int changed = 0, n = 0, expectedCount = 0;
+        CComPtr<IXySubRenderFrame> expected = CompositeLibassImages(context.RenderFrame(ms, &changed), cfg, 1);
+        ASSERT_EQ(S_OK, actual->GetBitmapCount(&n));
+        ASSERT_EQ(S_OK, expected->GetBitmapCount(&expectedCount));
+        ASSERT_EQ(expectedCount, n);
+        ASSERT_EQ(ms < 1000 ? 1 : 0, n);
+        if (!n) continue;
+        SIZE a, b;
+        LPCVOID x, y;
+        int pitchX, pitchY;
+        ASSERT_EQ(S_OK, actual->GetBitmap(0, nullptr, nullptr, &a, &x, &pitchX));
+        ASSERT_EQ(S_OK, expected->GetBitmap(0, nullptr, nullptr, &b, &y, &pitchY));
+        ASSERT_EQ(a.cx, b.cx);
+        ASSERT_EQ(a.cy, b.cy);
+        for (int row = 0; row < a.cy; ++row)
+            ASSERT_EQ(0, memcmp(static_cast<const BYTE*>(x) + row * pitchX,
+                                static_cast<const BYTE*>(y) + row * pitchY, a.cx * 4));
+    }
+}
+
 TEST(LibassOptionsTest, EmptyLinesAndOverridesEngagePoolAndMatchPrimary)
 {
     CCritSec lock;

@@ -346,6 +346,46 @@ namespace
     }
 }
 
+TEST_F(LibassBitmapTest, FirstTileOverwritesTransparentSimdAndScalarPixels)
+{
+    for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
+        auto creator = XySubRenderFrameCreater::GetDefaultCreater();
+        const auto cfg = creator->SnapshotConfig(space, kFrameRect, kFrameRect);
+        AssBitmapCache cache;
+        BYTE coverage[44];
+        ASS_Image tile = {};
+        tile.bitmap = coverage;
+        tile.w = tile.stride = 22; // 16 + 4 + 2
+        tile.h = 2;
+        tile.color = 0x95642140;
+        for (int i = 0; i < 3; ++i) {
+            memset(coverage, i == 2 ? 0 : 255, sizeof(coverage));
+            coverage[23] = 128;
+            CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&tile, cfg, 8, &cache);
+            CComPtr<IXySubRenderFrame> cleared = CompositeLibassImages(&tile, cfg, 1);
+            ExpectPixelEquivalent(cleared, frame, "packed");
+        }
+    }
+}
+
+TEST_F(LibassBitmapTest, ReusedCanvasesPreserveHeldFramesAndClearOldPixels)
+{
+    for (const auto& format : kFormats) {
+        SCOPED_TRACE(format.name);
+        for (int limit : { 1, 8 }) {
+            auto held = Render(5000000, format.spd_type, limit);
+            const Canvas original = FlattenFrame(held);
+            Render(15000000, format.spd_type, limit);
+            Render(25000000, format.spd_type, limit);
+            EXPECT_EQ(original.bytes, FlattenFrame(held).bytes);
+            auto next = Render(35000000, format.spd_type, limit);
+            int changed = 0;
+            auto images = subtitle_->m_ass_context.RenderFrame(3500, &changed);
+            EXPECT_EQ(CompositeReference(images, format.color_space).bytes, FlattenFrame(next).bytes);
+        }
+    }
+}
+
 TEST_F(LibassBitmapTest, CompositeMatchesScalarReference)
 {
     const REFERENCE_TIME time = 5000000;

@@ -193,14 +193,71 @@ static bool AssEventParticipatesInCollisions(const ASS_Event& e)
     return has_visible_content && !positioned;
 }
 
+// libass converts fractional transform times to integer milliseconds.
+// Round the interval outwards so the uncertain boundary is always rendered.
+static bool ReadTimeBound(const char*& p, long& value, bool roundUp)
+{
+    if (*p < '0' || *p > '9') return false;
+    char* end;
+    value = strtol(p, &end, 10);
+    if (value == LONG_MAX) return false;
+    p = end;
+    if (*p == '.') {
+        ++p;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') ++p;
+        if (roundUp) ++value;
+    }
+    return true;
+}
+
+// Prove a constant interval only for unambiguous ASS timing. The worker's
+// track is immutable between packet deltas. Unknown timing falls back to
+// ass_render_frame, which remains authoritative for all animated frames.
+static long long StaticUntil(const ASS_Track& track, long long now)
+{
+    long long until = LLONG_MAX;
+    for (int i = 0; i < track.n_events; ++i) {
+        const auto& e = track.events[i];
+        if (e.Start > now) {
+            until = (std::min)(until, e.Start);
+            continue;
+        }
+        if (e.Duration <= 0) continue;
+        if (e.Duration > INT_MAX) return now;
+        if (e.Start <= now - e.Duration) continue;
+        // Banner and Scroll require semicolon-separated parameters.
+        if ((e.Effect && strchr(e.Effect, ';')) || !e.Text) return now;
+        until = (std::min)(until, e.Start + e.Duration);
+        const long long elapsed = now - e.Start;
+        for (auto p = e.Text; (p = strchr(p, '\\')) != nullptr; ) {
+            ++p;
+            if (*p == 'k' || *p == 'K' || !strncmp(p, "move", 4)) return now;
+            const bool fade = !strncmp(p, "fad", 3);
+            if (!fade && *p != 't') continue;
+            // Accept only \fad(in,out) and \t(start,end,\tags). In particular,
+            // libass interprets implicit times and accelerated transforms differently.
+            const char* q = p + (fade ? 3 : 1);
+            long a, b;
+            if (*q++ != '(' || !ReadTimeBound(q, a, fade) || *q++ != ',' ||
+                !ReadTimeBound(q, b, true)) return now;
+            if (fade) {
+                if (*q != ')' || elapsed < a || elapsed >= e.Duration - b) return now;
+                until = (std::min)(until, e.Start + e.Duration - b);
+            } else {
+                if (b <= 1 || q[0] != ',' || q[1] != '\\' || b <= a) return now;
+                if (elapsed < a) until = (std::min)(until, e.Start + a);
+                else if (elapsed <= b) return now;
+            }
+        }
+    }
+    return until;
+}
+
 static bool SameJobLayout(const XySubRenderFrameConfig& a, SIZE storage_a, int limit_a,
                           const XySubRenderFrameConfig& b, SIZE storage_b, int limit_b)
 {
-    return storage_a.cx == storage_b.cx && storage_a.cy == storage_b.cy && limit_a == limit_b &&
-        a.output_rect == b.output_rect && a.clip_rect == b.clip_rect &&
-        a.xy_color_space == b.xy_color_space && a.rgb_to_yuv == b.rgb_to_yuv &&
-        a.rgb_output_tv_level == b.rgb_output_tv_level &&
-        a.vsfilter_compact_rgb_correction == b.vsfilter_compact_rgb_correction;
+    return storage_a.cx == storage_b.cx && storage_a.cy == storage_b.cy && limit_a == limit_b && a == b;
 }
 
 static double FramePeriodMs(double fps)
@@ -217,15 +274,30 @@ static double EngageThresholdMs(double fps)
 
 static unsigned DesiredWorkers(double cost_ms, double fps)
 {
-    const double target_ms = (std::max)(2.5, FramePeriodMs(fps) * 0.12);
+    // Each worker has a full frame period to contribute to throughput. Leave
+    // headroom for scheduling and bursts, then grow if playback catches up.
+    const double target_ms = FramePeriodMs(fps) * 0.60;
     return (std::max)(2u, static_cast<unsigned>(std::ceil(cost_ms / target_ms)));
 }
 
-// Each worker owns its libass caches. Only immutable file tracks can be replicated.
-// Streaming tracks keep their original renderer and chunk/flush ordering.
+// Each worker owns a track and renderer. Stream jobs capture the accepted
+// packet prefix at request time, including when a splitter delivers late data.
 class AssRenderPool
 {
+    struct Packet {
+        CStringA data;
+        long long start, duration;
+    };
+    using Packets = std::vector<Packet>;
+    std::shared_ptr<Packets> packets;
+    size_t packet_bytes = 0;
+    struct Interval { int layer; long long start, end; };
+    std::vector<Interval> auto_events;
+    bool collisions_dirty = false;
+
     struct Job {
+        std::shared_ptr<Packets> packets;
+        size_t packet_count = 0;
         XySubRenderFrameConfig cfg;
         CSize storage;
         int limit;
@@ -247,6 +319,7 @@ class AssRenderPool
     STSStyle default_style;
     size_t length;
     bool has_style_overrides;
+    const bool streaming;
     std::vector<std::pair<long long, long long>> blocked_ranges;
     std::vector<std::thread> workers;
     std::deque<Task> pending, ahead;
@@ -260,6 +333,8 @@ class AssRenderPool
     double peak_slow_ms = 0.0;
     double last_fps = 24.0;
     unsigned ready = 0;
+    size_t frameBytes = 0;
+    unsigned lateFrames = 0;
     REFERENCE_TIME anchor = 0;
     int index = 0;
 
@@ -281,7 +356,7 @@ class AssRenderPool
         GlobalMemoryStatusEx(&memory);
         // Budget for parsing, a track replica, renderer caches and in-flight images.
         const auto available = (std::min)(memory.ullAvailPhys, memory.ullAvailVirtual);
-        const auto per_worker = 4ULL * length + (128ULL << 20);
+        const auto per_worker = 4ULL * (length + packet_bytes) + (128ULL << 20);
         const unsigned add_limit = static_cast<unsigned>(available / 2 / per_worker);
         const unsigned target = (std::min)((std::min)(desired, hard_cap),
             static_cast<unsigned>(workers.size()) + add_limit);
@@ -290,16 +365,22 @@ class AssRenderPool
         for (unsigned i = static_cast<unsigned>(workers.size()); i < target; ++i) {
             workers.emplace_back([this] {
                 HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-                Run();
+                while (Run()) {
+                    // Keep only the sleeping thread after a quiet section.
+                    // Track replicas and glyph/bitmap caches are owned by Run.
+                    std::unique_lock<std::mutex> lock(mutex);
+                    wake.wait(lock, [&] { return stopping || engaged || !pending.empty(); });
+                    if (stopping) break;
+                }
                 if (SUCCEEDED(hr)) CoUninitialize();
             });
         }
     }
 
-    void Run()
+    bool Run()
     {
         std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> renderer(ass_renderer_init(library));
-        if (!renderer) return;
+        if (!renderer) return false;
         std::unique_ptr<ASS_Track, ASS_TrackDeleter> track;
         {
             // ass_process_force_style mutates library->style_overrides in place; serialize parsing when active.
@@ -307,9 +388,16 @@ class AssRenderPool
                 (options.style_override != LIBASS_STYLE_OVERRIDE_NO && !options.styles_file.IsEmpty());
             std::unique_lock<std::mutex> parse_lock(parse_mutex, std::defer_lock);
             if (need_parse_lock) parse_lock.lock();
-            track.reset(ass_read_memory(
-                library, data, length, const_cast<char*>(detect_bom(data, length))));
-            if (!track) return;
+            if (streaming) {
+                track.reset(ass_new_track(library));
+                if (!track) return false;
+                ass_process_codec_private(track.get(), data, static_cast<int>(length));
+                ass_flush_events(track.get());
+            } else {
+                track.reset(ass_read_memory(
+                    library, data, length, const_cast<char*>(detect_bom(data, length))));
+            }
+            if (!track) return false;
             if (options.style_override != LIBASS_STYLE_OVERRIDE_NO && !options.styles_file.IsEmpty()) {
                 ass_read_styles(track.get(), UTF16To8(options.styles_file.GetString()).GetString(), nullptr);
                 ass_process_force_style(track.get());
@@ -319,33 +407,70 @@ class AssRenderPool
         ConfigureRenderer(renderer.get(), options);
         ApplyDefaultStyleToRenderer(renderer.get(), default_style, options);
 
+        std::weak_ptr<Packets> applied;
+        size_t cursor = 0;
+        Packets delta;
+        AssBitmapCache bitmaps;
         CComPtr<IXySubRenderFrame> last_frame;
         XySubRenderFrameConfig last_cfg{};
         CSize last_storage{};
         int last_limit = 0;
+        size_t bytes = 0;
+        long long lastTime = 0, stableUntil = 0;
 
         std::unique_lock<std::mutex> lock(mutex);
         ++ready;
         for (;;) {
-            if (pending.empty() && !engaged)
-                last_frame.Release();
-            wake.wait(lock, [&] { return stopping || !pending.empty(); });
-            if (pending.empty()) return;
+            if (!wake.wait_for(lock, std::chrono::seconds(2), [&] { return stopping || !pending.empty(); })) {
+                if (engaged) continue;
+                --ready;
+                return true;
+            }
+            if (pending.empty()) return false;
             Task job = pending.front();
             pending.pop_front();
+            const bool reset = streaming && (applied.lock() != job->packets || cursor > job->packet_count);
+            if (reset) {
+                applied = job->packets;
+                cursor = 0;
+            }
+            // Copy ref-counted strings under the lock. Parsing happens outside
+            // it, so the input pin can append while workers render.
+            if (cursor < job->packet_count) {
+                delta.assign(job->packets->begin() + cursor, job->packets->begin() + job->packet_count);
+                cursor = job->packet_count;
+            }
             lock.unlock();
 
+            const long long now = job->rt / 10000;
+            const bool sameLayout = last_frame &&
+                SameJobLayout(last_cfg, last_storage, last_limit, job->cfg, job->storage, job->limit);
+            if (!reset && delta.empty() && sameLayout && lastTime <= now && now < stableUntil) {
+                job->result.set_value(last_frame);
+                lock.lock();
+                continue;
+            }
+            if (reset) {
+                ass_flush_events(track.get());
+                last_frame.Release();
+            }
+            for (const auto& packet : delta)
+                ass_process_chunk(track.get(), packet.data.GetString(), packet.data.GetLength(),
+                                  packet.start, packet.duration);
+            delta.clear();
             const auto start = std::chrono::steady_clock::now();
             ass_set_storage_size(renderer.get(), job->storage.cx, job->storage.cy);
             ass_set_frame_size(renderer.get(), job->cfg.clip_rect.Width(), job->cfg.clip_rect.Height());
             int changed = 0;
             ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, &changed);
             CComPtr<IXySubRenderFrame> frame;
-            if (!changed && last_frame &&
-                SameJobLayout(last_cfg, last_storage, last_limit, job->cfg, job->storage, job->limit)) {
+            if (!reset && !changed && sameLayout) {
                 frame = last_frame;
             } else {
-                frame = CompositeLibassImages(images, job->cfg, job->limit);
+                frame = CompositeLibassImages(images, job->cfg, job->limit, &bitmaps);
+                bytes = 0;
+                for (const auto& bitmap : bitmaps.current)
+                    bytes += size_t(bitmap->pitch) * bitmap->h * (bitmap->type == XyBitmap::PLANNA ? 4 : 1);
                 last_frame = frame;
                 last_cfg = job->cfg;
                 last_storage = job->storage;
@@ -354,9 +479,13 @@ class AssRenderPool
             const double job_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             job->result.set_value(frame);
+            lastTime = now;
+            stableUntil = StaticUntil(*track, now);
 
             lock.lock();
             if (!stopping && engaged) {
+                // Grow the estimate immediately, decay it over subsequent frames.
+                frameBytes = (std::max)(bytes, frameBytes - frameBytes / 16);
                 const double fps = last_fps;
                 const double engage_ms = EngageThresholdMs(fps);
                 if (job_ms < engage_ms * 0.5) {
@@ -369,7 +498,9 @@ class AssRenderPool
                     }
                 } else {
                     fast_streak = 0;
-                    if (job_ms >= engage_ms)
+                    // A burst after a static interval can outrun the initial
+                    // replicas before the consumer observes an empty queue.
+                    if (pending.size() >= ready && job_ms > FramePeriodMs(fps) * ready)
                         EnsureWorkersLocked(DesiredWorkers(job_ms, fps));
                 }
             }
@@ -385,22 +516,67 @@ class AssRenderPool
 
 public:
     AssRenderPool(const ASS_Track& track, char* bytes, size_t size,
-                  const LibassRenderOptions& opts, const STSStyle& def_style, bool overrides_active)
+                  const LibassRenderOptions& opts, const STSStyle& def_style, bool overrides_active,
+                  bool stream)
         : library(track.library), data(bytes), options(opts), default_style(def_style),
-          length(size), has_style_overrides(overrides_active)
+          length(size), has_style_overrides(overrides_active), streaming(stream)
     {
         if (!options.glyph_cache_limit) options.glyph_cache_limit = 10000;
         if (!options.bitmap_cache_max_size) options.bitmap_cache_max_size = 48;
-        // Overlapping unpositioned lines on the same layer can keep a collision offset from a
-        // previous frame. Block each connected overlapping cluster with staggered lifetimes.
-        struct Interval { int layer; long long start, end; };
-        std::vector<Interval> auto_events;
-        auto_events.reserve(track.n_events);
-        for (int i = 0; i < track.n_events; ++i) {
-            const ASS_Event& e = track.events[i];
-            if (AssEventParticipatesInCollisions(e))
-                auto_events.push_back({ e.Layer, e.Start, e.Start + e.Duration });
+        if (streaming) {
+            packets = std::make_shared<Packets>();
+        } else {
+            for (int i = 0; i < track.n_events; ++i)
+                AddCollisionEvent(track.events[i]);
+            UpdateCollisions();
+            std::vector<Interval>().swap(auto_events);
         }
+    }
+
+    void Append(const ASS_Event& e, const CStringA& data)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        packets->push_back({ data, e.Start, e.Duration });
+        packet_bytes += data.GetLength();
+        AddCollisionEvent(e);
+        if (!ahead.empty() && e.Start <= ahead.back()->rt / 10000)
+            DropPredictions();
+    }
+
+    void Prune(long long deadline)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Already requested jobs still own the old packet prefix. Predictions
+        // never move the real playback prune deadline forward.
+        DropPredictions();
+        auto live = std::make_shared<Packets>();
+        for (const auto& packet : *packets) {
+            if (packet.start + packet.duration >= deadline)
+                live->push_back(packet);
+            else
+                packet_bytes -= packet.data.GetLength();
+        }
+        packets = std::move(live);
+        auto_events.erase(std::remove_if(auto_events.begin(), auto_events.end(),
+            [deadline](const Interval& e) { return e.end < deadline; }), auto_events.end());
+        collisions_dirty = true;
+    }
+
+private:
+    void AddCollisionEvent(const ASS_Event& e)
+    {
+        if (AssEventParticipatesInCollisions(e)) {
+            auto_events.push_back({ e.Layer, e.Start, e.Start + e.Duration });
+            collisions_dirty = true;
+        }
+    }
+
+    void UpdateCollisions()
+    {
+        if (!collisions_dirty) return;
+        collisions_dirty = false;
+        blocked_ranges.clear();
+        // Block connected clusters of unpositioned lines with staggered lifetimes.
         std::sort(auto_events.begin(), auto_events.end(), [](const Interval& a, const Interval& b) {
             if (a.layer != b.layer) return a.layer < b.layer;
             if (a.start != b.start) return a.start < b.start;
@@ -446,6 +622,7 @@ public:
         }
     }
 
+public:
     ~AssRenderPool()
     {
         {
@@ -463,10 +640,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         if (stopping) return;
         if (fps > 0) last_fps = fps;
-        // Parse two idle replicas on the first libass frame. A slow section is then
-        // handed over at once, instead of after the replicas parse the whole script.
-        if (workers.empty())
-            EnsureWorkersLocked(2);
+        UpdateCollisions();
         if (IsBlocked(ms)) return;
         if (engaged) {
             if (workers.empty() || render_ms >= EngageThresholdMs(fps))
@@ -474,12 +648,14 @@ public:
             return;
         }
         if (render_ms >= EngageThresholdMs(fps)) {
-            ++slow_streak;
+            if (++slow_streak == 1 && workers.empty()) EnsureWorkersLocked(2);
             peak_slow_ms = (std::max)(peak_slow_ms, render_ms);
             if (slow_streak >= 3) {
                 engaged = true;
                 fast_streak = 0;
+                lateFrames = 0;
                 EnsureWorkersLocked(DesiredWorkers(peak_slow_ms, fps));
+                wake.notify_all();
             }
         } else {
             slow_streak = 0;
@@ -493,6 +669,7 @@ public:
         const long long ms = rt / 10000;
         std::lock_guard<std::mutex> lock(mutex);
         if (fps > 0) last_fps = fps;
+        UpdateCollisions();
         if (!engaged || IsBlocked(ms)) {
             DropPredictions();
             index = 0;
@@ -523,6 +700,8 @@ public:
             for (const auto& task : ahead)
                 if (task->Matches(cfg, storage, limit, time)) return task;
             Task task = std::make_shared<Job>();
+            task->packets = packets;
+            if (packets) task->packet_count = packets->size();
             task->cfg = cfg;
             task->storage = storage;
             task->limit = limit;
@@ -532,15 +711,27 @@ public:
             return task;
         };
         Task current = find(rt);
+        // Grow before playback stalls, when the next frame is still pending.
+        const size_t nextIndex = !ahead.empty() && ahead.front() == current ? 1 : 0;
+        if (predict && index && ahead.size() > nextIndex &&
+            ahead[nextIndex]->frame.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            if (++lateFrames >= 2) {
+                EnsureWorkersLocked(ready + 1);
+                lateFrames = 0;
+            }
+        } else {
+            lateFrames = 0;
+        }
         current->requested = true;
         auto pos = std::find(pending.begin(), pending.end(), current);
         if (pos != pending.end() && predict) std::rotate(pending.begin(), pos, pos + 1);
         if (!ahead.empty() && ahead.front() == current) ahead.pop_front();
 
         if (predict && step >= 10000) {
-            const auto area = static_cast<long long>(cfg.clip_rect.Width()) * cfg.clip_rect.Height();
-            const int depth = (std::min)(static_cast<int>(2 * ready),
-                static_cast<int>((sizeof(void*) == 8 ? 64LL : 16LL) * 1024 * 1024 / (std::max)(1LL, area)));
+            const auto screenBytes = 4LL * cfg.clip_rect.Width() * cfg.clip_rect.Height();
+            const auto estimate = (std::max)(1LL, frameBytes ? static_cast<long long>(frameBytes) : screenBytes);
+            const auto budget = (sizeof(void*) == 8 ? 128LL : 32LL) * 1024 * 1024;
+            const int depth = (std::min)(static_cast<int>(2 * ready), static_cast<int>(budget / estimate));
             for (int i = 1; i <= depth; ++i) {
                 REFERENCE_TIME next = anchor + llround((index + i) * step);
                 if (anchor % 10000 == 0) next = ((next + 5000) / 10000) * 10000;
@@ -560,7 +751,13 @@ ASS_Context::~ASS_Context() = default;
 AssFrame ASS_Context::QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
                                 REFERENCE_TIME rt, double fps, bool predict)
 {
-    return m_pool ? m_pool->Queue(cfg, storage, limit, rt, fps, predict) : AssFrame();
+    AssFrame frame = m_pool ? m_pool->Queue(cfg, storage, limit, rt, fps, predict) : AssFrame();
+    if (frame.valid() && m_streaming && m_options.prune_delay >= 0) {
+        const int count = m_track->n_events;
+        ass_prune_events(m_track.get(), rt / 10000 - static_cast<long long>(m_options.prune_delay * 1000.0));
+        if (m_track->n_events < count) RetainPackets(rt / 10000);
+    }
+    return frame;
 }
 
 void ASS_Context::RecordFrameTime(REFERENCE_TIME rt, double fps, double render_ms)
@@ -585,12 +782,7 @@ std::vector<CStringA> ParseLibassStyleOverrideString(const CStringW &str)
 void ASS_Context::ApplyDefaultStyle()
 {
     ApplyDefaultStyleToRenderer(m_renderer.get(), m_default_style, m_options);
-    if (!m_streaming && m_pool && m_track && m_track->n_events > 0 && m_source && m_source_size > 0) {
-        const bool overrides_active = !m_extra_style_overrides.empty() ||
-            (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.style_overrides.IsEmpty());
-        m_pool = std::make_unique<AssRenderPool>(
-            *m_track, m_source.get(), m_source_size, m_options, m_default_style, overrides_active);
-    }
+    if (m_pool) ResetPool();
 }
 
 void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
@@ -628,21 +820,30 @@ void ASS_Context::SetExtraStyleOverrides(std::vector<CStringA> extra)
 
 void ASS_Context::ConfigureRendering()
 {
-    m_pool.reset();
     ConfigureRenderer(m_renderer.get(), m_options);
     ApplyDefaultStyleToRenderer(m_renderer.get(), m_default_style, m_options);
 
     // Only a demuxer can supply old events again after a backward seek.
-    if (m_streaming) {
+    if (m_streaming)
         ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
-        return;
-    }
+    ResetPool();
+}
 
-    if (m_track && m_track->n_events > 0 && m_source && m_source_size > 0) {
-        const bool overrides_active = !m_extra_style_overrides.empty() ||
-            (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.style_overrides.IsEmpty());
-        m_pool = std::make_unique<AssRenderPool>(
-            *m_track, m_source.get(), m_source_size, m_options, m_default_style, overrides_active);
+void ASS_Context::ResetPool()
+{
+    m_pool.reset();
+    // Header events cannot be reconstructed from Matroska packets.
+    if (!m_track || !m_source || !m_source_size ||
+        (m_streaming ? m_packets.size() != static_cast<size_t>(m_track->n_events) : !m_track->n_events)) return;
+    const bool overrides_active = !m_extra_style_overrides.empty() ||
+        (m_options.style_override != LIBASS_STYLE_OVERRIDE_NO && !m_options.style_overrides.IsEmpty());
+    m_pool = std::make_unique<AssRenderPool>(
+        *m_track, m_source.get(), m_source_size, m_options, m_default_style, overrides_active, m_streaming);
+    if (m_streaming) {
+        for (int i = 0; i < m_track->n_events; ++i) {
+            const auto& e = m_track->events[i];
+            m_pool->Append(e, m_packets.at(e.ReadOrder));
+        }
     }
 }
 
@@ -738,30 +939,37 @@ void ASS_Context::ProcessChunk(const char* data, int size, long long start, long
 {
     const int index = m_track->n_events;
     ass_process_chunk(m_track.get(), data, size, start, duration);
-    if (m_track->n_events > index)
-        m_packets.emplace(m_track->events[index].ReadOrder, CStringA(data, size));
+    if (m_track->n_events > index) {
+        const auto& e = m_track->events[index];
+        auto packet = m_packets.emplace(e.ReadOrder, CStringA(data, size));
+        if (m_streaming && m_pool) m_pool->Append(e, packet.first->second);
+    }
 }
 
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
     m_packets.clear();
+    ResetPool();
 }
 
 ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
 {
     const int count = m_track->n_events;
     ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
-    if (m_streaming && m_track->n_events < count) {
-        // libass prunes at the end of rendering. Keep exactly its survivors.
-        decltype(m_packets) retained;
-        for (int i = 0; i < m_track->n_events; ++i) {
-            auto packet = m_packets.find(m_track->events[i].ReadOrder);
-            if (packet != m_packets.end()) retained.emplace(packet->first, std::move(packet->second));
-        }
-        m_packets.swap(retained);
-    }
+    if (m_streaming && m_track->n_events < count) RetainPackets(time);
     return image;
+}
+
+void ASS_Context::RetainPackets(long long time)
+{
+    decltype(m_packets) retained;
+    for (int i = 0; i < m_track->n_events; ++i) {
+        auto packet = m_packets.find(m_track->events[i].ReadOrder);
+        if (packet != m_packets.end()) retained.emplace(packet->first, std::move(packet->second));
+    }
+    m_packets.swap(retained);
+    if (m_pool) m_pool->Prune(time - static_cast<long long>(m_options.prune_delay * 1000.0));
 }
 
 void ASS_Context::UnloadASS()
@@ -769,6 +977,7 @@ void ASS_Context::UnloadASS()
     m_pool.reset();
     m_assloaded = false;
     m_assfontloaded = false;
+    m_bitmaps = {};
     m_source.reset();
     m_packets.clear();
     m_extra_style_overrides.clear();

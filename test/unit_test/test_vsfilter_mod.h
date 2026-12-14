@@ -354,6 +354,104 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     EXPECT_FALSE(near_key == far_key);
 }
 
+TEST(VsFilterModTest, AnimatedOverridesSurviveTagEvictionAndFollowEdits)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\fscx100\\t(0,1000,\\fscx150.5)}A{\\t(0,1000,\\fscx200)}B", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    auto check = [&](int ms, double first, double second) {
+        CSubtitle2List lines;
+        ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25.0, &lines));
+        ASSERT_FALSE(lines.IsEmpty());
+        ASSERT_TRUE(lines.GetHead().s->m_fAnimated);
+        std::unique_ptr<CSubtitle> sub(lines.GetHead().s);
+        const auto a = FindTextWord(sub.get(), 0);
+        const auto b = FindTextWord(sub.get(), 1);
+        ASSERT_TRUE(a && b);
+        EXPECT_DOUBLE_EQ(first, a->m_style.get().fontScaleX);
+        EXPECT_DOUBLE_EQ(second, b->m_style.get().fontScaleX);
+    };
+    check(500, 125.25, 162.625);
+    auto cache = CacheManager::GetAssTagListMruCache();
+    cache->RemoveAll();
+    check(250, 112.625, 134.46875);
+    EXPECT_EQ(0u, cache->GetCurItemNum());
+    renderer.SetStr(0, L"{\\fscx100\\t(0,1000,\\fscx200)}A{\\fscx90}B", true);
+    check(500, 150, 90);
+}
+
+TEST(VsFilterModTest, ReusesOnlyStableIntervalsAndInvalidatesOnEdits)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(640, 360);
+    const CRect rect(0, 0, 640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\move(100,100,200,100,600,700)\\fad(100,100)\\t(300,500,\\fscx180)}A", true, 0, 1000);
+    renderer.Sort();
+    auto draw = [&](int ms, int format = MSP_RGBA) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+    auto first = draw(150);
+    EXPECT_EQ(first.p, draw(299).p);
+    EXPECT_NE(first.p, draw(300).p);
+    EXPECT_NE(draw(350).p, draw(400).p);
+    auto middle = draw(500);
+    EXPECT_EQ(middle.p, draw(599).p);
+    EXPECT_NE(middle.p, draw(650).p);
+    auto last = draw(750);
+    EXPECT_EQ(last.p, draw(899).p);
+    EXPECT_NE(last.p, draw(900).p);
+    auto rewind = draw(150);
+    EXPECT_NE(last.p, rewind.p);
+    EXPECT_NE(rewind.p, draw(160, MSP_RGBA_F).p);
+    auto before = draw(170);
+    renderer.SetStr(0, L"{\\pos(80,80)}Edited", true);
+    auto edited = draw(180);
+    EXPECT_NE(before.p, edited.p);
+    renderer.Add(L"{\\pos(300,300)}Second", true, 100, 500);
+    EXPECT_NE(edited.p, draw(190).p);
+}
+
+TEST(VsFilterModTest, TextLayoutSurvivesPaintChangesButTracksNewMetrics)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\pos(100,100)\\1c&H000000&\\clip(0,0,100,120)\\t(0,500,\\1c&HFFFFFF&\\clip(0,0,200,120))"
+                 L"\\t(600,900,\\fscx200)}Two words", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    auto parse = [&](int ms) {
+        CSubtitle2List lines;
+        EXPECT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &lines));
+        return lines.GetHead().s;
+    };
+    auto* early = parse(100);
+    const auto word = FindTextWord(early, 0);
+    ASSERT_NE(nullptr, word.get());
+    const auto color = word->m_style.get().colors[0];
+    EXPECT_EQ(120, early->m_clip.right);
+    auto* later = parse(400);
+    EXPECT_EQ(early, later);
+    EXPECT_EQ(180, later->m_clip.right);
+    EXPECT_NE(color, FindTextWord(later, 0)->m_style.get().colors[0]);
+    EXPECT_DOUBLE_EQ(150, FindTextWord(parse(750), 0)->m_style.get().fontScaleX);
+    EXPECT_DOUBLE_EQ(100, FindTextWord(parse(200), 0)->m_style.get().fontScaleX);
+}
+
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
 {
     CCritSec lock;

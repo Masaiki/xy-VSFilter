@@ -2,6 +2,7 @@
 #include <ass/ass.h>
 #include "LibassRenderOptions.h"
 #include <memory>
+#include <boost/shared_ptr.hpp>
 #include <future>
 #include <unordered_map>
 #include "XySubRenderIntf.h"
@@ -10,12 +11,18 @@ class AssRenderPool;
 struct STSStyle;
 using AssFrame = std::shared_future<CComPtr<IXySubRenderFrame>>;
 
+class XyBitmap;
+struct AssBitmapCache
+{
+    std::vector<boost::shared_ptr<XyBitmap>> current, previous;
+};
+
 class XySubRenderFrame;
 struct XySubRenderFrameConfig;
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count);
+                                        int max_bitmap_count, AssBitmapCache* cache = nullptr);
 
 struct ASS_LibraryDeleter
 {
@@ -39,6 +46,7 @@ struct ASS_Context
     bool m_assloaded = false;
     bool m_assfontloaded = false;
     LibassRenderOptions m_options;
+    AssBitmapCache m_bitmaps;
     std::unique_ptr<ASS_Library, ASS_LibraryDeleter> m_ass;
     std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> m_renderer;
     std::unique_ptr<ASS_Track, ASS_TrackDeleter> m_track;
@@ -70,4 +78,6 @@ private:
 
     bool BuildTrack();
     void ConfigureRendering();
+    void ResetPool();
+    void RetainPackets(long long time);
 };

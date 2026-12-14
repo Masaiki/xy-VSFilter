@@ -303,7 +303,8 @@ CRectCoor2 CompositeDrawItem::GetDirtyRect( CompositeDrawItem& item )
 struct CompositeDrawItemEx
 {
     CompositeDrawItem *item;
-    CAtlList<int> rect_id_list;
+    int firstRect = -1;
+    std::vector<int> otherRects;
 };
 
 
@@ -316,6 +317,8 @@ typedef ::boost::shared_ptr<PCompositeDrawItemExList> SharedPCompositeDrawItemEx
 class XyRectEx: public CRect
 {
 public:
+    // Input rectangles name one item. Only merged rectangles need a list.
+    CompositeDrawItemEx* source = nullptr;
     SharedPCompositeDrawItemExList item_ex_list;
 
     void SetRect(const RECT& rect)
@@ -357,7 +360,10 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
         POSITION item_pos = rect.item_ex_list->GetHeadPosition();
         while (item_pos) {
             CompositeDrawItemEx* item = rect.item_ex_list->GetNext(item_pos);
-            if (item->rect_id_list.GetTail() != id) item->rect_id_list.AddTail(id);
+            if (item->firstRect < 0)
+                item->firstRect = id;
+            else if (item->firstRect != id && (item->otherRects.empty() || item->otherRects.back() != id))
+                item->otherRects.push_back(id);
         }
     }
     for (unsigned i = 0; i < tree.GetCount(); ++i) {
@@ -368,9 +374,8 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
                 SharedPtrDrawItem* draw = layer == 0 ? &item.item->shadow
                     : layer == 1 ? &item.item->outline : &item.item->body;
                 if (!*draw) continue;
-                POSITION item_pos = item.rect_id_list.GetHeadPosition();
-                item.rect_id_list.GetNext(item_pos);
-                while (item_pos) output[item.rect_id_list.GetNext(item_pos)].draw_item_list.AddTail(*draw);
+                if (item.firstRect >= 0) output[item.firstRect].draw_item_list.AddTail(*draw);
+                for (int id : item.otherRects) output[id].draw_item_list.AddTail(*draw);
             }
         }
     }
@@ -455,11 +460,9 @@ void CreateDrawItemExTree( CompositeDrawItemListList& input,
             CompositeDrawItem& comp_draw_item = compDrawItemList.GetNext(item_pos);
             CompositeDrawItemEx& comp_draw_item_ex = out_draw_item_exs.GetAt(item_id);
             comp_draw_item_ex.item = &comp_draw_item;
-            comp_draw_item_ex.rect_id_list.AddHead(-1);//dummy head
 
             XyRectEx &rect_ex = out_rect_ex_list->GetAt(out_rect_ex_list->AddTail());
-            rect_ex.item_ex_list.reset(DEBUG_NEW PCompositeDrawItemExList());
-            rect_ex.item_ex_list->AddTail( &comp_draw_item_ex);
+            rect_ex.source = &comp_draw_item_ex;
             rect_ex.SetRect( CompositeDrawItem::GetDirtyRect(comp_draw_item) );
         }
     }
@@ -550,7 +553,7 @@ void MergeRects(const XyRectExList& input, XyRectExList* output)
                 XyRectEx & new_item = cur_line.GetTail();
                 new_item.SetRect( rect.left, item.top, rect.right, item.bottom );
                 new_item.item_ex_list.reset(DEBUG_NEW PCompositeDrawItemExList());
-                new_item.item_ex_list->AddTailList( rect.item_ex_list.get() );
+                new_item.item_ex_list->AddTail(rect.source);
             }
             else
             {
@@ -558,7 +561,7 @@ void MergeRects(const XyRectExList& input, XyRectExList* output)
                 {
                     item.right = rect.right;
                 }
-                item.item_ex_list->AddTailList( rect.item_ex_list.get() );
+                item.item_ex_list->AddTail(rect.source);
             }
         }
     }
