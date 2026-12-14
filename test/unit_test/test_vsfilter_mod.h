@@ -452,6 +452,63 @@ TEST(VsFilterModTest, TextLayoutSurvivesPaintChangesButTracksNewMetrics)
     EXPECT_DOUBLE_EQ(100, FindTextWord(parse(200), 0)->m_style.get().fontScaleX);
 }
 
+TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    for (int i = 0; i < 512; ++i) {
+        CStringW text;
+        text.Format(L"{\\an7\\pos(%d,12)\\bord0\\shad0\\alpha&H80&\\p1}m 0 0 l 4 0 4 4 0 4", 10 + i % 240);
+        renderer.Add(text, true, 0, 2000);
+    }
+    renderer.Add(L"{\\an7\\pos(290,155)\\bord0\\shad0\\p1}m 0 0 l 4 0 4 4 0 4", true, 0, 2000);
+    renderer.Add(L"{\\an7\\move(20,100,20,12,0,1000)\\bord0\\shad0\\1c&H0000FF&"
+                 L"\\t(100,900,\\1c&HFF0000&)\\p1}m 0 0 l 20 0 20 10 0 10", true, 0, 2000);
+    renderer.Add(L"{\\an7\\pos(140,80)\\bord1\\blur1\\shad0\\t(300,800,\\frz90)\\p1}m 0 0 l 9 0 3 7", true, 0, 2000);
+    renderer.Sort();
+    auto render = [&](int ms, int format) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto pixels = [](IXySubRenderFrame* frame) {
+        std::vector<BYTE> data;
+        int count = 0;
+        if (!frame || FAILED(frame->GetBitmapCount(&count)) || count != 1) return data;
+        POINT p;
+        SIZE sz;
+        LPCVOID bits;
+        int pitch;
+        if (FAILED(frame->GetBitmap(0, nullptr, &p, &sz, &bits, &pitch))) return data;
+        for (int y = 0; y < sz.cy; ++y) {
+            const BYTE* row = static_cast<const BYTE*>(bits) + y * pitch;
+            data.insert(data.end(), row, row + sz.cx * 4);
+        }
+        return data;
+    };
+    auto held = render(0, MSP_RGBA);
+    const auto original = pixels(held);
+    ASSERT_FALSE(original.empty());
+    for (int ms : {100, 550, 1000, 450, 200, 900, 0}) {
+        SCOPED_TRACE(ms);
+        const int format = ms == 200 ? MSP_RGBA_F : MSP_RGBA;
+        const auto warm = pixels(render(ms, format));
+        ASSERT_FALSE(warm.empty());
+        ASSERT_TRUE(renderer.Init(rect, rect, size));
+        EXPECT_EQ(warm, pixels(render(ms, format)));
+    }
+    renderer.SetStr(0, L"{\\an7\\pos(10,12)\\bord0\\shad0\\1c&HFF0000&\\p1}m 0 0 l 9 0 9 9 0 9", true);
+    const auto edited = pixels(render(0, MSP_RGBA));
+    ASSERT_FALSE(edited.empty());
+    EXPECT_NE(original, edited);
+    EXPECT_EQ(original, pixels(held));
+}
+
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
 {
     CCritSec lock;

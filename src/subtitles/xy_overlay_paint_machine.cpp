@@ -182,10 +182,8 @@ void CWordPaintMachine::CreatePaintMachines( const SharedPtrCWord& word
 void CWordPaintMachine::PaintBody( const SharedPtrCWord& word, const CPointCoor2& p, const CPointCoor2& org, SharedPtrOverlay* overlay )
 {
     CWordPaintMachine machine;
-    machine.m_word = word;
-    machine.m_trans_org = org - p;//IMPORTANT! NOTE: not totally initiated
-    machine.m_body_pos = p;
-    machine.m_body_key.reset( machine.CreateBodyOverlayHashKey(word, machine.m_body_pos) );
+    // Immediate painting needs no retained draw-item key.
+    machine.m_trans_org = org - p;
     machine.PaintBody(word, p, overlay);
 }
 

@@ -88,16 +88,24 @@ private:
     struct Edge {
         int next;
         int posandflag;
-    } *mpEdgeBuffer;
-    unsigned mEdgeHeapSize;
-    unsigned mEdgeNext;
+    };
 
-    unsigned int* mpScanBuffer;
+public:
+    // Scratch storage is only needed while converting paths. Keep it out of
+    // cached outlines and share capacity across a batch on the same worker.
+    struct Scratch {
+        std::vector<Edge> edges;
+        std::vector<unsigned> rows;
+        std::vector<int> crossings;
+    };
+
+private:
+    Scratch* m_scratch = nullptr;
+    unsigned mEdgeNext;
 
     typedef unsigned char byte;
 
 private:
-    void _ReallocEdgeBuffer(unsigned edges);
     void _EvaluateBezier(const PathData& path_data, int ptbase, bool fBSpline);
     void _EvaluateLine(const PathData& path_data, int pt1idx, int pt2idx);
     void _EvaluateLine(int x0, int y0, int x1, int y1);	
@@ -108,7 +116,7 @@ public:
     ScanLineData();
     virtual ~ScanLineData();
 
-    bool ScanConvert(const PathData& path_data, const CSize& size);
+    bool ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch);
     void DeleteOutlines();
 
     friend class Rasterizer;

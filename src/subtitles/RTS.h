@@ -27,6 +27,7 @@
 #include "../SubPic/ISimpleSubPic.h"
 #include <atlcoll.h>
 #include <array>
+#include <chrono>
 #include <boost/flyweight/key_value.hpp>
 #include <boost/smart_ptr.hpp>
 #include "mru_cache.h"
@@ -102,7 +103,12 @@ public:
     
     bool operator==(const CWord& rhs)const;
 
-    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style);
+    struct PolygonBatch {
+        PathData path;
+        ScanLineData::Scratch scratch;
+        SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
+    };
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch);
     static void PaintFromOverlay   (const CPointCoor2& p, const CPointCoor2& trans_org2, OverlayKey &subpixel_variance_key, SharedPtrOverlay& overlay);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
@@ -141,6 +147,14 @@ public:
 class CText : public CWord
 {
 public:
+    struct PendingPath {
+        boost::shared_ptr<CText> text;
+        SharedPtrPathData path;
+        int index = 0, width = 0;
+
+        void PrepareUntil(std::chrono::steady_clock::time_point deadline);
+    };
+
     struct TextInfo
     {
         int m_width, m_ascent, m_descent;
@@ -164,6 +178,7 @@ public:
     virtual bool Append(const SharedPtrCWord& w);
 
 private:
+    bool AppendSpacedGlyph(PathData& path, int index, int& width);
     TextRendererMode m_text_renderer_mode;
 
     friend class PathDataCacheKey;
@@ -277,6 +292,7 @@ public:
     void Compact();
     void SetUniformStyle(const FwSTSStyle& style);
 
+    SharedPtrCWord SingleWord() const { return GetCount() == 1 ? GetHead() : SharedPtrCWord(); }
     int GetWordCount();
     void AddWord2Tail(SharedPtrCWord words);
     bool IsEmpty();
@@ -371,6 +387,13 @@ struct CSubtitle2
 };
 
 typedef CAtlList<CSubtitle2> CSubtitle2List;
+
+// Only fully static PACK bands are saved, before output alpha inversion.
+struct DenseBandCache {
+    CRect bounds{0, 0, 0, 0};
+    std::vector<std::vector<BYTE>> rows;
+};
+
 
 class CScreenLayoutAllocator
 {
@@ -535,11 +558,13 @@ private:
         int from = 0, until = 0, subpixel = 0;
         XySubRenderFrameConfig config{};
         CComPtr<IXySubRenderFrame> frame;
+        DenseBandCache bands;
     } m_active;
 
     struct Lookahead {
         size_t segment = 0, offset = 0, entryCount = 0;
         int lastTime = -1;
+        CText::PendingPath pending;
     } m_lookahead;
     void ResetLegacyCache();
     void EvictInactive(int now, double fps);

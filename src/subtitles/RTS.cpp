@@ -21,7 +21,6 @@
 
 #include "stdafx.h"
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <math.h>
 #include <memory>
@@ -361,7 +360,8 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
         {
             ScanLineData *tmp = DEBUG_NEW ScanLineData();
             scan_line_data.reset(tmp);
-            if(!tmp->ScanConvert(*path_data2, size))
+            ScanLineData::Scratch scratch;
+            if(!tmp->ScanConvert(*path_data2, size, scratch))
             {
                 return false;
             }
@@ -990,6 +990,49 @@ bool CText::Append(const SharedPtrCWord& w)
     return (p && m_text_renderer_mode == p->m_text_renderer_mode && CWord::Append(w));
 }
 
+// The same glyph boundaries and advances must be used for speculative and
+// synchronous rendering. The caller has selected the text font into g_hDC.
+bool CText::AppendSpacedGlyph(PathData& path, int index, int& width)
+{
+    CSize extent;
+    GdiTextRenderer glyph(g_hDC, m_str.Get().GetString() + index, 1, m_text_renderer_mode);
+    if (!glyph.GetExtent(&extent) || !path.PartialBeginPath(g_hDC, index == 0))
+        return false;
+    if (!glyph.Draw(0, 0)) {
+        ::AbortPath(g_hDC);
+        return false;
+    }
+    if (!path.PartialEndPath(g_hDC, width, 0)) return false;
+    width += extent.cx + (int)m_style.get().fontSpacing;
+    return true;
+}
+
+// A single spaced line may exceed the frame budget. Yield between glyphs
+// and only publish a complete path. Placement stays with the live renderer.
+void CText::PendingPath::PrepareUntil(std::chrono::steady_clock::time_point deadline)
+{
+    FwCMyFont font(text->m_style);
+    HFONT old = SelectFont(g_hDC, font.get());
+    if (old) {
+        const int length = text->m_str.Get().GetLength();
+        while (index < length) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                SelectFont(g_hDC, old);
+                return;
+            }
+            if (!text->AppendSpacedGlyph(*path, index, width)) break;
+            ++index;
+        }
+        SelectFont(g_hDC, old);
+        if (index == length) {
+            PathDataCacheKey key(*text);
+            key.UpdateHashValue();
+            CacheManager::GetPathDataMruCache()->UpdateCache(key, path);
+        }
+    }
+    *this = {};
+}
+
 bool CText::CreatePath(PathData* path_data)
 {
     bool succeeded = false;
@@ -1010,17 +1053,11 @@ bool CText::CreatePath(PathData* path_data)
     const CStringW& str = m_str.Get();
     if(m_style.get().fontSpacing || (long)GetVersion() < 0)
     {
-        bool bFirstPath = true;
-        for(LPCWSTR s = str; *s; s++)
-        {
-            CSize extent;
-            GdiTextRenderer text_renderer(g_hDC, s, 1, m_text_renderer_mode);
-            if(!text_renderer.GetExtent(&extent)) {SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);}
-            path_data->PartialBeginPath(g_hDC, bFirstPath);
-            bFirstPath = false;
-            if(!text_renderer.Draw(0, 0)) {SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);}
-            path_data->PartialEndPath(g_hDC, width, 0);
-            width += extent.cx + (int)m_style.get().fontSpacing;
+        for (int i = 0; i < str.GetLength(); ++i) {
+            if (!AppendSpacedGlyph(*path_data, i, width)) {
+                SelectFont(g_hDC, hOldFont);
+                return false;
+            }
         }
     }
     else
@@ -1048,7 +1085,7 @@ bool CText::CreatePath(PathData* path_data)
             SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);
         }
     }
-    ASSERT(SelectFont(g_hDC, hOldFont));
+    VERIFY(SelectFont(g_hDC, hOldFont));
     return(true);
 }
 
@@ -4356,28 +4393,37 @@ void CRenderedTextSubtitle::EvictInactive(int now, double fps)
 void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedMs)
 {
     if (m_mode != TIME || IsVsFilterModMode() || fps <= 0 || m_segments.IsEmpty()) return;
-    // Spend at most a sixth of a frame and keep a fifth for the player.
+    // Target a sixth of a frame and leave a fifth for the player. A single
+    // glyph or event may still cross the deadline.
     const double frameMs = 1000.0 / fps;
     const double budget = (std::min)(frameMs / 6, frameMs * 0.8 - elapsedMs);
     if (budget <= 0) return;
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::duration<double, std::milli>(budget);
+    const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(budget));
     auto& next = m_lookahead;
     if (next.entryCount != m_entries.GetCount() || now < next.lastTime || now > static_cast<long long>(next.lastTime) + LookaheadMs) {
         const auto* begin = m_segments.GetData();
         next.segment = std::upper_bound(begin, begin + m_segments.GetCount(), now,
             [](int time, const STSSegment& segment) { return time < segment.start; }) - begin;
         next.offset = 0;
+        next.pending = {};
         next.entryCount = m_entries.GetCount();
     }
     next.lastTime = now;
-    for (; next.segment < m_segments.GetCount(); ++next.segment, next.offset = 0) {
+    for (; next.segment < m_segments.GetCount(); ++next.segment, next.offset = 0, next.pending = {}) {
         const auto& segment = m_segments[next.segment];
         if (segment.start > static_cast<long long>(now) + LookaheadMs || Clock::now() >= deadline) break;
         const size_t previous = next.segment ? m_segments[next.segment - 1].subs.GetCount() : 0;
         if (segment.start <= now || segment.subs.GetCount() < previous + MinDensePolygons) continue;
-        while (next.offset < segment.subs.GetCount()) {
+        auto& pending = next.pending;
+        while (pending.text || next.offset < segment.subs.GetCount()) {
             if (Clock::now() >= deadline) return;
+            if (pending.text) {
+                pending.PrepareUntil(deadline);
+                if (pending.text) return;
+                continue;
+            }
             const int entry = segment.subs[next.offset++];
             const auto& event = m_entries[entry];
             if (event.start != segment.start || m_subtitleCache.GetAt(entry)) continue;
@@ -4392,6 +4438,18 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
                 const CPoint p(int(m_target_scale_x * move.param[0]) + m_video_rect.left,
                                int(m_target_scale_y * move.param[1]) + m_video_rect.top);
                 PolygonCoverage(*sub, p, p);
+            } else if (!sub->m_simplePolygon) {
+                POSITION pos = sub->GetHeadLinePosition();
+                if (!pos) continue;
+                auto word = sub->GetNextLine(pos)->SingleWord();
+                if (!word || !word->m_style.get().fontSpacing) continue;
+                auto text = boost::dynamic_pointer_cast<CText>(word);
+                if (!text) continue;
+                PathDataCacheKey key(*text);
+                key.UpdateHashValue();
+                if (CacheManager::GetPathDataMruCache()->Lookup(key)) continue;
+                pending.text = text;
+                pending.path = boost::make_shared<PathData>();
             }
         }
     }
@@ -4410,6 +4468,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         if (m_active.index != -1 || t < m_lookahead.lastTime ||
             t > static_cast<long long>(m_lookahead.lastTime) + LookaheadMs)
             EvictInactive(t, fps);
+        m_active.bands = {};
         m_active.index = -1;
         return S_FALSE;
     }
@@ -4417,6 +4476,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         m_animatedEntries.clear();
     if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || fps != m_active.fps)
     {
+        m_active.bands = {};
         m_active.index = segment;
         m_active.entryCount = m_entries.GetCount();
         m_active.fps = fps;
@@ -5835,18 +5895,17 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
 
 // Animated polygons usually have distinct transforms, so neither the GDI cache
 // nor the shared overlay MRUs are useful here. Only touch this word's geometry.
-SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style)
+SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch)
 {
-    PathData path;
+    auto& path = batch.path;
     if (!CreatePath(&path)) return {};
     if (NeedTransform(style))
         Transform(&path, CPoint((org.x - p.x) * MAX_SUB_PIXEL, (org.y - p.y) * MAX_SUB_PIXEL), style);
     CPoint offset;
     CSize size;
     path.AlignLeftTop(&offset, &size);
-    auto lines = boost::make_shared<ScanLineData>();
-    if (!lines->ScanConvert(path, size)) return {};
-    ScanLineData2 outline(offset, lines);
+    if (!batch.lines->ScanConvert(path, size, batch.scratch)) return {};
+    ScanLineData2 outline(offset, batch.lines);
     if (style.outlineWidthX + style.outlineWidthY > 0)
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
                                     int(style.outlineWidthY * m_target_scale_y + 0.5));
@@ -5868,41 +5927,6 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
 
 namespace
 {
-    // The calling thread participates, including when pool creation fails.
-    template<class F>
-    void RunBatches(size_t count, size_t batch, const F& process)
-    {
-        struct Work
-        {
-            size_t count, batch;
-            const F& process;
-            std::atomic<size_t> next{0};
-
-            static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
-            {
-                auto& work = *static_cast<Work*>(context);
-                for (;;)
-                {
-                    size_t start = work.next.fetch_add(work.batch, std::memory_order_relaxed);
-                    if (start >= work.count) return;
-                    size_t end = (std::min)(start + work.batch, work.count);
-                    for (size_t i = start; i < end; ++i)
-                        work.process(i);
-                }
-            }
-        } work{count, batch, process};
-        PTP_WORK task = count > batch ? CreateThreadpoolWork(Work::Run, &work, nullptr) : nullptr;
-        if (task)
-            for (size_t i = 1; i < 8 && i * batch < count; ++i) SubmitThreadpoolWork(task);
-        Work::Run(nullptr, &work, nullptr);
-        if (task)
-        {
-            WaitForThreadpoolWorkCallbacks(task, FALSE);
-            CloseThreadpoolWork(task);
-        }
-    }
-
-
     struct PolygonLayer
     {
         const CSubtitle2* sub;
@@ -5913,10 +5937,10 @@ namespace
         std::unique_ptr<CompositeDrawItemList> regular;
     };
 
-    // Dense drawings change on every frame. Composite directly in script order
-    // instead of constructing and hashing a tree of tiny intersecting bitmaps.
+    // Preserve script order without constructing and hashing a tree of tiny
+    // intersecting bitmaps. Only fully static bands survive between frames.
     XySubRenderFrame* DrawDensePolygons(const CSubtitle2List& subs, CRect video,
-                                       const CRect& margin)
+                                       const CRect& margin, DenseBandCache& cache)
     {
         std::vector<PolygonLayer> layers;
         layers.reserve(subs.GetCount());
@@ -5963,16 +5987,33 @@ namespace
                 }
                 bounds |= layer.dirty;
             }
-            else if (line.s->m_polygonAnimation)
-                animated.push_back(&layer);
             else
             {
+                // Compiled transforms only animate angles and colours. When
+                // the angles match, use the shared cache at the current origin
+                // and subpixel position. Colour and fade are applied at draw time.
+                if (auto* anim = line.s->m_polygonAnimation.get()) {
+                    const auto& base = layer.polygon->m_style.get();
+                    if (anim->current.fontAngleX != base.fontAngleX ||
+                        anim->current.fontAngleY != base.fontAngleY ||
+                        anim->current.fontAngleZ != base.fontAngleZ) {
+                        animated.push_back(&layer);
+                        continue;
+                    }
+                }
                 layer.overlay = PolygonCoverage(*line.s, layer.p, layer.origin);
             }
         }
-        RunBatches(animated.size(), 32, [&](size_t i) {
-            auto& layer = *animated[i];
-            layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin, layer.sub->s->m_polygonAnimation->current);
+        constexpr size_t batchSize = 32;
+        const size_t groups = (animated.size() + batchSize - 1) / batchSize;
+        RunDrawTasks(groups, [&](size_t group) {
+            CWord::PolygonBatch batch;
+            const size_t end = (std::min)((group + 1) * batchSize, animated.size());
+            for (size_t i = group * batchSize; i < end; ++i) {
+                auto& layer = *animated[i];
+                layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin,
+                    layer.sub->s->m_polygonAnimation->current, batch);
+            }
         });
         for (auto& layer : layers)
         {
@@ -5993,7 +6034,10 @@ namespace
         auto* bitmap = creator->CreateBitmap(bounds);
         frame->m_bitmaps[0].reset(bitmap);
         // Bands own disjoint scanlines. Preserve script order within each band.
-        constexpr int height = 16;
+        // Oversubscribe when particles cluster on a few rows, while limiting
+        // repeated work for large overlays and high resolution frames.
+        const int targetBands = 8 * DrawWorkerLimit();
+        const int height = (std::max)(16, (bounds.Height() / targetBands + 1) & ~1);
         std::vector<std::vector<PolygonLayer*>> bands((bounds.Height() + height - 1) / height);
         for (auto& layer : layers)
         {
@@ -6001,10 +6045,32 @@ namespace
             for (int i = (layer.dirty.top - bounds.top) / height; i <= (layer.dirty.bottom - 1 - bounds.top) / height; ++i)
                 bands[i].push_back(&layer);
         }
-        RunBatches(bands.size(), 1, [&](size_t i) {
+        if (bounds != cache.bounds) {
+            cache.bounds = bounds;
+            cache.rows.clear();
+            cache.rows.resize(bands.size());
+        }
+        RunDrawTasks(bands.size(), [&](size_t i) {
             CRect clip = bounds;
             clip.top += int(i) * height;
             clip.bottom = (std::min)(bounds.bottom, clip.top + height);
+            // Static contributors cannot move between bands within a segment.
+            // A moving or fading layer entering a band forces a full replay in
+            // script order, even if every other layer was already painted.
+            auto& saved = cache.rows[i];
+            const size_t rowBytes = size_t(clip.Width()) * sizeof(DWORD);
+            // Copy only visible pixels, never the uninitialized pitch padding.
+            const bool stable = bitmap->type == XyBitmap::PACK && bands[i].size() >= 128 &&
+                std::all_of(bands[i].begin(), bands[i].end(), [](const PolygonLayer* layer) {
+                    const auto& sub = *layer->sub->s;
+                    return layer->polygon && !sub.m_fAnimated2 && !sub.m_karaoke && HasFixedCoverage(sub);
+                });
+            BYTE* rows = bitmap->plans[0] + size_t(clip.top - bounds.top) * bitmap->pitch;
+            if (stable && !saved.empty()) {
+                for (int y = 0; y < clip.Height(); ++y)
+                    memcpy(rows + y * bitmap->pitch, saved.data() + y * rowBytes, rowBytes);
+                return;
+            }
             for (auto* ptr : bands[i])
             {
                 auto& layer = *ptr;
@@ -6033,9 +6099,17 @@ namespace
                     draw(2, !style.alpha[0] && !style.alpha[1] && !line.alpha, true);
                 draw(0, true, false);
             }
+            if (stable) {
+                saved.resize(clip.Height() * rowBytes);
+                for (int y = 0; y < clip.Height(); ++y)
+                    memcpy(saved.data() + y * rowBytes, rows + y * bitmap->pitch, rowBytes);
+            }
         });
         // Free transient coverage planes in batches as well.
-        RunBatches(animated.size(), 64, [&](size_t i) { animated[i]->overlay.reset(); });
+        RunDrawTasks(groups, [&](size_t group) {
+            const size_t end = (std::min)((group + 1) * batchSize, animated.size());
+            for (size_t i = group * batchSize; i < end; ++i) animated[i]->overlay.reset();
+        });
         if (frame->m_xy_color_space == XY_CS_ARGB_F)
             XyBitmap::FlipAlphaValue(bitmap->bits, bitmap->w, bitmap->h, bitmap->pitch);
         return frame;
@@ -6238,10 +6312,16 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         m_subtitle_target_rect.right - m_video_rect.right,
         m_subtitle_target_rect.bottom - m_video_rect.bottom);
     XySubRenderFrame *sub_render_frame = nullptr;
-    if (!IsVsFilterModMode() && sub2List.GetCount() >= MinDensePolygons)
-        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect);
+    if (m_active.subpixel != subpixel || !(m_active.config == config))
+        m_active.bands = {};
+    m_active.config = config;
+    m_active.subpixel = subpixel;
+    if (!IsVsFilterModMode() && sub2List.GetCount() >= MinDensePolygons) {
+        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect, m_active.bands);
+    }
     if (!sub_render_frame)
     {
+        m_active.bands = {};
         CompositeDrawItemListList compDrawItemListList;
         DoRender(m_video_rect.Size(), m_video_rect.TopLeft(), margin_rect, sub2List, &compDrawItemListList);
         TRACE_RENDERER_REQUEST("Begin Draw");
@@ -6256,11 +6336,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     ClearUnCachedSubtitle(sub2List);
     sub_render_frame->MoveTo(video_rect.left, video_rect.top);
     (*subRenderFrame = sub_render_frame)->AddRef();
-    if (m_active.until > ms) {
-        m_active.config = config;
-        m_active.subpixel = subpixel;
-        m_active.frame = sub_render_frame;
-    }
+    if (m_active.until > ms) m_active.frame = sub_render_frame;
 
     ShrinkCache();
     prepare();

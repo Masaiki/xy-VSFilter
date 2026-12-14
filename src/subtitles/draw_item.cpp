@@ -678,6 +678,44 @@ void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, XyRectEx
 // GroupedDrawItems
 // 
 
+unsigned DrawWorkerLimit()
+{
+    static const unsigned limit = [] {
+        SYSTEM_INFO info;
+        GetNativeSystemInfo(&info);
+        return (std::min<unsigned>)(8, info.dwNumberOfProcessors);
+    }();
+    return limit;
+}
+
+void RunDrawTasks(size_t count, const std::function<void(size_t)>& draw)
+{
+    struct Queue {
+        size_t count;
+        const std::function<void(size_t)>& draw;
+        std::atomic<size_t> next{0};
+
+        static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
+        {
+            auto& queue = *static_cast<Queue*>(context);
+            for (;;) {
+                const size_t i = queue.next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= queue.count) return;
+                queue.draw(i);
+            }
+        }
+    } queue{count, draw};
+    const auto workers = (std::min)(count, size_t(DrawWorkerLimit()));
+    PTP_WORK task = workers > 1 ? CreateThreadpoolWork(Queue::Run, &queue, nullptr) : nullptr;
+    if (task)
+        for (size_t i = 1; i < workers; ++i) SubmitThreadpoolWork(task);
+    Queue::Run(nullptr, &queue, nullptr);
+    if (task) {
+        WaitForThreadpoolWorkCallbacks(task, FALSE);
+        CloseThreadpoolWork(task);
+    }
+}
+
 namespace
 {
     // Each band has disjoint rows. Preserve draw order within a band and keep
@@ -689,28 +727,13 @@ namespace
             std::vector<DrawItem*> items;
         };
 
-        XyBitmap* bitmap;
-        std::vector<Band> bands;
-        std::atomic<unsigned> next{0};
-
-        static void CALLBACK Draw(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
-        {
-            auto& job = *static_cast<DrawBands*>(context);
-            const Band& band = job.bands[job.next.fetch_add(1, std::memory_order_relaxed)];
-            for (DrawItem* item : band.items)
-                DrawItem::Draw(job.bitmap, *item, band.rect);
-        }
-
-        bool Render(GroupedDrawItems& group, XyBitmap* target)
+        static bool Render(GroupedDrawItems& group, XyBitmap* target)
         {
             if (group.draw_item_list.GetCount() < 256 || target->h < 32) return false;
-            SYSTEM_INFO info;
-            GetNativeSystemInfo(&info);
-            const unsigned count = (std::min<unsigned>)(8, (std::min<unsigned>)(info.dwNumberOfProcessors, target->h / 16));
+            const unsigned count = (std::min<unsigned>)(DrawWorkerLimit(), target->h / 16);
             if (count < 2) return false;
 
-            bitmap = target;
-            bands.resize(count);
+            std::vector<Band> bands(count);
             int top = group.clip_rect.top;
             for (unsigned i = 0; i < count; ++i) {
                 auto& band = bands[i];
@@ -730,12 +753,10 @@ namespace
                         band.items.push_back(item);
                 }
             }
-            PTP_WORK work = CreateThreadpoolWork(Draw, this, NULL);
-            if (!work) return false;
-            for (unsigned i = 1; i < count; ++i) SubmitThreadpoolWork(work);
-            Draw(NULL, this, NULL);
-            WaitForThreadpoolWorkCallbacks(work, FALSE);
-            CloseThreadpoolWork(work);
+            RunDrawTasks(count, [&](size_t i) {
+                for (DrawItem* item : bands[i].items)
+                    DrawItem::Draw(target, *item, bands[i].rect);
+            });
             return true;
         }
     };
@@ -755,7 +776,7 @@ void GroupedDrawItems::Draw( SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identi
         XyBitmap *tmp = XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(clip_rect);
         bitmap->reset(tmp);
 
-        if (!DrawBands().Render(*this, tmp))
+        if (!DrawBands::Render(*this, tmp))
         {
             while(pos)
             {
