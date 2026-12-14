@@ -55,12 +55,6 @@ XyBitmap * XyBitmap::CreateBitmap( const CRect& target_rect, MemLayout layout,
 
 void XyBitmap::Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha)
 {
-    ResizeUninitialized(target_rect, layout);
-    ClearBitmap(this, inverted_alpha);
-}
-
-void XyBitmap::ResizeUninitialized(const CRect& target_rect, MemLayout layout)
-{
     type = layout;
     x = target_rect.left;
     y = target_rect.top;
@@ -80,6 +74,7 @@ void XyBitmap::ResizeUninitialized(const CRect& target_rect, MemLayout layout)
     plans[0] = reinterpret_cast<BYTE*>(bits);
     for (int i = 1; i < 4; ++i)
         plans[i] = layout == PLANNA ? plans[i - 1] + pitch * h : nullptr;
+    ClearBitmap(this, inverted_alpha);
 }
 
 void XyBitmap::ClearBitmap( XyBitmap *bitmap, bool inverted_alpha )
@@ -503,11 +498,6 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRende
     result->m_bitmaps.SetCount(bitmap_count);
     AssignNewBitmapIds(result, bitmap_count);
     return result;
-}
-
-XyBitmap* XySubRenderFrameCreater::CreateBitmap( const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha )
-{
-    return XyBitmap::CreateBitmap(target_rect, cfg.bitmap_layout, inverted_alpha);
 }
 
 DWORD XySubRenderFrameCreater::TransColor( const XySubRenderFrameConfig& cfg, DWORD argb )

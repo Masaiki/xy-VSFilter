@@ -2881,8 +2881,10 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
         }
     }
 
+    // A file-backed libass track already owns the events, regardless of
+    // pre-render scheduling. In-memory input loses its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
-        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.CanPreRender();
+        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
     return(Open(&f, CharSet, name, defer_events));
 }
 
@@ -3259,8 +3261,7 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
 
 bool CSimpleTextSubtitle::IsEmpty()
 {
-    if (m_legacy_events_deferred && m_ass_context.m_assloaded &&
-        m_ass_context.m_track && m_ass_context.m_track->n_events > 0)
+    if (m_legacy_events_deferred && m_ass_context.HasEvents())
         return false;
     return m_entries.IsEmpty();
 }

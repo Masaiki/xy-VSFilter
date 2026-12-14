@@ -30,8 +30,6 @@ public:
 
     static XyBitmap *CreateBitmap(const CRect& target_rect, MemLayout layout, bool inverted_alpha = true);
 
-    // Only for writers that initialize every output pixel before blending.
-    void ResizeUninitialized(const CRect& target_rect, MemLayout layout);
     void Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha);
     static void FlipAlphaValue( LPVOID pixels, int w, int h, int pitch );
     static void AlphaBltPack(SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch);
@@ -113,7 +111,6 @@ public:
     XySubRenderFrameConfig SnapshotConfig(XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect) const;
 
     static XySubRenderFrame* NewXySubRenderFrame(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
-    static XyBitmap* CreateBitmap(const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha = true);
     static DWORD TransColor(const XySubRenderFrameConfig& cfg, DWORD argb);
 
     XySubRenderFrame* NewXySubRenderFrame(UINT bitmap_count);

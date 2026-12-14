@@ -388,12 +388,6 @@ struct CSubtitle2
 
 typedef CAtlList<CSubtitle2> CSubtitle2List;
 
-// Only fully static PACK bands are saved, before output alpha inversion.
-struct DenseBandCache {
-    CRect bounds{0, 0, 0, 0};
-    std::vector<std::vector<BYTE>> rows;
-};
-
 
 class CScreenLayoutAllocator
 {
@@ -558,7 +552,6 @@ private:
         int from = 0, until = 0, subpixel = 0;
         XySubRenderFrameConfig config{};
         CComPtr<IXySubRenderFrame> frame;
-        DenseBandCache bands;
     } m_active;
 
     struct Lookahead {

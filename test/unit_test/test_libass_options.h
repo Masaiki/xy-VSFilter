@@ -346,8 +346,18 @@ TEST(LibassOptionsTest, WorkerTimingMatchesPrimaryAcrossDormantTransformsAndSeek
         }
         ASSERT_TRUE(task.valid());
         auto actual = task.get();
+        if (ms == 100) {
+            // Cached frames do not measure primary rendering cost. Playback
+            // must not repeatedly switch to the primary during a static run.
+            for (int t = 101; t < 150; ++t) {
+                auto hit = context.QueueFrame(cfg, size, 1, t * 10000LL, 25, false);
+                ASSERT_TRUE(hit.valid());
+                ASSERT_TRUE(hit.get().p != nullptr);
+            }
+        }
         int changed = 0, n = 0, expectedCount = 0;
-        CComPtr<IXySubRenderFrame> expected = CompositeLibassImages(context.RenderFrame(ms, &changed), cfg, 1);
+        AssBitmapCache cold;
+        CComPtr<IXySubRenderFrame> expected = CompositeLibassImages(context.RenderFrame(ms, &changed), cfg, 1, cold);
         ASSERT_EQ(S_OK, actual->GetBitmapCount(&n));
         ASSERT_EQ(S_OK, expected->GetBitmapCount(&expectedCount));
         ASSERT_EQ(expectedCount, n);
@@ -423,7 +433,8 @@ TEST(LibassOptionsTest, EmptyLinesAndOverridesEngagePoolAndMatchPrimary)
     ass_set_frame_size(renderer.m_ass_context.m_renderer.get(), size.cx, size.cy);
     int changed = 0;
     ASS_Image* img = renderer.m_ass_context.RenderFrame(1120, &changed);
-    CComPtr<IXySubRenderFrame> primary = CompositeLibassImages(img, cfg, 8);
+    AssBitmapCache cold;
+    CComPtr<IXySubRenderFrame> primary = CompositeLibassImages(img, cfg, 8, cold);
     ASSERT_TRUE(primary != NULL);
 
     int pooled_count = 0, primary_count = 0;

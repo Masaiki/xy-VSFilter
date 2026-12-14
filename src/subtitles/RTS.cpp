@@ -4468,7 +4468,6 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         if (m_active.index != -1 || t < m_lookahead.lastTime ||
             t > static_cast<long long>(m_lookahead.lastTime) + LookaheadMs)
             EvictInactive(t, fps);
-        m_active.bands = {};
         m_active.index = -1;
         return S_FALSE;
     }
@@ -4476,7 +4475,6 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         m_animatedEntries.clear();
     if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || fps != m_active.fps)
     {
-        m_active.bands = {};
         m_active.index = segment;
         m_active.entryCount = m_entries.GetCount();
         m_active.fps = fps;
@@ -5089,14 +5087,12 @@ static __forceinline __m128i packed_pix_mix_sse2(const __m128i &dst,
     return _mm_or_si128(d_b, d_a);
 }
 
-template <bool InvertedAlpha, bool Initialize = false>
+template <bool InvertedAlpha>
 static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int w, DWORD color)
 {
     if (w <= 0 || (color >> 24) == 0)
         return;
 
-    const DWORD transparent = InvertedAlpha ? 0xff000000u : 0;
-    const __m128i background = _mm_set1_epi32(transparent);
     __m128i c_r = _mm_set1_epi32((color & 0xFF0000));
     __m128i c_g = _mm_set1_epi32((color & 0xFF00) << 8);
     __m128i c_b = _mm_set1_epi32((color & 0xFF) << 16);
@@ -5113,7 +5109,7 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
     for (; alpha < alpha_end0; alpha += 16, dst += 16 * 4)
     {
         __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(alpha));
-        if (!Initialize && _mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
             continue;
 
         __m128i a1 = _mm_unpacklo_epi8(a, zero);
@@ -5140,10 +5136,10 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         a3 = _mm_add_epi16(a3, ones);
         a4 = _mm_add_epi16(a4, ones);
 
-        __m128i d1 = Initialize ? background : _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
-        __m128i d2 = Initialize ? background : _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16));
-        __m128i d3 = Initialize ? background : _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 32));
-        __m128i d4 = Initialize ? background : _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 48));
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
+        __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16));
+        __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 32));
+        __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 48));
 
         d1 = packed_pix_mix_sse2<InvertedAlpha>(d1, c_r, c_g, c_b, a1);
         d2 = packed_pix_mix_sse2<InvertedAlpha>(d2, c_r, c_g, c_b, a2);
@@ -5158,7 +5154,7 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
     for (; alpha < alpha_end4; alpha += 4, dst += 4 * 4)
     {
         const uint32_t raw4 = *reinterpret_cast<const uint32_t *>(alpha);
-        if (!Initialize && raw4 == 0)
+        if (raw4 == 0)
             continue;
         __m128i a = _mm_cvtsi32_si128(static_cast<int>(raw4));
         __m128i a1 = _mm_unpacklo_epi8(a, zero);
@@ -5170,14 +5166,13 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         a1 = _mm_unpacklo_epi8(ra, a);
         a1 = _mm_unpacklo_epi8(a1, zero);
         a1 = _mm_add_epi16(a1, ones);
-        __m128i d1 = Initialize ? background : _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
+        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
         d1 = packed_pix_mix_sse2<InvertedAlpha>(d1, c_r, c_g, c_b, a1);
         _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), d1);
     }
     DWORD *dst_w = reinterpret_cast<DWORD *>(dst);
     for (; alpha < alpha_end; alpha++, dst_w++)
     {
-        if (Initialize) *dst_w = transparent;
         if (*alpha == 0)
             continue;
         if (!InvertedAlpha) {
@@ -5743,7 +5738,7 @@ namespace
     void CompositeLibassComponent(XyBitmap &bitmap,
                                   const LibassComponent &component,
                                   const std::vector<LibassTile> &tiles,
-                                  const XySubRenderFrameConfig &cfg, bool initialize)
+                                  const XySubRenderFrameConfig &cfg)
     {
         for (auto tile_index : component.tile_indices) {
             const ASS_Image &tile = *tiles[tile_index].image;
@@ -5771,42 +5766,30 @@ namespace
                 } else {
                     auto dst = reinterpret_cast<uint8_t *>(bitmap.plans[0]
                         + (yoff + y) * bitmap.pitch + xoff * 4);
-                    if (initialize)
-                        packed_pix_mix_sse2<InvertedAlpha, true>(dst, alpha, tile.w, color);
-                    else
-                        packed_pix_mix_sse2<InvertedAlpha>(dst, alpha, tile.w, color);
+                    packed_pix_mix_sse2<InvertedAlpha>(dst, alpha, tile.w, color);
                 }
             }
-            initialize = false;
         }
     }
 }
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count, AssBitmapCache* cache)
+                                        int max_bitmap_count, AssBitmapCache& cache)
 {
     // The renderer keeps its last frame. Alternate two sets of canvases and
     // never write through a bitmap still owned by a consumer or a prediction.
-    if (cache) cache->current.swap(cache->previous);
+    cache.current.swap(cache.previous);
     auto newFrame = [&](UINT count) {
-        if (cache) cache->current.resize(count);
+        cache.current.resize(count);
         return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, count);
     };
-    auto allocate = [&](XySubRenderFrame* frame, size_t index, const RECT& rect, bool initialize) {
-        auto& bitmap = frame->m_bitmaps.GetAt(index);
-        if (cache) {
-            auto& slot = cache->current[index];
-            if (!slot || !slot.unique()) slot.reset(DEBUG_NEW XyBitmap());
-            if (initialize)
-                slot->ResizeUninitialized(rect, cfg.bitmap_layout);
-            else
-                slot->Reset(rect, cfg.bitmap_layout, cfg.xy_color_space != XY_CS_ARGB_F);
-            bitmap = slot;
-        } else {
-            bitmap.reset(XySubRenderFrameCreater::CreateBitmap(cfg, rect, cfg.xy_color_space != XY_CS_ARGB_F));
-        }
-        return bitmap.get();
+    auto allocate = [&](XySubRenderFrame* frame, size_t index, const RECT& rect) {
+        auto& slot = cache.current[index];
+        if (!slot || !slot.unique()) slot.reset(DEBUG_NEW XyBitmap());
+        slot->Reset(rect, cfg.bitmap_layout, cfg.xy_color_space != XY_CS_ARGB_F);
+        frame->m_bitmaps.GetAt(index) = slot;
+        return slot.get();
     };
     if (!img) {
         return newFrame(0);
@@ -5824,22 +5807,14 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
             const LibassComponent &component = components[component_index];
             const RECT allocation_rect =
                 NormalizeLibassAllocationRect(component.allocation_rect, color_space);
-            // Fold clearing into the first blend only when even alignment has
-            // left no uncovered pixels. Later tiles still blend in libass order.
-            const auto& first = *tiles[component.tile_indices.front()].image;
-            const bool initialize = cache && cfg.bitmap_layout == XyBitmap::PACK &&
-                first.dst_x == allocation_rect.left && first.dst_y == allocation_rect.top &&
-                first.w == allocation_rect.right - allocation_rect.left &&
-                first.h == allocation_rect.bottom - allocation_rect.top &&
-                (first.color & 0xff) != 0xff;
-            XyBitmap *bitmap = allocate(sub_render_frame, component_index, allocation_rect, initialize);
+            XyBitmap *bitmap = allocate(sub_render_frame, component_index, allocation_rect);
 
             if (color_space == XY_CS_AYUV_PLANAR) {
-                CompositeLibassComponent<true, true>(*bitmap, component, tiles, cfg, initialize);
+                CompositeLibassComponent<true, true>(*bitmap, component, tiles, cfg);
             } else if (color_space == XY_CS_ARGB_F) {
-                CompositeLibassComponent<false, false>(*bitmap, component, tiles, cfg, initialize);
+                CompositeLibassComponent<false, false>(*bitmap, component, tiles, cfg);
             } else {
-                CompositeLibassComponent<false, true>(*bitmap, component, tiles, cfg, initialize);
+                CompositeLibassComponent<false, true>(*bitmap, component, tiles, cfg);
             }
         }
         return sub_render_frame;
@@ -5854,7 +5829,7 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     clip_rect = NormalizeLibassAllocationRect(clip_rect, color_space);
 
     XySubRenderFrame *sub_render_frame = newFrame(1);
-    XyBitmap *tmp = allocate(sub_render_frame, 0, clip_rect, false);
+    XyBitmap *tmp = allocate(sub_render_frame, 0, clip_rect);
 
     for (auto i = img; i != nullptr; i = i->next) {
         if (i->w <= 0 || i->h <= 0 || (i->color & 0xFF) == 0xFF)
@@ -5938,9 +5913,9 @@ namespace
     };
 
     // Preserve script order without constructing and hashing a tree of tiny
-    // intersecting bitmaps. Only fully static bands survive between frames.
+    // intersecting bitmaps.
     XySubRenderFrame* DrawDensePolygons(const CSubtitle2List& subs, CRect video,
-                                       const CRect& margin, DenseBandCache& cache)
+                                       const CRect& margin)
     {
         std::vector<PolygonLayer> layers;
         layers.reserve(subs.GetCount());
@@ -6045,32 +6020,10 @@ namespace
             for (int i = (layer.dirty.top - bounds.top) / height; i <= (layer.dirty.bottom - 1 - bounds.top) / height; ++i)
                 bands[i].push_back(&layer);
         }
-        if (bounds != cache.bounds) {
-            cache.bounds = bounds;
-            cache.rows.clear();
-            cache.rows.resize(bands.size());
-        }
         RunDrawTasks(bands.size(), [&](size_t i) {
             CRect clip = bounds;
             clip.top += int(i) * height;
             clip.bottom = (std::min)(bounds.bottom, clip.top + height);
-            // Static contributors cannot move between bands within a segment.
-            // A moving or fading layer entering a band forces a full replay in
-            // script order, even if every other layer was already painted.
-            auto& saved = cache.rows[i];
-            const size_t rowBytes = size_t(clip.Width()) * sizeof(DWORD);
-            // Copy only visible pixels, never the uninitialized pitch padding.
-            const bool stable = bitmap->type == XyBitmap::PACK && bands[i].size() >= 128 &&
-                std::all_of(bands[i].begin(), bands[i].end(), [](const PolygonLayer* layer) {
-                    const auto& sub = *layer->sub->s;
-                    return layer->polygon && !sub.m_fAnimated2 && !sub.m_karaoke && HasFixedCoverage(sub);
-                });
-            BYTE* rows = bitmap->plans[0] + size_t(clip.top - bounds.top) * bitmap->pitch;
-            if (stable && !saved.empty()) {
-                for (int y = 0; y < clip.Height(); ++y)
-                    memcpy(rows + y * bitmap->pitch, saved.data() + y * rowBytes, rowBytes);
-                return;
-            }
             for (auto* ptr : bands[i])
             {
                 auto& layer = *ptr;
@@ -6098,11 +6051,6 @@ namespace
                 if (style.outlineWidthX * w.m_target_scale_x >= 0.5 || style.outlineWidthY * w.m_target_scale_y >= 0.5)
                     draw(2, !style.alpha[0] && !style.alpha[1] && !line.alpha, true);
                 draw(0, true, false);
-            }
-            if (stable) {
-                saved.resize(clip.Height() * rowBytes);
-                for (int y = 0; y < clip.Height(); ++y)
-                    memcpy(saved.data() + y * rowBytes, rows + y * bitmap->pitch, rowBytes);
             }
         });
         // Free transient coverage planes in batches as well.
@@ -6256,7 +6204,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             }
         }
 
-        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, &m_ass_context.m_bitmaps);
+        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, m_ass_context.m_bitmaps);
         const double render_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - render_start).count();
         m_ass_context.RecordFrameTime(rt, fps, render_ms);
@@ -6312,16 +6260,11 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         m_subtitle_target_rect.right - m_video_rect.right,
         m_subtitle_target_rect.bottom - m_video_rect.bottom);
     XySubRenderFrame *sub_render_frame = nullptr;
-    if (m_active.subpixel != subpixel || !(m_active.config == config))
-        m_active.bands = {};
-    m_active.config = config;
-    m_active.subpixel = subpixel;
     if (!IsVsFilterModMode() && sub2List.GetCount() >= MinDensePolygons) {
-        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect, m_active.bands);
+        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect);
     }
     if (!sub_render_frame)
     {
-        m_active.bands = {};
         CompositeDrawItemListList compDrawItemListList;
         DoRender(m_video_rect.Size(), m_video_rect.TopLeft(), margin_rect, sub2List, &compDrawItemListList);
         TRACE_RENDERER_REQUEST("Begin Draw");
@@ -6336,7 +6279,11 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     ClearUnCachedSubtitle(sub2List);
     sub_render_frame->MoveTo(video_rect.left, video_rect.top);
     (*subRenderFrame = sub_render_frame)->AddRef();
-    if (m_active.until > ms) m_active.frame = sub_render_frame;
+    if (m_active.until > ms) {
+        m_active.config = config;
+        m_active.subpixel = subpixel;
+        m_active.frame = sub_render_frame;
+    }
 
     ShrinkCache();
     prepare();

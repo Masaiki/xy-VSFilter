@@ -22,7 +22,7 @@ struct XySubRenderFrameConfig;
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count, AssBitmapCache* cache = nullptr);
+                                        int max_bitmap_count, AssBitmapCache& cache);
 
 struct ASS_LibraryDeleter
 {
@@ -60,6 +60,7 @@ struct ASS_Context
     ASS_Image* RenderFrame(long long time, int* changed);
     void LoadASSFont(IPin *pPin, IFilterGraph *pGraph);
     void UnloadASS();
+    bool HasEvents() const { return m_assloaded && m_track && m_track->n_events > 0; }
     bool CanPreRender() const { return !!m_pool; }
     AssFrame QueueFrame(const XySubRenderFrameConfig& cfg, SIZE storage, int limit,
                         REFERENCE_TIME rt, double fps, bool predict);

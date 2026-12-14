@@ -346,7 +346,7 @@ namespace
     }
 }
 
-TEST_F(LibassBitmapTest, FirstTileOverwritesTransparentSimdAndScalarPixels)
+TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
 {
     for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
         auto creator = XySubRenderFrameCreater::GetDefaultCreater();
@@ -361,8 +361,9 @@ TEST_F(LibassBitmapTest, FirstTileOverwritesTransparentSimdAndScalarPixels)
         for (int i = 0; i < 3; ++i) {
             memset(coverage, i == 2 ? 0 : 255, sizeof(coverage));
             coverage[23] = 128;
-            CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&tile, cfg, 8, &cache);
-            CComPtr<IXySubRenderFrame> cleared = CompositeLibassImages(&tile, cfg, 1);
+            CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&tile, cfg, 8, cache);
+            AssBitmapCache cold;
+            CComPtr<IXySubRenderFrame> cleared = CompositeLibassImages(&tile, cfg, 1, cold);
             ExpectPixelEquivalent(cleared, frame, "packed");
         }
     }

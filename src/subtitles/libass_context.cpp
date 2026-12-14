@@ -332,9 +332,9 @@ class AssRenderPool
     unsigned fast_streak = 0;
     double peak_slow_ms = 0.0;
     double last_fps = 24.0;
+    std::chrono::steady_clock::time_point last_request;
     unsigned ready = 0;
     size_t frameBytes = 0;
-    unsigned lateFrames = 0;
     REFERENCE_TIME anchor = 0;
     int index = 0;
 
@@ -419,10 +419,13 @@ class AssRenderPool
         long long lastTime = 0, stableUntil = 0;
 
         std::unique_lock<std::mutex> lock(mutex);
+        constexpr auto idleTimeout = std::chrono::seconds(2);
         ++ready;
         for (;;) {
-            if (!wake.wait_for(lock, std::chrono::seconds(2), [&] { return stopping || !pending.empty(); })) {
-                if (engaged) continue;
+            if (!wake.wait_for(lock, idleTimeout, [&] { return stopping || !pending.empty(); })) {
+                // One idle worker does not imply the whole pool is idle.
+                if (engaged && std::chrono::steady_clock::now() - last_request < idleTimeout) continue;
+                if (engaged) DisengageLocked();
                 --ready;
                 return true;
             }
@@ -446,6 +449,7 @@ class AssRenderPool
             const bool sameLayout = last_frame &&
                 SameJobLayout(last_cfg, last_storage, last_limit, job->cfg, job->storage, job->limit);
             if (!reset && delta.empty() && sameLayout && lastTime <= now && now < stableUntil) {
+                // A cache hit gives no estimate of the cost of a primary render.
                 job->result.set_value(last_frame);
                 lock.lock();
                 continue;
@@ -467,7 +471,7 @@ class AssRenderPool
             if (!reset && !changed && sameLayout) {
                 frame = last_frame;
             } else {
-                frame = CompositeLibassImages(images, job->cfg, job->limit, &bitmaps);
+                frame = CompositeLibassImages(images, job->cfg, job->limit, bitmaps);
                 bytes = 0;
                 for (const auto& bitmap : bitmaps.current)
                     bytes += size_t(bitmap->pitch) * bitmap->h * (bitmap->type == XyBitmap::PLANNA ? 4 : 1);
@@ -483,28 +487,33 @@ class AssRenderPool
             stableUntil = StaticUntil(*track, now);
 
             lock.lock();
-            if (!stopping && engaged) {
-                // Grow the estimate immediately, decay it over subsequent frames.
-                frameBytes = (std::max)(bytes, frameBytes - frameBytes / 16);
-                const double fps = last_fps;
-                const double engage_ms = EngageThresholdMs(fps);
-                if (job_ms < engage_ms * 0.5) {
-                    if (++fast_streak >= 24) {
-                        engaged = false;
-                        slow_streak = 0;
-                        peak_slow_ms = 0.0;
-                        fast_streak = 0;
-                        DropPredictions();
-                    }
-                } else {
-                    fast_streak = 0;
-                    // A burst after a static interval can outrun the initial
-                    // replicas before the consumer observes an empty queue.
-                    if (pending.size() >= ready && job_ms > FramePeriodMs(fps) * ready)
-                        EnsureWorkersLocked(DesiredWorkers(job_ms, fps));
-                }
-            }
+            RecordWorkerTimeLocked(job_ms, bytes);
         }
+    }
+
+    void DisengageLocked()
+    {
+        engaged = false;
+        slow_streak = fast_streak = 0;
+        peak_slow_ms = 0.0;
+        DropPredictions();
+    }
+
+    void RecordWorkerTimeLocked(double job_ms, size_t bytes)
+    {
+        if (stopping || !engaged) return;
+
+        // Grow the estimate immediately, decay it over subsequent frames.
+        frameBytes = (std::max)(bytes, frameBytes - frameBytes / 16);
+        if (job_ms < EngageThresholdMs(last_fps) * 0.5) {
+            if (++fast_streak >= 24) DisengageLocked();
+            return;
+        }
+
+        fast_streak = 0;
+        // Only grow when the current workers cannot keep up with playback.
+        if (pending.size() >= ready && job_ms > FramePeriodMs(last_fps) * ready)
+            EnsureWorkersLocked(DesiredWorkers(job_ms, last_fps));
     }
 
     void DropPredictions()
@@ -652,8 +661,6 @@ public:
             peak_slow_ms = (std::max)(peak_slow_ms, render_ms);
             if (slow_streak >= 3) {
                 engaged = true;
-                fast_streak = 0;
-                lateFrames = 0;
                 EnsureWorkersLocked(DesiredWorkers(peak_slow_ms, fps));
                 wake.notify_all();
             }
@@ -710,18 +717,8 @@ public:
             if (time != rt) ahead.push_back(task);
             return task;
         };
+        last_request = std::chrono::steady_clock::now();
         Task current = find(rt);
-        // Grow before playback stalls, when the next frame is still pending.
-        const size_t nextIndex = !ahead.empty() && ahead.front() == current ? 1 : 0;
-        if (predict && index && ahead.size() > nextIndex &&
-            ahead[nextIndex]->frame.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            if (++lateFrames >= 2) {
-                EnsureWorkersLocked(ready + 1);
-                lateFrames = 0;
-            }
-        } else {
-            lateFrames = 0;
-        }
         current->requested = true;
         auto pos = std::find(pending.begin(), pending.end(), current);
         if (pos != pending.end() && predict) std::rotate(pending.begin(), pos, pos + 1);
