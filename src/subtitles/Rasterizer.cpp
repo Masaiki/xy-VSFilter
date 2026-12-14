@@ -3416,12 +3416,6 @@ ScanLineData::~ScanLineData()
 {    
 }
 
-void ScanLineData::_ReallocEdgeBuffer(unsigned edges)
-{
-    mEdgeHeapSize = edges;
-    mpEdgeBuffer = (Edge*)realloc(mpEdgeBuffer, sizeof(Edge)*edges);
-}
-
 void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, bool fBSpline)
 {
     const POINT* pt0 = path_data.mpPathPoints + ptbase;
@@ -3540,23 +3534,21 @@ void ScanLineData::_EvaluateLine(int x0, int y0, int x1, int y1)
     if (iy <= y1) {
         __int64 invslope = (__int64(x1 - x0) << 16) / dy;
 
-        if (mEdgeNext + y1 + 1 - iy > mEdgeHeapSize) {
-            unsigned int new_edge_heap_size = mEdgeHeapSize * 2;
-            while (mEdgeNext + y1 + 1 - iy > new_edge_heap_size) {
-                new_edge_heap_size *= 2;
-            }
-            _ReallocEdgeBuffer(new_edge_heap_size);
-        }
+        auto& edges = m_scratch->edges;
+        auto& rows = m_scratch->rows;
+        const unsigned needed = mEdgeNext + y1 + 1 - iy;
+        if (needed > edges.size())
+            edges.resize((std::max)(size_t(needed), 2 * edges.size()));
 
         xacc += (invslope * (y - y0)) >> 3;
 
         while (iy <= y1) {
             int ix = (int)((xacc + 32768) >> 16);
 
-            mpEdgeBuffer[mEdgeNext].next = mpScanBuffer[iy];
-            mpEdgeBuffer[mEdgeNext].posandflag = (ix << 1) | flag;
+            edges[mEdgeNext].next = rows[iy];
+            edges[mEdgeNext].posandflag = (ix << 1) | flag;
 
-            mpScanBuffer[iy] = mEdgeNext++;
+            rows[iy] = mEdgeNext++;
 
             ++iy;
             xacc += invslope;
@@ -3564,7 +3556,7 @@ void ScanLineData::_EvaluateLine(int x0, int y0, int x1, int y1)
     }
 }
 
-bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
+bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch)
 {
     int lastmoveto = -1;
     int i;
@@ -3581,11 +3573,12 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
     // Initialize edge buffer.  We use edge 0 as a sentinel.
     mEdgeNext = 1;
     // Small drawings usually cross each scanline twice. Grow on demand.
-    mEdgeHeapSize = mHeight < 128 ? 2 * mHeight + 1 : 2048;
-    mpEdgeBuffer = (Edge*)malloc(sizeof(Edge)*mEdgeHeapSize);
-    // Initialize scanline list.
-    mpScanBuffer = DEBUG_NEW unsigned int[mHeight];
-    memset(mpScanBuffer, 0, mHeight*sizeof(unsigned int));
+    m_scratch = &scratch;
+    auto& edges = scratch.edges;
+    auto& rows = scratch.rows;
+    const size_t initial = mHeight < 128 ? 2 * mHeight + 1 : 2048;
+    if (edges.size() < initial) edges.resize(initial);
+    rows.assign(mHeight, 0);
     // Scan convert the outline.  Yuck, Bezier curves....
     // Unfortunately, Windows 95/98 GDI has a bad habit of giving us text
     // paths with all but the first figure left open, so we can't rely
@@ -3630,16 +3623,28 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
     // to try to adjust the spans on the fly.  We use one heap to detangle
     // a scanline's worth of edges from the singly-linked lists, and another
     // to collect the actual scans.
-    std::vector<int> heap;
+    auto& heap = scratch.crossings;
     mOutline.reserve(mEdgeNext / 2);
     __int64 y = 0;
     for(y=0; y<mHeight; ++y)
     {
         int count = 0;
-        // Detangle scanline into edge heap.
-        for(unsigned ptr = (unsigned)(mpScanBuffer[y]&0xffffffff); ptr; ptr = mpEdgeBuffer[ptr].next)
+        // Convex shapes and rectangles have just one entering and one
+        // leaving edge. Emit their span without building and sorting a heap.
+        const unsigned first = rows[y];
+        if (!first) continue;
+        const unsigned second = edges[first].next;
+        if (second && !edges[second].next &&
+            ((edges[first].posandflag ^ edges[second].posandflag) & 1)) {
+            int left = edges[first].posandflag >> 1, right = edges[second].posandflag >> 1;
+            if (left > right) std::swap(left, right);
+            const auto base = (y << 32) + 0x4000000040000000i64;
+            if (left < right) mOutline.emplace_back(base + left, base + right);
+            continue;
+        }
+        for (unsigned ptr = first; ptr; ptr = edges[ptr].next)
         {
-            heap.push_back(mpEdgeBuffer[ptr].posandflag);
+            heap.push_back(edges[ptr].posandflag);
         }
         // Sort edge heap.  Note that we conveniently made the opening edges
         // one more than closing edges at the same spot, so we won't have any
@@ -3668,10 +3673,7 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size)
         }
         heap.clear();
     }
-    // Dump the edge and scan buffers, since we no longer need them.
-    free(mpEdgeBuffer);
-    delete [] mpScanBuffer;
-    // All done!
+    m_scratch = nullptr;
     return true;
 }
 

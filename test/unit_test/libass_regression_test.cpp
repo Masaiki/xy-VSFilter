@@ -707,6 +707,30 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
 }
 
+TEST_F(LibassRegressionTest, FileAndMemoryInputsProvideTheSameLegacyEvents)
+{
+    CRenderedTextSubtitle file(&lock_);
+    file.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+    ASSERT_TRUE(file.Open(kFixturePath, DEFAULT_CHARSET));
+    ASSERT_FALSE(file.IsEmpty());
+    ASSERT_FALSE(subtitle_->IsEmpty());
+
+    // Memory input cannot reopen its temporary file. A lookup on either
+    // source must still yield the same events, including on a second pass.
+    for (int ms : {1500, 2500, 3500, 1500}) {
+        SCOPED_TRACE(ms);
+        const auto* expected = subtitle_->SearchSubs(ms, kFps);
+        const auto* actual = file.SearchSubs(ms, kFps);
+        ASSERT_TRUE(expected != nullptr);
+        ASSERT_TRUE(actual != nullptr);
+        EXPECT_EQ(expected->start, actual->start);
+        EXPECT_EQ(expected->end, actual->end);
+        ASSERT_EQ(expected->subs.GetCount(), actual->subs.GetCount());
+        for (size_t i = 0; i < actual->subs.GetCount(); ++i)
+            EXPECT_EQ(expected->subs[i], actual->subs[i]);
+    }
+}
+
 TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
 {
     XySubRenderFrameCreater *creator = XySubRenderFrameCreater::GetDefaultCreater();

@@ -30,12 +30,14 @@ public:
 
     static XyBitmap *CreateBitmap(const CRect& target_rect, MemLayout layout, bool inverted_alpha = true);
 
+    void Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha);
     static void FlipAlphaValue( LPVOID pixels, int w, int h, int pitch );
     static void AlphaBltPack(SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch);
     static void AlphaBltPlannar(SubPicDesc& spd, POINT pos, SIZE size, const XyPlannerFormatExtra& pixels, int pitch);
 
     static void BltPack( SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch );
 private:
+    size_t capacity = 0;
     static void ClearBitmap(XyBitmap *bitmap, bool inverted_alpha);
 };
 
@@ -79,6 +81,14 @@ struct XySubRenderFrameConfig
     bool vsfilter_compact_rgb_correction = false;
     bool rgb_output_tv_level = false;
     ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
+
+    bool operator==(const XySubRenderFrameConfig& other) const
+    {
+        return output_rect == other.output_rect && clip_rect == other.clip_rect &&
+            xy_color_space == other.xy_color_space && bitmap_layout == other.bitmap_layout &&
+            rgb_to_yuv == other.rgb_to_yuv && rgb_output_tv_level == other.rgb_output_tv_level &&
+            vsfilter_compact_rgb_correction == other.vsfilter_compact_rgb_correction;
+    }
 };
 
 class XySubRenderFrameCreater
@@ -101,7 +111,6 @@ public:
     XySubRenderFrameConfig SnapshotConfig(XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect) const;
 
     static XySubRenderFrame* NewXySubRenderFrame(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
-    static XyBitmap* CreateBitmap(const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha = true);
     static DWORD TransColor(const XySubRenderFrameConfig& cfg, DWORD argb);
 
     XySubRenderFrame* NewXySubRenderFrame(UINT bitmap_count);

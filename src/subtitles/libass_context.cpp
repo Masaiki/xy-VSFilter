@@ -121,10 +121,7 @@ class AssRenderPool
         bool Matches(const XySubRenderFrameConfig& c, SIZE size, int count, REFERENCE_TIME time) const
         {
             return rt / 10000 == time / 10000 && storage == size && limit == count &&
-                cfg.output_rect == c.output_rect && cfg.clip_rect == c.clip_rect &&
-                cfg.xy_color_space == c.xy_color_space && cfg.rgb_to_yuv == c.rgb_to_yuv &&
-                cfg.rgb_output_tv_level == c.rgb_output_tv_level &&
-                cfg.vsfilter_compact_rgb_correction == c.vsfilter_compact_rgb_correction;
+                cfg == c;
         }
     };
 
@@ -151,6 +148,7 @@ class AssRenderPool
         if (!track || !renderer) return;
         ass_set_fonts(renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, 0);
         ConfigureRenderer(renderer.get(), options);
+        AssBitmapCache bitmaps;
 
         std::unique_lock<std::mutex> lock(mutex);
         ++ready;
@@ -163,7 +161,7 @@ class AssRenderPool
             ass_set_storage_size(renderer.get(), job->storage.cx, job->storage.cy);
             ass_set_frame_size(renderer.get(), job->cfg.clip_rect.Width(), job->cfg.clip_rect.Height());
             ASS_Image* images = ass_render_frame(renderer.get(), track.get(), job->rt / 10000, nullptr);
-            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit));
+            job->result.set_value(CompositeLibassImages(images, job->cfg, job->limit, bitmaps));
             lock.lock();
         }
     }
@@ -538,6 +536,7 @@ ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
 void ASS_Context::UnloadASS()
 {
     m_pool.reset();
+    m_bitmaps = {};
     m_assloaded = false;
     m_assfontloaded = false;
     m_source.reset();

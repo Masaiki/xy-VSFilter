@@ -26,10 +26,13 @@
 #include "../SubPic/SubPicProviderImpl.h"
 #include "../SubPic/ISimpleSubPic.h"
 #include <atlcoll.h>
+#include <array>
+#include <chrono>
 #include <boost/flyweight/key_value.hpp>
 #include <boost/smart_ptr.hpp>
 #include "mru_cache.h"
 #include "xy_int_map.h"
+#include "xy_bitmap.h"
 #include "mod_style.h"
 
 //how hard positioned is the ass cmd 
@@ -100,7 +103,12 @@ public:
     
     bool operator==(const CWord& rhs)const;
 
-    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style);
+    struct PolygonBatch {
+        PathData path;
+        ScanLineData::Scratch scratch;
+        SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
+    };
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch);
     static void PaintFromOverlay   (const CPointCoor2& p, const CPointCoor2& trans_org2, OverlayKey &subpixel_variance_key, SharedPtrOverlay& overlay);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
@@ -139,6 +147,14 @@ public:
 class CText : public CWord
 {
 public:
+    struct PendingPath {
+        boost::shared_ptr<CText> text;
+        SharedPtrPathData path;
+        int index = 0, width = 0;
+
+        void PrepareUntil(std::chrono::steady_clock::time_point deadline);
+    };
+
     struct TextInfo
     {
         int m_width, m_ascent, m_descent;
@@ -162,6 +178,7 @@ public:
     virtual bool Append(const SharedPtrCWord& w);
 
 private:
+    bool AppendSpacedGlyph(PathData& path, int index, int& width);
     TextRendererMode m_text_renderer_mode;
 
     friend class PathDataCacheKey;
@@ -176,8 +193,11 @@ class CPolygon : public CWord
 protected:
     double            m_scalex, m_scaley;
     int               m_baseline;
-    CAtlArray<BYTE>   m_pathTypesOrg;
-    CAtlArray<CPoint> m_pathPointsOrg;
+    struct Geometry {
+        CAtlArray<BYTE> types;
+        CAtlArray<CPoint> points;
+    };
+    std::shared_ptr<const Geometry> m_geometry;
 
     virtual bool CreatePath(PathData* path_data);
 
@@ -191,8 +211,7 @@ public:
         , bool round_to_whole_pixel_after_scale_to_target = false
         , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
         , bool mod_compatibility_mode = false);
-	// can't use a const reference because we need to use CAtlArray::Copy which expects a non-const reference
-    CPolygon(CPolygon&); 
+    CPolygon(const CPolygon&);
     virtual ~CPolygon();
 
     virtual SharedPtrCWord Copy();
@@ -271,7 +290,9 @@ public:
     virtual ~CLine();
 
     void Compact();
+    void SetUniformStyle(const FwSTSStyle& style);
 
+    SharedPtrCWord SingleWord() const { return GetCount() == 1 ? GetHead() : SharedPtrCWord(); }
     int GetWordCount();
     void AddWord2Tail(SharedPtrCWord words);
     bool IsEmpty();
@@ -299,8 +320,11 @@ public:
         double accel;
     };
     std::unique_ptr<PolygonAnimation> m_polygonAnimation;
-    bool                     m_fAnimated;
-    bool                     m_fAnimated2; //If this Subtitle has animate effect
+    // Relative to the event start. A transform may be dormant for most of an event.
+    int                      m_transformUntil = INT_MAX;
+    bool                     m_karaoke = false;
+    bool                     m_fAnimated;  // Temporary layout owned by the current frame.
+    bool                     m_fAnimated2; // Output can vary during the event.
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
     SharedPtrModEffectState  m_mod_effects;
@@ -331,6 +355,7 @@ public:
     void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
 
     void MakeLines(CSize size, CRect marginRect);
+    bool UpdatePaint(const FwSTSStyle& style);
 
     POSITION GetHeadLinePosition();
     CLine* GetNextLine(POSITION& pos);
@@ -362,6 +387,7 @@ struct CSubtitle2
 };
 
 typedef CAtlList<CSubtitle2> CSubtitle2List;
+
 
 class CScreenLayoutAllocator
 {
@@ -481,8 +507,12 @@ public:
     struct AssTag
     {
         AssCmdType cmdType;
-        CAtlArray<CStringW> strParams;
-        AssTagList embeded;
+        struct Param {
+            CStringW text;
+            double value;
+        };
+        CAtlArray<Param> params;
+        AssTagList embeded{2};
     };
 public:
     static std::size_t SetMaxCacheSize(std::size_t max_cache_size);
@@ -504,8 +534,35 @@ private:
     int                      m_ktype, m_kstart, m_kend;
     int                      m_nPolygon;
     int                      m_polygonBaselineOffset;
-    SharedPtrCPolygon        m_lastPolygon;
-    AssTagList               m_drawingTags;
+    std::array<SharedPtrCPolygon, 4> m_recentPolygons;
+    ::boost::shared_ptr<AssTagList> m_drawingTags;
+    struct AnimatedEntry {
+        std::vector<SharedPtrConstAssTagList> blocks;
+        std::unique_ptr<CSubtitle> layout;
+        int layoutFrom = 0;
+    };
+    std::unordered_map<int, AnimatedEntry> m_animatedEntries;
+    // A segment's membership and paint order stay fixed until the next event
+    // boundary or stream edit. Frame reuse is further limited by animation.
+    struct ActiveSegment {
+        int index = -1;
+        size_t entryCount = 0;
+        double fps = 0;
+        std::vector<int> order;
+        int from = 0, until = 0, subpixel = 0;
+        XySubRenderFrameConfig config{};
+        CComPtr<IXySubRenderFrame> frame;
+    } m_active;
+
+    struct Lookahead {
+        size_t segment = 0, offset = 0, entryCount = 0;
+        int lastTime = -1;
+        CText::PendingPath pending;
+    } m_lookahead;
+    void ResetLegacyCache();
+    void EvictInactive(int now, double fps);
+    void PrepareUpcoming(int now, double fps, double elapsedMs);
+
     double                   m_fps;
     int                      m_period;//1000/m_fps
     double                   m_target_scale_x, m_target_scale_y;
@@ -523,8 +580,7 @@ private:
     bool ParseSSATag(AssTagList *assTags, const CStringW& str);
     bool ParseSSATag(CSubtitle* sub, const AssTagList& assTags, STSStyle& style, const STSStyle& org,
         SharedPtrModStyleState& mod_style, bool fAnimate = false);
-    bool ParseSSATag(CSubtitle* sub, const CStringW& str, STSStyle& style, const STSStyle& org,
-        SharedPtrModStyleState& mod_style, bool fAnimate = false);
+    SharedPtrConstAssTagList GetAssTags(const CStringW& str);
 
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 

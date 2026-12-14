@@ -2,10 +2,16 @@
 #define __DRAW_ITEM_21D18040_C396_4CA5_BFCE_5616A63F2C56_H__
 
 #include <WTypes.h>
+#include <functional>
 #include "RTS.h"
 #include <atlcoll.h>
 #include <boost/shared_ptr.hpp>
 #include "xy_bitmap.h"
+
+// Independent raster jobs or disjoint scanline bands. The caller also
+// drains the queue, including when no thread pool work can be created.
+unsigned DrawWorkerLimit();
+void RunDrawTasks(size_t count, const std::function<void(size_t)>& draw);
 
 class OverlayPaintMachine;
 typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;

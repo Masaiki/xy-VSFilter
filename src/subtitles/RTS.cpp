@@ -21,9 +21,10 @@
 
 #include "stdafx.h"
 #include <algorithm>
-#include <atomic>
+#include <chrono>
 #include <math.h>
 #include <memory>
+#include <numeric>
 #include <queue>
 #include <stdint.h>
 #include <time.h>
@@ -359,7 +360,8 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
         {
             ScanLineData *tmp = DEBUG_NEW ScanLineData();
             scan_line_data.reset(tmp);
-            if(!tmp->ScanConvert(*path_data2, size))
+            ScanLineData::Scratch scratch;
+            if(!tmp->ScanConvert(*path_data2, size, scratch))
             {
                 return false;
             }
@@ -988,6 +990,49 @@ bool CText::Append(const SharedPtrCWord& w)
     return (p && m_text_renderer_mode == p->m_text_renderer_mode && CWord::Append(w));
 }
 
+// The same glyph boundaries and advances must be used for speculative and
+// synchronous rendering. The caller has selected the text font into g_hDC.
+bool CText::AppendSpacedGlyph(PathData& path, int index, int& width)
+{
+    CSize extent;
+    GdiTextRenderer glyph(g_hDC, m_str.Get().GetString() + index, 1, m_text_renderer_mode);
+    if (!glyph.GetExtent(&extent) || !path.PartialBeginPath(g_hDC, index == 0))
+        return false;
+    if (!glyph.Draw(0, 0)) {
+        ::AbortPath(g_hDC);
+        return false;
+    }
+    if (!path.PartialEndPath(g_hDC, width, 0)) return false;
+    width += extent.cx + (int)m_style.get().fontSpacing;
+    return true;
+}
+
+// A single spaced line may exceed the frame budget. Yield between glyphs
+// and only publish a complete path. Placement stays with the live renderer.
+void CText::PendingPath::PrepareUntil(std::chrono::steady_clock::time_point deadline)
+{
+    FwCMyFont font(text->m_style);
+    HFONT old = SelectFont(g_hDC, font.get());
+    if (old) {
+        const int length = text->m_str.Get().GetLength();
+        while (index < length) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                SelectFont(g_hDC, old);
+                return;
+            }
+            if (!text->AppendSpacedGlyph(*path, index, width)) break;
+            ++index;
+        }
+        SelectFont(g_hDC, old);
+        if (index == length) {
+            PathDataCacheKey key(*text);
+            key.UpdateHashValue();
+            CacheManager::GetPathDataMruCache()->UpdateCache(key, path);
+        }
+    }
+    *this = {};
+}
+
 bool CText::CreatePath(PathData* path_data)
 {
     bool succeeded = false;
@@ -1008,17 +1053,11 @@ bool CText::CreatePath(PathData* path_data)
     const CStringW& str = m_str.Get();
     if(m_style.get().fontSpacing || (long)GetVersion() < 0)
     {
-        bool bFirstPath = true;
-        for(LPCWSTR s = str; *s; s++)
-        {
-            CSize extent;
-            GdiTextRenderer text_renderer(g_hDC, s, 1, m_text_renderer_mode);
-            if(!text_renderer.GetExtent(&extent)) {SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);}
-            path_data->PartialBeginPath(g_hDC, bFirstPath);
-            bFirstPath = false;
-            if(!text_renderer.Draw(0, 0)) {SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);}
-            path_data->PartialEndPath(g_hDC, width, 0);
-            width += extent.cx + (int)m_style.get().fontSpacing;
+        for (int i = 0; i < str.GetLength(); ++i) {
+            if (!AppendSpacedGlyph(*path_data, i, width)) {
+                SelectFont(g_hDC, hOldFont);
+                return false;
+            }
         }
     }
     else
@@ -1046,7 +1085,7 @@ bool CText::CreatePath(PathData* path_data)
             SelectFont(g_hDC, hOldFont); ASSERT(0); return(false);
         }
     }
-    ASSERT(SelectFont(g_hDC, hOldFont));
+    VERIFY(SelectFont(g_hDC, hOldFont));
     return(true);
 }
 
@@ -1110,16 +1149,10 @@ CPolygon::CPolygon( const FwSTSStyle& style, const CStringW& str, int ktype, int
     ParseStr();
 }
 
-CPolygon::CPolygon(CPolygon& src) : CWord(src)
+CPolygon::CPolygon(const CPolygon& src)
+    : CWord(src), m_scalex(src.m_scalex), m_scaley(src.m_scaley),
+      m_baseline(src.m_baseline), m_geometry(src.m_geometry)
 {
-    m_scalex           = src.m_scalex;
-    m_scaley           = src.m_scaley;
-    m_baseline         = src.m_baseline;
-    m_width            = src.m_width;
-    m_ascent           = src.m_ascent;
-    m_descent          = src.m_descent;
-    m_pathTypesOrg.Copy (src.m_pathTypesOrg );
-    m_pathPointsOrg.Copy(src.m_pathPointsOrg);
 }
 
 CPolygon::~CPolygon()
@@ -1154,7 +1187,10 @@ bool CPolygon::GetPOINT(CStringW& str, POINT& ret)
 
 bool CPolygon::ParseStr()
 {
-    if(m_pathTypesOrg.GetCount() > 0) return(true);
+    auto geometry = std::make_shared<Geometry>();
+    auto& types = geometry->types;
+    auto& points = geometry->points;
+    m_geometry = geometry;
     CPoint p;
     int j, lastsplinestart = -1, firstmoveto = -1, lastmoveto = -1;
     CStringW str = m_str.Get();
@@ -1174,83 +1210,83 @@ bool CPolygon::ParseStr()
         switch(c)
         {
         case 'm':
-            lastmoveto = m_pathTypesOrg.GetCount();
+            lastmoveto = types.GetCount();
             if(firstmoveto == -1) 
                 firstmoveto = lastmoveto;
             while(GetPOINT(s, p)) {
-                m_pathTypesOrg.Add(PT_MOVETO); 
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_MOVETO);
+                points.Add(p);
             }
             break;
         case 'n':
             while(GetPOINT(s, p)) {
-                m_pathTypesOrg.Add(PT_MOVETONC);
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_MOVETONC);
+                points.Add(p);
             }
             break;
         case 'l':
-            if (m_pathPointsOrg.GetCount() < 1) {
+            if (points.GetCount() < 1) {
                 break;
             }
             while(GetPOINT(s, p)) {
-                m_pathTypesOrg.Add(PT_LINETO);
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_LINETO);
+                points.Add(p);
             }
             break;
         case 'b':
-            j = m_pathTypesOrg.GetCount();
+            j = types.GetCount();
             if (j < 1) {
                 break;
             }
             while(GetPOINT(s, p)) {
-                m_pathTypesOrg.Add(PT_BEZIERTO);
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_BEZIERTO);
+                points.Add(p);
                 j++;
             }
-            j = m_pathTypesOrg.GetCount() - ((m_pathTypesOrg.GetCount()-j)%3);
-            m_pathTypesOrg.SetCount(j);
-            m_pathPointsOrg.SetCount(j);
+            j = types.GetCount() - ((types.GetCount()-j)%3);
+            types.SetCount(j);
+            points.SetCount(j);
             break;
         case 's':
-            if (m_pathPointsOrg.GetCount() < 1) {
+            if (points.GetCount() < 1) {
                 break;
             }
             {
-                j = lastsplinestart = m_pathTypesOrg.GetCount();
+                j = lastsplinestart = types.GetCount();
                 int i = 3;
                 while(i-- && GetPOINT(s, p)) {
-                    m_pathTypesOrg.Add(PT_BSPLINETO);
-                    m_pathPointsOrg.Add(p);
+                    types.Add(PT_BSPLINETO);
+                    points.Add(p);
                     j++;
                 }
-                if(m_pathTypesOrg.GetCount()-lastsplinestart < 3) {
-                    m_pathTypesOrg.SetCount(lastsplinestart);
-                    m_pathPointsOrg.SetCount(lastsplinestart);
+                if(types.GetCount()-lastsplinestart < 3) {
+                    types.SetCount(lastsplinestart);
+                    points.SetCount(lastsplinestart);
                     lastsplinestart = -1;
                 }
             }
             // no break here
         case 'p':
-            if (m_pathPointsOrg.GetCount() < 3) {
+            if (points.GetCount() < 3) {
                 break;
             }
             while(GetPOINT(s, p)) {
-                m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_BSPLINEPATCHTO);
+                points.Add(p);
             }
             break;
         case 'c':
             if(lastsplinestart > 0)
             {
-                m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
-                m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
-                m_pathTypesOrg.Add(PT_BSPLINEPATCHTO);
-                p = m_pathPointsOrg[lastsplinestart-1]; // we need p for temp storage, because operator [] will return a reference to CPoint and Add() may reallocate its internal buffer (this is true for MFC 7.0 but not for 6.0, hehe)
-                m_pathPointsOrg.Add(p);
-                p = m_pathPointsOrg[lastsplinestart];
-                m_pathPointsOrg.Add(p);
-                p = m_pathPointsOrg[lastsplinestart+1];
-                m_pathPointsOrg.Add(p);
+                types.Add(PT_BSPLINEPATCHTO);
+                types.Add(PT_BSPLINEPATCHTO);
+                types.Add(PT_BSPLINEPATCHTO);
+                p = points[lastsplinestart-1]; // we need p for temp storage, because operator [] will return a reference to CPoint and Add() may reallocate its internal buffer (this is true for MFC 7.0 but not for 6.0, hehe)
+                points.Add(p);
+                p = points[lastsplinestart];
+                points.Add(p);
+                p = points[lastsplinestart+1];
+                points.Add(p);
                 lastsplinestart = -1;
             }
             break;
@@ -1260,19 +1296,19 @@ bool CPolygon::ParseStr()
     }
     if(lastmoveto == -1 || firstmoveto > 0)
     {
-        m_pathTypesOrg.RemoveAll();
-        m_pathPointsOrg.RemoveAll();
+        types.RemoveAll();
+        points.RemoveAll();
         return(false);
     }
     int minx = INT_MAX, miny = INT_MAX, maxx = -INT_MAX, maxy = -INT_MAX;
-    for(size_t i = 0; i < m_pathTypesOrg.GetCount(); i++)
+    for(size_t i = 0; i < types.GetCount(); i++)
     {
-        m_pathPointsOrg[i].x = (int)(m_scalex * m_pathPointsOrg[i].x);
-        m_pathPointsOrg[i].y = (int)(m_scaley * m_pathPointsOrg[i].y);
-        if(minx > m_pathPointsOrg[i].x) minx = m_pathPointsOrg[i].x;
-        if(miny > m_pathPointsOrg[i].y) miny = m_pathPointsOrg[i].y;
-        if(maxx < m_pathPointsOrg[i].x) maxx = m_pathPointsOrg[i].x;
-        if(maxy < m_pathPointsOrg[i].y) maxy = m_pathPointsOrg[i].y;
+        points[i].x = (int)(m_scalex * points[i].x);
+        points[i].y = (int)(m_scaley * points[i].y);
+        if(minx > points[i].x) minx = points[i].x;
+        if(miny > points[i].y) miny = points[i].y;
+        if(maxx < points[i].x) maxx = points[i].x;
+        if(maxy < points[i].y) maxy = points[i].y;
     }
     m_width      = max(maxx - minx, 0);
     m_ascent     = max(maxy - miny, 0);
@@ -1293,7 +1329,9 @@ bool CPolygon::ParseStr()
 
 bool CPolygon::CreatePath(PathData* path_data)
 {
-    int len = m_pathTypesOrg.GetCount();
+    const auto& types = m_geometry->types;
+    const auto& points = m_geometry->points;
+    int len = types.GetCount();
     if(len == 0) return(false);
     if(path_data->mPathPoints != len)
     {
@@ -1314,8 +1352,8 @@ bool CPolygon::CreatePath(PathData* path_data)
         path_data->mpPathPoints = pNewPathPoints;
         path_data->mPathPoints  = len;
     }
-    memcpy(path_data->mpPathTypes, m_pathTypesOrg.GetData(), len*sizeof(BYTE));
-    memcpy(path_data->mpPathPoints, m_pathPointsOrg.GetData(), len*sizeof(POINT));
+    memcpy(path_data->mpPathTypes, types.GetData(), len*sizeof(BYTE));
+    memcpy(path_data->mpPathPoints, points.GetData(), len*sizeof(POINT));
     return(true);
 }
 
@@ -1550,6 +1588,12 @@ CLine::~CLine()
     //while(pos) delete GetNext(pos);
 }
 
+void CLine::SetUniformStyle(const FwSTSStyle& style)
+{
+    for (POSITION pos = GetHeadPosition(); pos; )
+        GetNext(pos)->m_style = style;
+}
+
 void CLine::Compact()
 {
     POSITION pos = GetHeadPosition();
@@ -1571,8 +1615,8 @@ void CLine::Compact()
         RemoveTail();
     }
     if(IsEmpty()) return;
-    // The animation and the line share a single polygon's immutable path.
-    if (GetCount() != 1 || !dynamic_cast<CPolygon*>(GetHead().get()))
+    // Only joining adjacent words needs a copy that Append can mutate.
+    if (GetCount() != 1)
     {
         CLine l;
         l.AddTailList(this);
@@ -1970,6 +2014,25 @@ void CSubtitle::CreateClippers( CSize size1, const CSizeCoor2& size_scale_to )
     }
 }
 
+// Only called for a single, uniformly styled text run. Compact() may have
+// combined source words into new line words, so update both representations.
+bool CSubtitle::UpdatePaint(const FwSTSStyle& style)
+{
+    if (m_words.IsEmpty()) return false;
+    const auto& old = m_words.GetHead()->m_style.get();
+    const auto& next = style.get();
+    if (old.borderStyle || next.borderStyle || !old.IsFontStyleEqual(next) ||
+        old.outlineWidthX != next.outlineWidthX || old.outlineWidthY != next.outlineWidthY)
+        return false;
+    if (old != next) {
+        for (POSITION pos = m_words.GetHeadPosition(); pos; )
+            m_words.GetNext(pos)->m_style = style;
+        for (POSITION pos = GetHeadPosition(); pos; )
+            GetNext(pos)->SetUniformStyle(style);
+    }
+    return true;
+}
+
 void CSubtitle::MakeLines(CSize size, CRect marginRect)
 {
     CSize spaceNeeded(0, 0);
@@ -2336,20 +2399,22 @@ void CRenderedTextSubtitle::Empty()
 void CRenderedTextSubtitle::OnChanged()
 {
     __super::OnChanged();
-    POSITION pos = m_subtitleCacheEntry.GetHeadPosition();
-    while(pos)
-    {
-        int i = m_subtitleCacheEntry.GetNext(pos);
-        delete m_subtitleCache.GetAt(i);
-        m_subtitleCache.SetAt(i, NULL);
-    }
-    m_lastPolygon.reset();
-    m_subtitleCacheEntry.RemoveAll();
-    m_subtitleCache.ReleaseMemory(m_entries.GetCount());
-
-    m_sla.Empty();
+    ResetLegacyCache();
 }
 
+void CRenderedTextSubtitle::ResetLegacyCache()
+{
+    for (POSITION pos = m_subtitleCacheEntry.GetHeadPosition(); pos; )
+        delete m_subtitleCache.GetAt(m_subtitleCacheEntry.GetNext(pos));
+    m_subtitleCache.ReleaseMemory();
+    m_subtitleCacheEntry.RemoveAll();
+    m_active = {};
+    m_lookahead = {};
+    m_recentPolygons = {};
+    m_animatedEntries.clear();
+    m_drawingTags.reset();
+    m_sla.Empty();
+}
 
 bool CRenderedTextSubtitle::Init( const CRectCoor2& video_rect, const CRectCoor2& subtitle_target_rect,
     const SIZE& original_video_size )
@@ -2380,16 +2445,7 @@ void CRenderedTextSubtitle::Deinit()
 void CRenderedTextSubtitle::Deinit(bool clear_ass_tag_cache, bool reset_geometry)
 {
     m_last_frame.Release();
-    POSITION pos = m_subtitleCacheEntry.GetHeadPosition();
-    while(pos)
-    {
-        int i = m_subtitleCacheEntry.GetNext(pos);
-        delete m_subtitleCache.GetAt(i);
-    }
-    m_subtitleCache.ReleaseMemory();
-    m_lastPolygon.reset();
-    m_subtitleCacheEntry.RemoveAll();
-    m_sla.Empty();
+    ResetLegacyCache();
 
     if (reset_geometry) {
         m_video_rect.SetRectEmpty();
@@ -2564,19 +2620,22 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
 
     const double sx = sub->m_scalex / (1 << (m_nPolygon - 1));
     const double sy = sub->m_scaley / (1 << (m_nPolygon - 1));
-    // Consecutive drawings often differ only in their colors and effects.
-    auto& last = m_lastPolygon;
-    if (last && last->m_str.Get() == str && last->m_scalex == sx && last->m_scaley == sy &&
-        last->m_baseline == m_polygonBaselineOffset &&
-        last->m_style.get().fontScaleX == style.get().fontScaleX &&
-        last->m_style.get().fontScaleY == style.get().fontScaleY)
+    // Cache just a few recent prototypes. Copies share immutable path data,
+    // while paint and per-instance overlays remain independent.
+    auto& recent = m_recentPolygons;
+    auto hit = std::find_if(recent.begin(), recent.end(), [&](const SharedPtrCPolygon& p) {
+        return p && p->m_str.Get() == str && p->m_scalex == sx && p->m_scaley == sy &&
+            p->m_baseline == m_polygonBaselineOffset &&
+            p->m_style.get().fontScaleX == style.get().fontScaleX &&
+            p->m_style.get().fontScaleY == style.get().fontScaleY;
+    });
+    if (hit != recent.end())
     {
-        auto w = boost::make_shared<CPolygon>(*last);
+        std::rotate(recent.begin(), hit, hit + 1);
+        auto w = boost::make_shared<CPolygon>(*recent.front());
         w->m_pOpaqueBox.reset();
         w->m_style = style;
         w->m_mod_style = mod_style;
-        w->m_target_scale_x = m_target_scale_x;
-        w->m_target_scale_y = m_target_scale_y;
         w->m_ktype = m_ktype;
         w->m_kstart = m_kstart;
         w->m_kend = m_kend;
@@ -2584,10 +2643,10 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
     }
     else
     {
-        last = boost::make_shared<CPolygon>(style, str, m_ktype, m_kstart, m_kend, sx, sy,
-                                            m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y,
-                                            false, mod_style, IsVsFilterModMode());
-        sub->m_words.AddTail(last);
+        std::rotate(recent.begin(), recent.end() - 1, recent.end());
+        recent.front() = boost::make_shared<CPolygon>(style, str, m_ktype, m_kstart, m_kend, sx, sy,
+            m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y, false, mod_style, IsVsFilterModMode());
+        sub->m_words.AddTail(recent.front());
     }
     m_kstart = m_kend;
 }
@@ -2624,11 +2683,11 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
 
         const CStringW cmd(str_start, pc-str_start);
 
-        CAtlArray<CStringW>& params = assTag.strParams;
+        auto& params = assTag.params;
         size_t count = 0;
         auto add = [&](const wchar_t* start, const wchar_t* end) {
             if (count == params.GetCount()) params.SetCount(count + 1, 6);
-            params[count++].SetString(start, int(end - start));
+            params[count++].text.SetString(start, int(end - start));
         };
         if (cmd.IsEmpty())
         {
@@ -2790,7 +2849,7 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
             break;
         case CMD_t:
             if (count && count <= 4)
-                ParseSSATag(&assTag.embeded, params[count - 1]);
+                ParseSSATag(&assTag.embeded, params[count - 1].text);
             else
                 assTag.embeded.RemoveAll();
             break;
@@ -2800,6 +2859,45 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
 
         params.SetCount(count);
         assTag.cmdType = cmd_type;
+        // Preserve the original conversion for each argument. In particular,
+        // three-argument transforms accept fractional times, four-argument
+        // transforms use decimal integers, and MOD scales are integers.
+        for (size_t k = 0; k < count; ++k) {
+            auto& arg = params[k];
+            const auto& text = arg.text;
+            switch (cmd_type) {
+            case CMD_c: case CMD_1c: case CMD_2c: case CMD_3c: case CMD_4c:
+            case CMD_1a: case CMD_2a: case CMD_3a: case CMD_4a: case CMD_alpha: case CMD_rnds:
+                arg.value = wcstol(text, NULL, 16);
+                break;
+            case CMD_an: case CMD_a: case CMD_b: case CMD_fe: case CMD_i: case CMD_p:
+            case CMD_pbo: case CMD_q: case CMD_s: case CMD_u: case CMD_fade: case CMD_fad:
+            case CMD_jitter:
+                arg.value = wcstol(text, NULL, 10);
+                break;
+            case CMD_1vc: case CMD_2vc: case CMD_3vc: case CMD_4vc:
+            case CMD_1va: case CMD_2va: case CMD_3va: case CMD_4va:
+                arg.text.Trim(L"&H");
+                arg.value = wcstol(text, NULL, 16);
+                break;
+            case CMD_fn: case CMD_r: case CMD_COUNT:
+                arg.value = 0;
+                break;
+            default:
+                if ((cmd_type == CMD_t && k + 1 == count) ||
+                    ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count < 3 && k + 1 == count))
+                    arg.value = 0; // Nested tags or a vector path.
+                else if ((cmd_type == CMD_t && count == 4 && k < 2) ||
+                         ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count == 2) ||
+                         ((cmd_type == CMD_fscx || cmd_type == CMD_fscy) && mod) ||
+                         (cmd_type == CMD_move && k >= 4) || (cmd_type == CMD_moves3 && k >= 6) ||
+                         ((cmd_type == CMD_mover || cmd_type == CMD_moves4) && k >= 8))
+                    arg.value = wcstol(text, NULL, 10);
+                else
+                    arg.value = wcstod(text, NULL);
+                break;
+            }
+        }
     }
     while (reuse)
     {
@@ -2808,6 +2906,14 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
         assTags->RemoveAt(unused);
     }
     return(true);
+}
+
+// Exclusive end of the current constant interval. During interpolation no
+// subsequent timestamp is reusable. A zero-length transition is a step.
+static int StableUntil(int now, int start, int end)
+{
+    if (now < start) return start;
+    return now < end ? now : INT_MAX;
 }
 
 bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTags, STSStyle& style,
@@ -2820,14 +2926,19 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
     {
         const AssTag& assTag = assTags.GetNext(pos);
         const AssCmdType cmd_type = assTag.cmdType;
-        const CAtlArray<CStringW>& params = assTag.strParams;
+        const auto& params = assTag.params;
         if (!fAnimate && sub->m_polygonAnimation && cmd_type != CMD_p)
             sub->m_polygonAnimation.reset();
 
         sub->m_hard_position_level = sub->m_hard_position_level > m_cmd_pos_level[cmd_type] ?
                                      sub->m_hard_position_level : m_cmd_pos_level[cmd_type];
         // TODO: call ParseStyleModifier(cmd, params, ..) and move the rest there
-        const CStringW& p = params.GetCount() > 0 ? params[0] : CStringW("");
+        static const CStringW empty;
+        const CStringW& p = params.IsEmpty() ? empty : params[0].text;
+        const double value = params.IsEmpty() ? 0 : params[0].value;
+        if (cmd_type == CMD_kt || cmd_type == CMD_k || cmd_type == CMD_K ||
+            cmd_type == CMD_kf || cmd_type == CMD_ko)
+            sub->m_karaoke = true;
         switch ( cmd_type )
         {
         case CMD_c:
@@ -2837,7 +2948,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_4c:
             {
                 const int i = cmd_type == CMD_c ? 0 : cmd_type - CMD_1c;
-                DWORD c = wcstol(p, NULL, 16);
+                DWORD c = static_cast<int>(value);
                 style.colors[i] = !p.IsEmpty()
                     ? AnimateColor(c, style.colors[i], fAnimate)
                     : org.colors[i];
@@ -2868,13 +2979,13 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                       cmd_type==CMD_3a ? 2 :
                     /*cmd_type==CMD_4a ?*/ 3;
                 style.alpha[i] = !p.IsEmpty()
-                    ? (BYTE)CalcAnimation(wcstol(p, NULL, 16), style.alpha[i], fAnimate)
+                    ? (BYTE)CalcAnimation(value, style.alpha[i], fAnimate)
                     : org.alpha[i];
                 if (IsVsFilterModMode() && mod_style) {
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     ModPaintLayerState& layer = mod.paint[i];
                     if (layer.mode == MOD_PAINT_GRADIENT) {
-                        const BYTE alpha = !p.IsEmpty() ? static_cast<BYTE>(wcstol(p, NULL, 16)) : org.alpha[i];
+                        const BYTE alpha = !p.IsEmpty() ? static_cast<BYTE>(static_cast<int>(value)) : org.alpha[i];
                         for (int corner = 0; corner < 4; ++corner) {
                             layer.alpha[corner] = static_cast<BYTE>(
                                 CalcAnimation(alpha, layer.alpha[corner], fAnimate));
@@ -2892,22 +3003,22 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                       cmd_type == CMD_1img ? 0
                     : cmd_type == CMD_2img ? 1
                     : cmd_type == CMD_3img ? 2 : 3;
-                if (!params.IsEmpty() && !params[0].IsEmpty()) {
+                if (!params.IsEmpty() && !params[0].text.IsEmpty()) {
                     const SharedPtrConstModImageResource image =
-                        m_mod_image_cache.Resolve(params[0], m_path, m_mod_resource_path);
+                        m_mod_image_cache.Resolve(params[0].text, m_path, m_mod_resource_path);
                     if (!image) {
                         break;
                     }
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     ModPaintLayerState& layer = mod.paint[i];
                     layer.mode = MOD_PAINT_IMAGE;
-                    layer.image_id = params[0];
+                    layer.image_id = params[0].text;
                     layer.image = image;
                     if (params.GetCount() >= 3) {
                         layer.image_x_offset = static_cast<int>(CalcAnimation(
-                            wcstod(params[1], NULL), layer.image_x_offset, fAnimate));
+                            params[1].value, layer.image_x_offset, fAnimate));
                         layer.image_y_offset = static_cast<int>(CalcAnimation(
-                            wcstod(params[2], NULL), layer.image_y_offset, fAnimate));
+                            params[2].value, layer.image_y_offset, fAnimate));
                     }
                     if (fAnimate && params.GetCount() >= 3) {
                         sub->m_fAnimated = true;
@@ -2930,9 +3041,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModPaintLayerState& layer = mod.paint[i];
                     layer.BeginGradient(style.colors[i], style.alpha[i]);
                     for (int corner = 0; corner < 4; ++corner) {
-                        CStringW color_param(params[corner]);
-                        color_param.Trim(L"&H");
-                        const DWORD color = wcstol(color_param, NULL, 16) & 0xffffff;
+                        const DWORD color = static_cast<int>(params[corner].value) & 0xffffff;
                         DWORD& current = layer.colors[corner];
                         current = AnimateColor(color, current, fAnimate);
                     }
@@ -2953,9 +3062,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModPaintLayerState& layer = mod.paint[i];
                     layer.BeginGradient(style.colors[i], style.alpha[i]);
                     for (int corner = 0; corner < 4; ++corner) {
-                        CStringW alpha_param(params[corner]);
-                        alpha_param.Trim(L"&H");
-                        const int alpha = wcstol(alpha_param, NULL, 16) & 0xff;
+                        const int alpha = static_cast<int>(params[corner].value) & 0xff;
                         layer.alpha[corner] = static_cast<BYTE>(
                             CalcAnimation(alpha, layer.alpha[corner], fAnimate));
                     }
@@ -2970,13 +3077,13 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 for(int i = 0; i < 4; i++)
                 {
                     style.alpha[i] = !p.IsEmpty()
-                                     ? (BYTE)CalcAnimation(wcstol(p, NULL, 16), style.alpha[i], fAnimate)
+                                     ? (BYTE)CalcAnimation(value, style.alpha[i], fAnimate)
                                      : org.alpha[i];
                     if (IsVsFilterModMode() && mod_style) {
                         ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                         ModPaintLayerState& layer = mod.paint[i];
                         if (layer.mode == MOD_PAINT_GRADIENT) {
-                            const BYTE alpha = !p.IsEmpty() ? static_cast<BYTE>(wcstol(p, NULL, 16)) : org.alpha[i];
+                            const BYTE alpha = !p.IsEmpty() ? static_cast<BYTE>(static_cast<int>(value)) : org.alpha[i];
                             for (int corner = 0; corner < 4; ++corner) {
                                 layer.alpha[corner] = static_cast<BYTE>(
                                     CalcAnimation(alpha, layer.alpha[corner], fAnimate));
@@ -2988,21 +3095,21 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_an:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 if (sub->m_scrAlignment < 0)
                     sub->m_scrAlignment = (n > 0 && n < 10) ? n : org.scrAlignment;
                 break;
             }
         case CMD_a:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 if (sub->m_scrAlignment < 0)
                     sub->m_scrAlignment = (n > 0 && n < 12) ? ((((n-1)&3)+1)+((n&4)?6:0)+((n&8)?3:0)) : org.scrAlignment;
                 break;
             }
         case CMD_blur:
             {
-                double n = CalcAnimation(wcstod(p, NULL), style.fGaussianBlur, fAnimate);
+                double n = CalcAnimation(value, style.fGaussianBlur, fAnimate);
                 style.fGaussianBlur = !p.IsEmpty()
                                       ? (n < 0 ? 0 : n)
                                           : org.fGaussianBlur;
@@ -3010,7 +3117,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_bord:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
                 style.outlineWidthX = !p.IsEmpty()
                                       ? (nx < 0 ? 0 : nx)
@@ -3023,7 +3130,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_be:
             {
-                double d = CalcAnimation(wcstod(p, NULL), style.fBlur, fAnimate);
+                double d = CalcAnimation(value, style.fBlur, fAnimate);
                 style.fBlur = !p.IsEmpty()
                               ? d
                               : org.fBlur;
@@ -3031,7 +3138,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_b:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 style.fontWeight = !p.IsEmpty()
                                    ? (n == 0 ? FW_NORMAL : n == 1 ? FW_BOLD : n >= 100 ? n : org.fontWeight)
                                        : org.fontWeight;
@@ -3043,14 +3150,14 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 bool invert = (cmd_type == CMD_iclip);
                 if(params.GetCount() == 1 && !sub->m_pClipper)
                 {
-                    sub->m_pClipper.reset( DEBUG_NEW CClipper(params[0],
+                    sub->m_pClipper.reset( DEBUG_NEW CClipper(params[0].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
                         sub->m_scalex, sub->m_scaley, invert, m_target_scale_x, m_target_scale_y) );
                 }
                 else if(params.GetCount() == 2 && !sub->m_pClipper)
                 {
-                    int scale = max(wcstol(p, NULL, 10), 1);
-                    sub->m_pClipper.reset( DEBUG_NEW CClipper(params[1],
+                    int scale = max(static_cast<int>(value), 1);
+                    sub->m_pClipper.reset( DEBUG_NEW CClipper(params[1].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
                         sub->m_scalex/(1<<(scale-1)), sub->m_scaley/(1<<(scale-1)), invert, m_target_scale_x, m_target_scale_y) );
                 }
@@ -3059,10 +3166,10 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     CRect r;
                     sub->m_clipInverse = invert;
                     r.SetRect(
-                        wcstod(params[0], NULL)+0.5,
-                        wcstod(params[1], NULL)+0.5,
-                        wcstod(params[2], NULL)+0.5,
-                        wcstod(params[3], NULL)+0.5);
+                        params[0].value+0.5,
+                        params[1].value+0.5,
+                        params[2].value+0.5,
+                        params[3].value+0.5);
                     sub->m_clip.SetRect(
                         (int)CalcAnimation(sub->m_scalex*r.left  , sub->m_clip.left  , fAnimate),
                         (int)CalcAnimation(sub->m_scaley*r.top   , sub->m_clip.top   , fAnimate),
@@ -3077,9 +3184,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     for (int point = 0; point < 3; ++point) {
                         mod.distort_x[point] = CalcAnimation(
-                            wcstod(params[point * 2], NULL), mod.distort_x[point], fAnimate);
+                            params[point * 2].value, mod.distort_x[point], fAnimate);
                         mod.distort_y[point] = CalcAnimation(
-                            wcstod(params[point * 2 + 1], NULL), mod.distort_y[point], fAnimate);
+                            params[point * 2 + 1].value, mod.distort_y[point], fAnimate);
                     }
                     mod.feature_mask |= MOD_FEATURE_DISTORT;
                 }
@@ -3094,9 +3201,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     if(Effect* e = DEBUG_NEW Effect)
                     {
                         for(int i = 0; i < 3; i++)
-                            e->param[i] = wcstol(params[i], NULL, 10);
+                            e->param[i] = static_cast<int>(params[i].value);
                         for(int i = 0; i < 4; i++)
-                            e->t[i] = wcstol(params[3+i], NULL, 10);
+                            e->t[i] = static_cast<int>(params[3+i].value);
                         sub->m_effects[EF_FADE] = e;
                     }
                 }
@@ -3107,7 +3214,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         e->param[0] = e->param[2] = 0xff;
                         e->param[1] = 0x00;
                         for(int i = 1; i < 3; i++)
-                            e->t[i] = wcstol(params[i-1], NULL, 10);
+                            e->t[i] = static_cast<int>(params[i-1].value);
                         e->t[0] = e->t[3] = -1; // will be substituted with "start" and "end"
                         sub->m_effects[EF_FADE] = e;
                     }
@@ -3117,20 +3224,20 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_fax:
             {
                 style.fontShiftX = !p.IsEmpty()
-                                   ? CalcAnimation(wcstod(p, NULL), style.fontShiftX, fAnimate)
+                                   ? CalcAnimation(value, style.fontShiftX, fAnimate)
                                    : org.fontShiftX;
                 break;
             }
         case CMD_fay:
             {
                 style.fontShiftY = !p.IsEmpty()
-                                   ? CalcAnimation(wcstod(p, NULL), style.fontShiftY, fAnimate)
+                                   ? CalcAnimation(value, style.fontShiftY, fAnimate)
                                    : org.fontShiftY;
                 break;
             }
         case CMD_fe:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 style.charSet = !p.IsEmpty()
                                 ? n
                                 : org.charSet;
@@ -3148,7 +3255,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 mod.font_orientation = !p.IsEmpty()
-                    ? CalcAnimation(wcstod(p, NULL), mod.font_orientation, fAnimate)
+                    ? CalcAnimation(value, mod.font_orientation, fAnimate)
                     : 0;
                 if (mod.font_orientation != 0) {
                     mod.feature_mask |= MOD_FEATURE_SYMBOL_ROTATION;
@@ -3160,14 +3267,14 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_frx:
             {
                 style.fontAngleX = !p.IsEmpty()
-                                   ? CalcAnimation(wcstod(p, NULL), style.fontAngleX, fAnimate)
+                                   ? CalcAnimation(value, style.fontAngleX, fAnimate)
                                    : org.fontAngleX;
                 break;
             }
         case CMD_fry:
             {
                 style.fontAngleY = !p.IsEmpty()
-                                   ? CalcAnimation(wcstod(p, NULL), style.fontAngleY, fAnimate)
+                                   ? CalcAnimation(value, style.fontAngleY, fAnimate)
                                    : org.fontAngleY;
                 break;
             }
@@ -3175,16 +3282,13 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_fr:
             {
                 style.fontAngleZ = !p.IsEmpty()
-                                   ? CalcAnimation(wcstod(p, NULL), style.fontAngleZ, fAnimate)
+                                   ? CalcAnimation(value, style.fontAngleZ, fAnimate)
                                    : org.fontAngleZ;
                 break;
             }
         case CMD_fscx:
             {
-                const double target = IsVsFilterModMode()
-                    ? static_cast<double>(wcstol(p, NULL, 10))
-                    : wcstod(p, NULL);
-                double n = CalcAnimation(target, style.fontScaleX, fAnimate);
+                double n = CalcAnimation(value, style.fontScaleX, fAnimate);
                 style.fontScaleX = !p.IsEmpty()
                                    ? ((n < 0) ? 0 : n)
                                        : org.fontScaleX;
@@ -3192,10 +3296,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_fscy:
             {
-                const double target = IsVsFilterModMode()
-                    ? static_cast<double>(wcstol(p, NULL, 10))
-                    : wcstod(p, NULL);
-                double n = CalcAnimation(target, style.fontScaleY, fAnimate);
+                double n = CalcAnimation(value, style.fontScaleY, fAnimate);
                 style.fontScaleY = !p.IsEmpty()
                                    ? ((n < 0) ? 0 : n)
                                        : org.fontScaleY;
@@ -3204,7 +3305,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_fsc:
             {
                 if (IsVsFilterModMode() && !p.IsEmpty()) {
-                    const double dst = wcstod(p, NULL);
+                    const double dst = value;
                     style.fontScaleX = max(0.0, CalcAnimation(dst, style.fontScaleX, fAnimate));
                     style.fontScaleY = max(0.0, CalcAnimation(dst, style.fontScaleY, fAnimate));
                 } else {
@@ -3216,7 +3317,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_fsp:
             {
                 style.fontSpacing = !p.IsEmpty()
-                                    ? CalcAnimation(wcstod(p, NULL), style.fontSpacing, fAnimate)
+                                    ? CalcAnimation(value, style.fontSpacing, fAnimate)
                                     : org.fontSpacing;
                 break;
             }
@@ -3224,7 +3325,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 mod.vertical_spacing = !p.IsEmpty()
-                    ? CalcAnimation(wcstod(p, NULL) * MAX_SUB_PIXEL, mod.vertical_spacing, fAnimate)
+                    ? CalcAnimation(value * MAX_SUB_PIXEL, mod.vertical_spacing, fAnimate)
                     : 0;
                 if (mod.vertical_spacing != 0) {
                     mod.feature_mask |= MOD_FEATURE_VERTICAL_SPACING;
@@ -3239,12 +3340,12 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     if(p[0] == L'-' || p[0] == L'+')
                     {
-                        double n = CalcAnimation(style.fontSize + style.fontSize*wcstod(p, NULL)/10, style.fontSize, fAnimate);
+                        double n = CalcAnimation(style.fontSize + style.fontSize*value/10, style.fontSize, fAnimate);
                         style.fontSize = (n > 0) ? n : org.fontSize;
                     }
                     else
                     {
-                        double n = CalcAnimation(wcstod(p, NULL), style.fontSize, fAnimate);
+                        double n = CalcAnimation(value, style.fontSize, fAnimate);
                         style.fontSize = (n > 0) ? n : org.fontSize;
                     }
                 }
@@ -3256,7 +3357,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_i:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 style.fItalic = !p.IsEmpty()
                                 ? (n == 0 ? false : n == 1 ? true : org.fItalic)
                                     : org.fItalic;
@@ -3267,19 +3368,19 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 if (params.GetCount() >= 4) {
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     mod.jitter.left = static_cast<int>(CalcAnimation(
-                        abs(wcstol(params[0], NULL, 10)) * MAX_SUB_PIXEL, mod.jitter.left, fAnimate));
+                        abs(static_cast<int>(params[0].value)) * MAX_SUB_PIXEL, mod.jitter.left, fAnimate));
                     mod.jitter.right = static_cast<int>(CalcAnimation(
-                        abs(wcstol(params[1], NULL, 10)) * MAX_SUB_PIXEL, mod.jitter.right, fAnimate));
+                        abs(static_cast<int>(params[1].value)) * MAX_SUB_PIXEL, mod.jitter.right, fAnimate));
                     mod.jitter.up = static_cast<int>(CalcAnimation(
-                        abs(wcstol(params[2], NULL, 10)) * MAX_SUB_PIXEL, mod.jitter.up, fAnimate));
+                        abs(static_cast<int>(params[2].value)) * MAX_SUB_PIXEL, mod.jitter.up, fAnimate));
                     mod.jitter.down = static_cast<int>(CalcAnimation(
-                        abs(wcstol(params[3], NULL, 10)) * MAX_SUB_PIXEL, mod.jitter.down, fAnimate));
+                        abs(static_cast<int>(params[3].value)) * MAX_SUB_PIXEL, mod.jitter.down, fAnimate));
                     if (params.GetCount() >= 5) {
                         mod.jitter.period_100ns = max(1, static_cast<int>(CalcAnimation(
-                            wcstol(params[4], NULL, 10) * 10000.0, mod.jitter.period_100ns, fAnimate)));
+                            static_cast<int>(params[4].value) * 10000.0, mod.jitter.period_100ns, fAnimate)));
                     }
                     if (params.GetCount() >= 6) {
-                        mod.jitter.seed = wcstol(params[5], NULL, 10);
+                        mod.jitter.seed = static_cast<int>(params[5].value);
                     }
                     mod.feature_mask |= MOD_FEATURE_JITTER;
                     sub->m_fAnimated = true;
@@ -3290,10 +3391,10 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_kt:
             {
                 m_kstart = !p.IsEmpty()
-                           ? wcstod(p, NULL)*10
+                           ? value*10
                            : 0;
                 m_kend = m_kstart;
-                sub->m_fAnimated2 = true;//fix me: define m_fAnimated m_fAnimated2 strictly
+                sub->m_fAnimated2 = true;
                 break;
             }
         case CMD_kf:
@@ -3302,9 +3403,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 m_ktype = 1;
                 m_kstart = m_kend;
                 m_kend += !p.IsEmpty()
-                          ? wcstod(p, NULL)*10
+                          ? value*10
                           : 1000;
-                sub->m_fAnimated2 = true;//fix me: define m_fAnimated m_fAnimated2 strictly
+                sub->m_fAnimated2 = true;
                 break;
             }
         case CMD_ko:
@@ -3312,9 +3413,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 m_ktype = 2;
                 m_kstart = m_kend;
                 m_kend += !p.IsEmpty()
-                          ? wcstod(p, NULL)*10
+                          ? value*10
                           : 1000;
-                sub->m_fAnimated2 = true;//fix me: define m_fAnimated m_fAnimated2 strictly
+                sub->m_fAnimated2 = true;
                 break;
             }
         case CMD_k:
@@ -3322,9 +3423,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 m_ktype = 0;
                 m_kstart = m_kend;
                 m_kend += !p.IsEmpty()
-                          ? wcstod(p, NULL)*10
+                          ? value*10
                           : 1000;
-                sub->m_fAnimated2 = true;//fix me: define m_fAnimated m_fAnimated2 strictly
+                sub->m_fAnimated2 = true;
                 break;
             }
         case CMD_mover:
@@ -3335,25 +3436,25 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     effect.feature_mask |= MOD_EFFECT_MOVE;
                     effect.move_type = MOD_MOVE_RADIAL;
                     effect.move_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[0], NULL) * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * wcstod(params[1], NULL) * MAX_SUB_PIXEL));
+                        static_cast<int>(sub->m_scalex * params[0].value * MAX_SUB_PIXEL),
+                        static_cast<int>(sub->m_scaley * params[1].value * MAX_SUB_PIXEL));
                     effect.move_points[1].SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[2], NULL) * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * wcstod(params[3], NULL) * MAX_SUB_PIXEL));
+                        static_cast<int>(sub->m_scalex * params[2].value * MAX_SUB_PIXEL),
+                        static_cast<int>(sub->m_scaley * params[3].value * MAX_SUB_PIXEL));
                     effect.move_angle[0] =
                         static_cast<double>(
-                            static_cast<int>(wcstod(params[4], NULL) * 10000.0)
+                            static_cast<int>(params[4].value * 10000.0)
                             * 3.141592654f / 1800000);
                     effect.move_angle[1] =
                         static_cast<double>(
-                            static_cast<int>(wcstod(params[5], NULL) * 10000.0)
+                            static_cast<int>(params[5].value * 10000.0)
                             * 3.141592654f / 1800000);
                     effect.move_radius.SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[6], NULL) * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * wcstod(params[7], NULL) * MAX_SUB_PIXEL));
+                        static_cast<int>(sub->m_scalex * params[6].value * MAX_SUB_PIXEL),
+                        static_cast<int>(sub->m_scaley * params[7].value * MAX_SUB_PIXEL));
                     if (params.GetCount() == 10) {
-                        effect.move_t[0] = wcstol(params[8], NULL, 10);
-                        effect.move_t[1] = wcstol(params[9], NULL, 10);
+                        effect.move_t[0] = static_cast<int>(params[8].value);
+                        effect.move_t[1] = static_cast<int>(params[9].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3369,12 +3470,12 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     effect.move_type = MOD_MOVE_QUADRATIC;
                     for (int point = 0; point < 3; ++point) {
                         effect.move_points[point].SetPoint(
-                            static_cast<int>(sub->m_scalex * wcstod(params[point * 2], NULL) * MAX_SUB_PIXEL),
-                            static_cast<int>(sub->m_scaley * wcstod(params[point * 2 + 1], NULL) * MAX_SUB_PIXEL));
+                            static_cast<int>(sub->m_scalex * params[point * 2].value * MAX_SUB_PIXEL),
+                            static_cast<int>(sub->m_scaley * params[point * 2 + 1].value * MAX_SUB_PIXEL));
                     }
                     if (params.GetCount() == 8) {
-                        effect.move_t[0] = wcstol(params[6], NULL, 10);
-                        effect.move_t[1] = wcstol(params[7], NULL, 10);
+                        effect.move_t[0] = static_cast<int>(params[6].value);
+                        effect.move_t[1] = static_cast<int>(params[7].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3390,12 +3491,12 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     effect.move_type = MOD_MOVE_CUBIC;
                     for (int point = 0; point < 4; ++point) {
                         effect.move_points[point].SetPoint(
-                            static_cast<int>(sub->m_scalex * wcstod(params[point * 2], NULL) * MAX_SUB_PIXEL),
-                            static_cast<int>(sub->m_scaley * wcstod(params[point * 2 + 1], NULL) * MAX_SUB_PIXEL));
+                            static_cast<int>(sub->m_scalex * params[point * 2].value * MAX_SUB_PIXEL),
+                            static_cast<int>(sub->m_scaley * params[point * 2 + 1].value * MAX_SUB_PIXEL));
                     }
                     if (params.GetCount() == 10) {
-                        effect.move_t[0] = wcstol(params[8], NULL, 10);
-                        effect.move_t[1] = wcstol(params[9], NULL, 10);
+                        effect.move_t[0] = static_cast<int>(params[8].value);
+                        effect.move_t[1] = static_cast<int>(params[9].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3409,19 +3510,19 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
                     effect.feature_mask |= MOD_EFFECT_MOVING_CLIP;
                     effect.clip_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[0], NULL)),
-                        static_cast<int>(sub->m_scaley * wcstod(params[1], NULL)));
+                        static_cast<int>(sub->m_scalex * params[0].value),
+                        static_cast<int>(sub->m_scaley * params[1].value));
                     effect.clip_points[1] = effect.clip_points[0];
                     if (params.GetCount() >= 4) {
                         effect.clip_points[1].SetPoint(
-                            static_cast<int>(sub->m_scalex * wcstod(params[2], NULL)),
-                            static_cast<int>(sub->m_scaley * wcstod(params[3], NULL)));
+                            static_cast<int>(sub->m_scalex * params[2].value),
+                            static_cast<int>(sub->m_scaley * params[3].value));
                     }
                     if (params.GetCount() == 6) {
                         effect.clip_t[0] = static_cast<int>(
-                            sub->m_scalex * wcstod(params[4], NULL));
+                            sub->m_scalex * params[4].value);
                         effect.clip_t[1] = static_cast<int>(
-                            sub->m_scaley * wcstod(params[5], NULL));
+                            sub->m_scaley * params[5].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3434,15 +3535,15 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     if(Effect* e = DEBUG_NEW Effect)
                     {
-                        e->param[0] = (int)(sub->m_scalex*wcstod(params[0], NULL)*MAX_SUB_PIXEL);
-                        e->param[1] = (int)(sub->m_scaley*wcstod(params[1], NULL)*MAX_SUB_PIXEL);
-                        e->param[2] = (int)(sub->m_scalex*wcstod(params[2], NULL)*MAX_SUB_PIXEL);
-                        e->param[3] = (int)(sub->m_scaley*wcstod(params[3], NULL)*MAX_SUB_PIXEL);
+                        e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
+                        e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
+                        e->param[2] = (int)(sub->m_scalex*params[2].value*MAX_SUB_PIXEL);
+                        e->param[3] = (int)(sub->m_scaley*params[3].value*MAX_SUB_PIXEL);
                         e->t[0] = e->t[1] = -1;
                         if(params.GetCount() == 6)
                         {
                             for(int i = 0; i < 2; i++)
-                                e->t[i] = wcstol(params[4+i], NULL, 10);
+                                e->t[i] = static_cast<int>(params[4+i].value);
                         }
                         sub->m_effects[EF_MOVE] = e;
                         sub->m_fAnimated2 = true;
@@ -3457,8 +3558,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     if(Effect* e = DEBUG_NEW Effect)
                     {
-                        e->param[0] = (int)(sub->m_scalex*wcstod(params[0], NULL)*MAX_SUB_PIXEL);
-                        e->param[1] = (int)(sub->m_scaley*wcstod(params[1], NULL)*MAX_SUB_PIXEL);
+                        e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
+                        e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
                         sub->m_effects[EF_ORG] = e;
                     }
                 }
@@ -3467,16 +3568,16 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
                     effect.feature_mask |= MOD_EFFECT_MOVING_ORG;
                     effect.org_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[0], NULL) * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * wcstod(params[1], NULL) * MAX_SUB_PIXEL));
+                        static_cast<int>(sub->m_scalex * params[0].value * MAX_SUB_PIXEL),
+                        static_cast<int>(sub->m_scaley * params[1].value * MAX_SUB_PIXEL));
                     effect.org_points[1].SetPoint(
-                        static_cast<int>(sub->m_scalex * wcstod(params[2], NULL) * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * wcstod(params[3], NULL) * MAX_SUB_PIXEL));
+                        static_cast<int>(sub->m_scalex * params[2].value * MAX_SUB_PIXEL),
+                        static_cast<int>(sub->m_scaley * params[3].value * MAX_SUB_PIXEL));
                     if (params.GetCount() == 6) {
                         effect.org_t[0] = static_cast<int>(
-                            sub->m_scalex * wcstod(params[4], NULL) * MAX_SUB_PIXEL);
+                            sub->m_scalex * params[4].value * MAX_SUB_PIXEL);
                         effect.org_t[1] = static_cast<int>(
-                            sub->m_scaley * wcstod(params[5], NULL) * MAX_SUB_PIXEL);
+                            sub->m_scaley * params[5].value * MAX_SUB_PIXEL);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3485,7 +3586,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_pbo:
             {
-                m_polygonBaselineOffset = wcstol(p, NULL, 10);
+                m_polygonBaselineOffset = static_cast<int>(value);
                 break;
             }
         case CMD_pos:
@@ -3495,14 +3596,14 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     if(Effect* e = DEBUG_NEW Effect)
                     {
-                        e->param[0] = e->param[2] = (int)(sub->m_scalex*wcstod(params[0], NULL)*MAX_SUB_PIXEL);
-                        e->param[1] = e->param[3] = (int)(sub->m_scaley*wcstod(params[1], NULL)*MAX_SUB_PIXEL);
+                        e->param[0] = e->param[2] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
+                        e->param[1] = e->param[3] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
                         e->t[0] = e->t[1] = 0;
                         sub->m_effects[EF_MOVE] = e;
                     }
                     if (params.GetCount() == 3) {
                         ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                        mod.z = wcstod(params[2], NULL) * 80.0;
+                        mod.z = params[2].value * 80.0;
                         if (mod.z != 0) mod.feature_mask |= MOD_FEATURE_Z;
                     }
                 }
@@ -3510,13 +3611,13 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_p:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 m_nPolygon = (n <= 0 ? 0 : n);
                 break;
             }
         case CMD_q:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 sub->m_wrapStyle = !p.IsEmpty() && (0 <= n && n <= 3)
                                    ? n
                                    : m_defaultWrapStyle;
@@ -3526,7 +3627,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 mod.random_seed = !p.IsEmpty()
-                    ? static_cast<int>(CalcAnimation(wcstol(p, NULL, 16), mod.random_seed, fAnimate))
+                    ? static_cast<int>(CalcAnimation(value, mod.random_seed, fAnimate))
                     : 0;
                 if (mod.random_x != 0 || mod.random_y != 0 || mod.random_z != 0) {
                     mod.feature_mask |= MOD_FEATURE_RANDOM;
@@ -3539,18 +3640,18 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_rnd:
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                const double value = !p.IsEmpty() ? wcstod(p, NULL) * MAX_SUB_PIXEL : 0;
+                const double amplitude = value * MAX_SUB_PIXEL;
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndx) {
                     // VSFilterMod's MOD_RANDOM fields are integers. Preserve
                     // that truncation after animated tags so the random
                     // sequence and resulting offsets use the same amplitude.
-                    mod.random_x = static_cast<int>(CalcAnimation(value, mod.random_x, fAnimate));
+                    mod.random_x = static_cast<int>(CalcAnimation(amplitude, mod.random_x, fAnimate));
                 }
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndy) {
-                    mod.random_y = static_cast<int>(CalcAnimation(value, mod.random_y, fAnimate));
+                    mod.random_y = static_cast<int>(CalcAnimation(amplitude, mod.random_y, fAnimate));
                 }
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndz) {
-                    mod.random_z = static_cast<int>(CalcAnimation(value, mod.random_z, fAnimate));
+                    mod.random_z = static_cast<int>(CalcAnimation(amplitude, mod.random_z, fAnimate));
                 }
                 if (mod.random_x != 0 || mod.random_y != 0 || mod.random_z != 0) {
                     mod.feature_mask |= MOD_FEATURE_RANDOM;
@@ -3571,7 +3672,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_shad:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
                 style.shadowDepthX = !p.IsEmpty()
                                      ? (nx < 0 ? 0 : nx)
@@ -3584,7 +3685,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_s:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 style.fStrikeOut = !p.IsEmpty()
                                    ? (n == 0 ? false : n == 1 ? true : org.fStrikeOut)
                                        : org.fStrikeOut;
@@ -3592,31 +3693,20 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_t: // \t([<t1>,<t2>,][<accel>,]<style modifiers>)
             {
-                CStringW param;
                 m_animStart = m_animEnd = 0;
                 m_animAccel = 1;
-                if(params.GetCount() == 1)
+                if(params.GetCount() == 2)
                 {
-                    param = params[0];
+                    m_animAccel = params[0].value;
                 }
-                else if(params.GetCount() == 2)
+                else if(params.GetCount() == 3 || params.GetCount() == 4)
                 {
-                    m_animAccel = wcstod(params[0], NULL);
-                    param = params[1];
+                    m_animStart = static_cast<int>(params[0].value);
+                    m_animEnd = static_cast<int>(params[1].value);
+                    if (params.GetCount() == 4) m_animAccel = params[2].value;
                 }
-                else if(params.GetCount() == 3)
-                {
-                    m_animStart = (int)wcstod(params[0], NULL);
-                    m_animEnd = (int)wcstod(params[1], NULL);
-                    param = params[2];
-                }
-                else if(params.GetCount() == 4)
-                {
-                    m_animStart = wcstol(params[0], NULL, 10);
-                    m_animEnd = wcstol(params[1], NULL, 10);
-                    m_animAccel = wcstod(params[2], NULL);
-                    param = params[3];
-                }
+                sub->m_transformUntil = (std::min)(sub->m_transformUntil,
+                    StableUntil(m_time, m_animStart, m_animEnd ? m_animEnd : m_delay));
                 // A final rotation/color transform does not change line metrics.
                 // Compile its endpoints once. Chained or relative overrides still
                 // need the full parser, as do later changes to the base style.
@@ -3631,7 +3721,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         auto cmd = tag.cmdType;
                         if (!((cmd >= CMD_1c && cmd <= CMD_4c) || cmd == CMD_frx ||
                               cmd == CMD_fry || cmd == CMD_frz) || seen[cmd] ||
-                            tag.strParams.IsEmpty() || tag.strParams[0].IsEmpty()) break;
+                            tag.params.IsEmpty() || tag.params[0].text.IsEmpty()) break;
                         seen[cmd] = true;
                         if (!it)
                         {
@@ -3652,7 +3742,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_u:
             {
-                int n = wcstol(p, NULL, 10);
+                int n = static_cast<int>(value);
                 style.fUnderline = !p.IsEmpty()
                                    ? (n == 0 ? false : n == 1 ? true : org.fUnderline)
                                        : org.fUnderline;
@@ -3660,7 +3750,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_xbord:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
                 style.outlineWidthX = !p.IsEmpty()
                                       ? (nx < 0 ? 0 : nx)
@@ -3669,7 +3759,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_xshad:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
                 style.shadowDepthX = !p.IsEmpty()
                                      ? nx
@@ -3678,7 +3768,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_ybord:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double ny = CalcAnimation(dst, style.outlineWidthY, fAnimate);
                 style.outlineWidthY = !p.IsEmpty()
                                       ? (ny < 0 ? 0 : ny)
@@ -3687,7 +3777,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_yshad:
             {
-                double dst = wcstod(p, NULL);
+                double dst = value;
                 double ny = CalcAnimation(dst, style.shadowDepthY, fAnimate);
                 style.shadowDepthY = !p.IsEmpty()
                                      ? ny
@@ -3698,7 +3788,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 mod.z = !p.IsEmpty()
-                    ? CalcAnimation(wcstod(p, NULL) * 80.0, mod.z, fAnimate)
+                    ? CalcAnimation(value * 80.0, mod.z, fAnimate)
                     : 0;
                 if (mod.z != 0) {
                     mod.feature_mask |= MOD_FEATURE_Z;
@@ -3714,11 +3804,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
     return(true);
 }
 
-bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, const CStringW& str, STSStyle& style,
-    const STSStyle& org, SharedPtrModStyleState& mod_style, bool fAnimate)
+CRenderedTextSubtitle::SharedPtrConstAssTagList CRenderedTextSubtitle::GetAssTags(const CStringW& str)
 {
-    if(!sub) return(false);   
-
     SharedPtrConstAssTagList assTags;
     AssTagListMruCache *ass_tag_cache = CacheManager::GetAssTagListMruCache();
     const AssTagCacheKey key{str, IsVsFilterModMode()};
@@ -3735,7 +3822,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, const CStringW& str, STS
         assTags = ass_tag_cache->GetAt(pos);
         ass_tag_cache->UpdateCache( pos );
     }
-    return ParseSSATag(sub, *assTags, style, org, mod_style, fAnimate);
+    return assTags;
 }
 
 bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org)
@@ -3833,6 +3920,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     }
     else if(tag == L"k" && attribs.GetCount() == 1 && attribs[0] == L"t")
     {
+        sub->m_karaoke = true;
         m_ktype = 1;
         m_kstart = m_kend;
         m_kend += wcstol(params[0], NULL, 10);
@@ -3892,6 +3980,12 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
         return sub;
     }
+    auto cached = m_animatedEntries.find(entry);
+    if (cached != m_animatedEntries.end()) {
+        auto& parsed = cached->second;
+        if (parsed.layout && parsed.layoutFrom <= m_time && m_time < parsed.layout->m_transformUntil)
+            return parsed.layout.get();
+    }
     sub = DEBUG_NEW CSubtitle();
     if(!sub) return(NULL);
     CStringW str = GetStrW(entry, true);
@@ -3943,21 +4037,32 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     m_nPolygon              = 0;
     m_polygonBaselineOffset = 0;
     ParseEffect(sub, m_entries.GetAt(entry).effect);
+    // Retain the immutable override blocks for the lifetime of an animated
+    // entry. The shared MRU alone churns when a frame contains thousands of
+    // unique positions. Always evaluate the blocks against the current style and time.
+    AnimatedEntry parsed;
+    const auto& blocks = cached == m_animatedEntries.end() ? parsed.blocks : cached->second.blocks;
+    size_t block = 0;
+    bool uniformText = false;
     while(!str.IsEmpty())
     {
         bool fParsed = false;
         int i;
         if(str[0] == L'{' && (i = str.Find(L'}')) > 0)
         {
-            // Position overrides in particle drawings are usually unique. Reuse
-            // parameter storage instead of evicting reusable tags from the MRU.
-            if (i > 32 && str.Find(L"\\p", i) >= 0)
-            {
-                ParseSSATag(&m_drawingTags, str.Mid(1, i-1));
-                fParsed = ParseSSATag(sub, m_drawingTags, stss, orgstss, mod_style);
+            if (cached == m_animatedEntries.end()) {
+                // Unique drawing positions should not evict common tags. Reuse
+                // the scratch list unless an animated entry retained it.
+                if (i > 32 && str.Find(L"\\p", i) >= 0) {
+                    if (!m_drawingTags || !m_drawingTags.unique())
+                        m_drawingTags.reset(DEBUG_NEW AssTagList());
+                    ParseSSATag(m_drawingTags.get(), str.Mid(1, i-1));
+                    parsed.blocks.push_back(m_drawingTags);
+                } else {
+                    parsed.blocks.push_back(GetAssTags(str.Mid(1, i-1)));
+                }
             }
-            else
-                fParsed = ParseSSATag(sub, str.Mid(1, i-1), stss, orgstss, mod_style);
+            fParsed = ParseSSATag(sub, *blocks[block++], stss, orgstss, mod_style);
             if(fParsed)
                 str = str.Mid(i+1);
         }
@@ -3995,6 +4100,24 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         }
         else
         {
+            // A single leading override followed by plain text cannot change
+            // run boundaries. Re-evaluate tags but reuse the measured lines
+            // across colour, transparency, shadow, blur and clip changes.
+            uniformText = block == 1 && fParsed && sub->m_words.IsEmpty() && i == str.GetLength() &&
+                !sub->m_karaoke && !sub->m_pClipper && !IsVsFilterModMode() && sub->m_effects[EF_MOVE] &&
+                !sub->m_effects[EF_BANNER] && !sub->m_effects[EF_SCROLL];
+            if (uniformText && cached != m_animatedEntries.end()) {
+                auto& previous = cached->second;
+                auto* layout = previous.layout.get();
+                if (layout && layout->UpdatePaint(fw_tmp)) {
+                    layout->m_clip = sub->m_clip;
+                    layout->m_clipInverse = sub->m_clipInverse;
+                    layout->m_transformUntil = sub->m_transformUntil;
+                    previous.layoutFrom = m_time;
+                    delete sub;
+                    return layout;
+                }
+            }
             ParseString(sub, str.Left(i), fw_tmp, frozen_mod_style);
         }
         str = str.Mid(i);
@@ -4047,6 +4170,20 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             return NULL;
         }
         m_subtitleCacheEntry.AddTail(entry);
+    }
+    else
+    {
+        if (!parsed.blocks.empty())
+            cached = m_animatedEntries.emplace(entry, std::move(parsed)).first;
+        // Explicit positioning bypasses collision allocation. Move/fade are
+        // applied later even when the measured layout is retained.
+        if (cached != m_animatedEntries.end() && (uniformText ||
+            (!IsVsFilterModMode() && sub->m_effects[EF_MOVE] && m_time < sub->m_transformUntil &&
+             !sub->m_effects[EF_SCROLL] && !sub->m_effects[EF_BANNER]))) {
+            sub->m_fAnimated = false;
+            cached->second.layoutFrom = m_time;
+            cached->second.layout.reset(sub);
+        }
     }
     return(sub);
 }
@@ -4196,7 +4333,127 @@ STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
     //return(true);
 }
 
-struct LSub {int idx, layer, readorder;};
+namespace
+{
+    constexpr size_t MinDensePolygons = 512;
+    constexpr int LookaheadMs = 2000;
+
+    // Simple polygons are top-left anchored. Fixed ones can share their
+    // coverage between preparation and rendering, independent of fade colour.
+    bool HasFixedCoverage(const CSubtitle& sub)
+    {
+        const auto& move = *sub.m_effects[EF_MOVE];
+        return !sub.m_fAnimated && !sub.m_polygonAnimation &&
+            move.param[0] == move.param[2] && move.param[1] == move.param[3];
+    }
+
+    SharedPtrOverlay PolygonCoverage(CSubtitle& sub, CPoint p, CPoint origin)
+    {
+        auto& polygon = *sub.m_simplePolygon;
+        const bool fixed = HasFixedCoverage(sub);
+        const int level = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
+        if (fixed && polygon.m_subpixelLevel == level)
+            return polygon.m_fixedOverlay;
+
+        SharedPtrOverlay overlay;
+        CWordPaintMachine::PaintBody(sub.m_words.GetHead(), p, origin, &overlay);
+        if (fixed && overlay && overlay->mOverlayWidth <= 64 && overlay->mOverlayHeight <= 64) {
+            polygon.m_fixedOverlay = overlay;
+            polygon.m_subpixelLevel = level;
+        }
+        return overlay;
+    }
+
+}
+
+void CRenderedTextSubtitle::EvictInactive(int now, double fps)
+{
+    const auto expired = [&](int entry) {
+        return TranslateEnd(entry, fps) <= now ||
+            TranslateStart(entry, fps) > static_cast<long long>(now) + LookaheadMs;
+    };
+    POSITION pos = m_subtitleCacheEntry.GetHeadPosition();
+    while (pos) {
+        POSITION old = pos;
+        int key = m_subtitleCacheEntry.GetNext(pos);
+        if (expired(key)) {
+            delete m_subtitleCache.GetAt(key);
+            m_subtitleCache.SetAt(key, NULL);
+            m_subtitleCacheEntry.RemoveAt(old);
+        }
+    }
+    for (auto it = m_animatedEntries.begin(); it != m_animatedEntries.end();) {
+        if (expired(it->first)) it = m_animatedEntries.erase(it);
+        else ++it;
+    }
+}
+
+// Do bounded work on the renderer thread, where the parser, GDI and shared
+// caches are safe to use. Never advance the collision allocator speculatively.
+void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedMs)
+{
+    if (m_mode != TIME || IsVsFilterModMode() || fps <= 0 || m_segments.IsEmpty()) return;
+    // Target a sixth of a frame and leave a fifth for the player. A single
+    // glyph or event may still cross the deadline.
+    const double frameMs = 1000.0 / fps;
+    const double budget = (std::min)(frameMs / 6, frameMs * 0.8 - elapsedMs);
+    if (budget <= 0) return;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(budget));
+    auto& next = m_lookahead;
+    if (next.entryCount != m_entries.GetCount() || now < next.lastTime || now > static_cast<long long>(next.lastTime) + LookaheadMs) {
+        const auto* begin = m_segments.GetData();
+        next.segment = std::upper_bound(begin, begin + m_segments.GetCount(), now,
+            [](int time, const STSSegment& segment) { return time < segment.start; }) - begin;
+        next.offset = 0;
+        next.pending = {};
+        next.entryCount = m_entries.GetCount();
+    }
+    next.lastTime = now;
+    for (; next.segment < m_segments.GetCount(); ++next.segment, next.offset = 0, next.pending = {}) {
+        const auto& segment = m_segments[next.segment];
+        if (segment.start > static_cast<long long>(now) + LookaheadMs || Clock::now() >= deadline) break;
+        const size_t previous = next.segment ? m_segments[next.segment - 1].subs.GetCount() : 0;
+        if (segment.start <= now || segment.subs.GetCount() < previous + MinDensePolygons) continue;
+        auto& pending = next.pending;
+        while (pending.text || next.offset < segment.subs.GetCount()) {
+            if (Clock::now() >= deadline) return;
+            if (pending.text) {
+                pending.PrepareUntil(deadline);
+                if (pending.text) return;
+                continue;
+            }
+            const int entry = segment.subs[next.offset++];
+            const auto& event = m_entries[entry];
+            if (event.start != segment.start || m_subtitleCache.GetAt(entry)) continue;
+            m_time = 0;
+            m_delay = event.end - event.start;
+            CSubtitle* sub = GetSubtitle(entry);
+            if (!sub) continue;
+            if (sub->m_fAnimated) {
+                delete sub;
+            } else if (sub->m_simplePolygon && !sub->HasOrigin() && HasFixedCoverage(*sub)) {
+                const auto& move = *sub->m_effects[EF_MOVE];
+                const CPoint p(int(m_target_scale_x * move.param[0]) + m_video_rect.left,
+                               int(m_target_scale_y * move.param[1]) + m_video_rect.top);
+                PolygonCoverage(*sub, p, p);
+            } else if (!sub->m_simplePolygon) {
+                POSITION pos = sub->GetHeadLinePosition();
+                if (!pos) continue;
+                auto word = sub->GetNextLine(pos)->SingleWord();
+                if (!word || !word->m_style.get().fontSpacing) continue;
+                auto text = boost::dynamic_pointer_cast<CText>(word);
+                if (!text) continue;
+                PathDataCacheKey key(*text);
+                key.UpdateHashValue();
+                if (CacheManager::GetPathDataMruCache()->Lookup(key)) continue;
+                pending.text = text;
+                pending.path = boost::make_shared<PathData>();
+            }
+        }
+    }
+}
 
 HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubtitle2List *outputSub2List )
 {
@@ -4206,47 +4463,35 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
     int segment;
     //const
     STSSegment* stss = SearchSubs2(t, fps, &segment);
-    if(!stss) return S_FALSE;
-    // Release inactive drawings and their overlays on forward and backward seeks.
-    {
-        TRACE_RENDERER_REQUEST("Begin clear parsed subtitle cache. m_subtitleCache.size:"<<m_subtitleCacheEntry.GetCount());
-        POSITION pos = m_subtitleCacheEntry.GetHeadPosition();
-        while(pos)
-        {
-            POSITION pos_old = pos;
-            int key = m_subtitleCacheEntry.GetNext(pos);
-            STSEntry& stse = m_entries.GetAt(key);
-            if(stse.end <= t || stse.start > t)
-            {
-                delete m_subtitleCache.GetAt(key);
-                m_subtitleCache.SetAt(key, NULL);
-                m_subtitleCacheEntry.RemoveAt(pos_old);
-            }
-        }
+    m_active.frame.Release();
+    if(!stss) {
+        if (m_active.index != -1 || t < m_lookahead.lastTime ||
+            t > static_cast<long long>(m_lookahead.lastTime) + LookaheadMs)
+            EvictInactive(t, fps);
+        m_active.index = -1;
+        return S_FALSE;
     }
+    if (m_active.fps != fps && m_mode == FRAME)
+        m_animatedEntries.clear();
+    if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || fps != m_active.fps)
+    {
+        m_active.index = segment;
+        m_active.entryCount = m_entries.GetCount();
+        m_active.fps = fps;
+        auto& order = m_active.order;
+        order.assign(stss->subs.GetData(), stss->subs.GetData() + stss->subs.GetCount());
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            const auto& lhs = m_entries[a];
+            const auto& rhs = m_entries[b];
+            return lhs.layer != rhs.layer ? lhs.layer < rhs.layer : lhs.readorder < rhs.readorder;
+        });
+        EvictInactive(t, fps);
+    }
+    m_active.from = t;
+    m_active.until = IsVsFilterModMode() || m_direct_render_target ? t : TranslateSegmentEnd(segment, fps);
     m_sla.AdvanceToSegment(segment, stss->subs);
-    TRACE_RENDERER_REQUEST("Begin copy LSub. subs.size:"<<stss->subs.GetCount());
-    const int sub_count = static_cast<int>(stss->subs.GetCount());
-    CAtlArray<LSub> subs;
-    subs.SetCount(sub_count);
-    for(int i = 0; i < sub_count; i++)
+    for (int entry : m_active.order)
     {
-        const int sub_idx = stss->subs[i];
-        const STSEntry& entry_ref = m_entries.GetAt(sub_idx);
-        LSub& ls = subs[i];
-        ls.idx       = sub_idx;
-        ls.layer     = entry_ref.layer;
-        ls.readorder = entry_ref.readorder;
-    }
-    TRACE_RENDERER_REQUEST("Begin sort LSub.");
-    std::sort(subs.GetData(), subs.GetData() + sub_count, [](const LSub& a, const LSub& b) {
-        if (a.layer != b.layer) return a.layer < b.layer;
-        return a.readorder < b.readorder;
-    });
-    TRACE_RENDERER_REQUEST("Begin parse subs.");
-    for(int i = 0, j = sub_count; i < j; i++)
-    {
-        int entry = subs[i].idx;
         const STSEntry& stse = m_entries.GetAt(entry);
         {
             int start = TranslateStart(entry, fps);
@@ -4256,6 +4501,16 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         CSubtitle* s = GetSubtitle(entry);
         if(!s) continue;
         stss->animated |= s->m_fAnimated2;
+        auto limitReuse = [&](int until) {
+            if (until < m_delay)
+                m_active.until = (std::min)(m_active.until, t + (until - m_time));
+        };
+        if (s->m_karaoke || s->m_effects[EF_BANNER] || s->m_effects[EF_SCROLL])
+            m_active.until = t;
+        else if (auto* anim = s->m_polygonAnimation.get())
+            limitReuse(StableUntil(m_time, anim->start, anim->end ? anim->end : m_delay));
+        else
+            limitReuse(s->m_transformUntil);
         CRect clipRect  = s->m_clip & CRect(0,0, (m_size.cx>>3), (m_size.cy>>3));
         CRect r         = s->m_rect;
         CSize spaceNeeded = r.Size();
@@ -4279,6 +4534,10 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                     int t2 = s->m_effects[k]->t[1];
                     if(t2 < t1)            {int t = t1; t1 = t2; t2 = t;      }
                     if(t1 <= 0 && t2 <= 0) {            t1 = 0;  t2 = m_delay;}
+                    if (p1 != p2) {
+                        // move keeps the first point at t1, including an instantaneous move.
+                        limitReuse(t1 == t2 && m_time <= t1 ? t1 : StableUntil(m_time, t1, t2));
+                    }
                     if(m_time <= t1)  p = p1;
                     else if(p1 == p2) p = p1;
                     else if(t1 < m_time && m_time < t2)
@@ -4311,6 +4570,8 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                     int t3 = s->m_effects[k]->t[2];
                     int t4 = s->m_effects[k]->t[3];
                     if(t1 == -1 && t4 == -1) {t1 = 0; t3 = m_delay-t3; t4 = m_delay;}
+                    limitReuse(StableUntil(m_time, t1, t2));
+                    limitReuse(StableUntil(m_time, t3, t4));
                     if(m_time < t1) alpha = s->m_effects[k]->param[0];
                     else if(m_time >= t1 && m_time < t2)
                     {
@@ -4531,7 +4792,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 mod_clip_offset, has_mod_clip_offset) ));
     }
 
-    return (subs.GetCount()) ? S_OK : S_FALSE;
+    return m_active.order.empty() ? S_FALSE : S_OK;
 }
 
 STDMETHODIMP CRenderedTextSubtitle::RenderEx(SubPicDesc& spd, REFERENCE_TIME rt, double fps, CAtlList<CRectCoor2>& rectList)
@@ -4991,8 +5252,188 @@ namespace
         return static_cast<__int64>(rect.right - rect.left) * (rect.bottom - rect.top);
     }
 
+    class TileDsu
+    {
+        std::vector<int> parent;
+        std::vector<unsigned char> rank;
+
+    public:
+        explicit TileDsu(int count) : parent(count), rank(count, 0)
+        {
+            std::iota(parent.begin(), parent.end(), 0);
+        }
+
+        int Find(int x)
+        {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        void Unite(int a, int b)
+        {
+            a = Find(a);
+            b = Find(b);
+            if (a == b)
+                return;
+            if (rank[a] < rank[b])
+                std::swap(a, b);
+            parent[b] = a;
+            if (rank[a] == rank[b])
+                ++rank[a];
+        }
+    };
+
+    struct OverlapSegNode
+    {
+        LONG cover_max_r;
+        int cover_rep;
+        LONG sub_max_r;
+        int sub_rep;
+        bool sub_unified;
+    };
+
+    class OverlapSegTree
+    {
+        std::vector<OverlapSegNode> nodes;
+        TileDsu &dsu;
+
+    public:
+        OverlapSegTree(int m, TileDsu &d)
+            : nodes(static_cast<size_t>(m) * 4, { 0, -1, 0, -1, true }), dsu(d) {}
+
+        void UniteSubtree(int u, int nl, int nr, LONG r_left, int tile_idx)
+        {
+            OverlapSegNode &node = nodes[u];
+            if (node.sub_rep < 0 || node.sub_max_r <= r_left)
+                return;
+            if (node.cover_rep >= 0 && node.cover_max_r > r_left)
+                dsu.Unite(tile_idx, node.cover_rep);
+            if (node.sub_unified) {
+                dsu.Unite(tile_idx, node.sub_rep);
+                return;
+            }
+            if (nr - nl > 1) {
+                const int mid = nl + (nr - nl) / 2;
+                UniteSubtree(u * 2, nl, mid, r_left, tile_idx);
+                UniteSubtree(u * 2 + 1, mid, nr, r_left, tile_idx);
+            }
+            node.sub_unified = true;
+        }
+
+        void Visit(int u, int nl, int nr, int ql, int qr, LONG r_left, LONG r_right, int tile_idx)
+        {
+            OverlapSegNode &node = nodes[u];
+            if (node.cover_rep >= 0 && node.cover_max_r > r_left)
+                dsu.Unite(tile_idx, node.cover_rep);
+
+            if (ql <= nl && nr <= qr) {
+                if (node.sub_rep >= 0 && node.sub_max_r > r_left) {
+                    if (node.sub_unified)
+                        dsu.Unite(tile_idx, node.sub_rep);
+                    else
+                        UniteSubtree(u, nl, nr, r_left, tile_idx);
+                }
+                if (node.cover_rep < 0 || r_right > node.cover_max_r) {
+                    node.cover_max_r = r_right;
+                    node.cover_rep = tile_idx;
+                }
+                if (node.sub_rep < 0 || r_right > node.sub_max_r) {
+                    node.sub_max_r = r_right;
+                    node.sub_rep = tile_idx;
+                }
+                node.sub_unified = true;
+                return;
+            }
+
+            const int mid = nl + (nr - nl) / 2;
+            if (ql < mid)
+                Visit(u * 2, nl, mid, ql, qr, r_left, r_right, tile_idx);
+            if (qr > mid)
+                Visit(u * 2 + 1, mid, nr, ql, qr, r_left, r_right, tile_idx);
+
+            LONG best_r = node.cover_max_r;
+            int best_rep = node.cover_rep;
+            const OverlapSegNode &left_child = nodes[u * 2];
+            if (left_child.sub_rep >= 0 && (best_rep < 0 || left_child.sub_max_r > best_r)) {
+                best_r = left_child.sub_max_r;
+                best_rep = left_child.sub_rep;
+            }
+            const OverlapSegNode &right_child = nodes[u * 2 + 1];
+            if (right_child.sub_rep >= 0 && (best_rep < 0 || right_child.sub_max_r > best_r)) {
+                best_r = right_child.sub_max_r;
+                best_rep = right_child.sub_rep;
+            }
+            node.sub_max_r = best_r;
+            node.sub_rep = best_rep;
+            node.sub_unified = false;
+        }
+    };
+
+    std::vector<LibassComponent> FindOverlapComponentsSegTree(const std::vector<LibassTile> &tiles)
+    {
+        TileDsu dsu(static_cast<int>(tiles.size()));
+        std::vector<LONG> ys;
+        ys.reserve(tiles.size() * 2);
+        std::vector<int> order;
+        order.reserve(tiles.size());
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            const RECT &r = tiles[i].allocation_rect;
+            if (r.left >= r.right || r.top >= r.bottom)
+                continue;
+            ys.push_back(r.top);
+            ys.push_back(r.bottom);
+            order.push_back(static_cast<int>(i));
+        }
+        if (order.size() >= 2) {
+            std::sort(ys.begin(), ys.end());
+            ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+            const int m = static_cast<int>(ys.size()) - 1;
+            std::sort(order.begin(), order.end(), [&tiles](int a, int b) {
+                return tiles[a].allocation_rect.left < tiles[b].allocation_rect.left;
+            });
+            OverlapSegTree tree(m, dsu);
+            for (int tile_index : order) {
+                const RECT &r = tiles[tile_index].allocation_rect;
+                const int ql = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), r.top) - ys.begin());
+                const int qr = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), r.bottom) - ys.begin());
+                tree.Visit(1, 0, m, ql, qr, r.left, r.right, tile_index);
+            }
+        }
+
+        std::vector<int> root_to_component(tiles.size(), -1);
+        std::vector<LibassComponent> components;
+        components.reserve(tiles.size());
+        // Emit components ordered by first libass tile while preserving tile draw order inside each.
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            const int root = dsu.Find(static_cast<int>(i));
+            int comp_index = root_to_component[root];
+            if (comp_index < 0) {
+                comp_index = static_cast<int>(components.size());
+                root_to_component[root] = comp_index;
+                components.push_back({ tiles[i].allocation_rect, std::vector<int>(1, static_cast<int>(i)) });
+            } else {
+                LibassComponent &component = components[comp_index];
+                component.allocation_rect = BoundingRect(component.allocation_rect, tiles[i].allocation_rect);
+                component.tile_indices.push_back(static_cast<int>(i));
+            }
+        }
+        return components;
+    }
+
     std::vector<LibassComponent> FindOverlapComponents(const std::vector<LibassTile> &tiles)
     {
+        // The incremental search is fastest when a frame has few components, but it compares
+        // each tile with every component so far. Give it the segment tree's O(N log N) order of
+        // work, and regroup the frame with the segment tree if it needs more.
+        size_t log2_tiles = 1;
+        while ((size_t(1) << log2_tiles) < tiles.size())
+            ++log2_tiles;
+        const size_t work_budget = 8 * tiles.size() * log2_tiles + 64;
+        size_t work = 0;
+
         std::vector<LibassComponent> components;
         components.reserve(tiles.size());
         std::vector<size_t> matching_components;
@@ -5002,6 +5443,9 @@ namespace
             const RECT &tile_rect = tiles[tile_index].allocation_rect;
             matching_components.clear();
 
+            work += components.size();
+            if (work > work_budget)
+                return FindOverlapComponentsSegTree(tiles);
             for (size_t component_index = 0;
                  component_index < components.size();
                  ++component_index) {
@@ -5016,11 +5460,14 @@ namespace
                 for (auto member = component.tile_indices.rbegin();
                      member != component.tile_indices.rend();
                      ++member) {
+                    ++work;
                     if (RectanglesOverlap(tiles[*member].allocation_rect, tile_rect)) {
                         overlaps_member = true;
                         break;
                     }
                 }
+                if (work > work_budget)
+                    return FindOverlapComponentsSegTree(tiles);
 
                 if (overlaps_member)
                     matching_components.push_back(component_index);
@@ -5045,6 +5492,7 @@ namespace
             for (size_t match_index = 1;  match_index < matching_components.size(); ++match_index) {
                 LibassComponent &source = components[matching_components[match_index]];
                 merged_rect = BoundingRect(merged_rect, source.allocation_rect);
+                work += merged_indices.size() + source.tile_indices.size();
 
                 std::vector<int> combined_indices;
                 combined_indices.reserve(merged_indices.size() + source.tile_indices.size());
@@ -5059,13 +5507,38 @@ namespace
 
             // The destination is the first (lowest) match, so removing later matches in reverse
             // keeps its index stable and retains component order by first libass tile.
+            work += components.size() - matching_components[1];
             for (size_t match_index = matching_components.size(); match_index > 1; --match_index) {
                 components.erase(components.begin() + matching_components[match_index - 1]);
             }
+            if (work > work_budget)
+                return FindOverlapComponentsSegTree(tiles);
         }
 
         return components;
     }
+
+    struct SpatialCluster
+    {
+        size_t begin;
+        size_t end;
+        RECT bounds;
+        __int64 area;
+    };
+
+    struct SpatialClusterLess
+    {
+        bool operator()(const SpatialCluster &a, const SpatialCluster &b) const
+        {
+            if (a.area != b.area)
+                return a.area < b.area;
+            const size_t count_a = a.end - a.begin;
+            const size_t count_b = b.end - b.begin;
+            if (count_a != count_b)
+                return count_a < count_b;
+            return a.begin < b.begin;
+        }
+    };
 
     struct ComponentMergeCandidate
     {
@@ -5103,6 +5576,99 @@ namespace
     {
         if (components.size() <= limit)
             return;
+
+        // Avoid O(C^2) pairwise heap construction when frames contain hundreds or thousands of tiles.
+        const size_t kExactMergeThreshold = 64;
+        if (components.size() > kExactMergeThreshold) {
+            const size_t target = (std::max)(limit, kExactMergeThreshold);
+            std::vector<size_t> indices(components.size());
+            std::iota(indices.begin(), indices.end(), 0);
+
+            auto make_cluster = [&](size_t begin, size_t end) {
+                RECT bounds = components[indices[begin]].allocation_rect;
+                for (size_t i = begin + 1; i < end; ++i)
+                    bounds = BoundingRect(bounds, components[indices[i]].allocation_rect);
+                return SpatialCluster{ begin, end, bounds, RectArea(bounds) };
+            };
+
+            std::priority_queue<SpatialCluster,
+                                std::vector<SpatialCluster>,
+                                SpatialClusterLess> splittable;
+            std::vector<SpatialCluster> done_clusters;
+            splittable.push(make_cluster(0, indices.size()));
+
+            while (splittable.size() + done_clusters.size() < target && !splittable.empty()) {
+                SpatialCluster c = splittable.top();
+                splittable.pop();
+
+                const bool split_x = (static_cast<__int64>(c.bounds.right) - c.bounds.left) >=
+                                     (static_cast<__int64>(c.bounds.bottom) - c.bounds.top);
+                const size_t mid = c.begin + (c.end - c.begin) / 2;
+                std::nth_element(indices.begin() + c.begin, indices.begin() + mid, indices.begin() + c.end,
+                    [&components, split_x](size_t a, size_t b) {
+                        const RECT &ra = components[a].allocation_rect;
+                        const RECT &rb = components[b].allocation_rect;
+                        const __int64 ax = static_cast<__int64>(ra.left) + ra.right;
+                        const __int64 bx = static_cast<__int64>(rb.left) + rb.right;
+                        const __int64 ay = static_cast<__int64>(ra.top) + ra.bottom;
+                        const __int64 by = static_cast<__int64>(rb.top) + rb.bottom;
+                        const __int64 pa = split_x ? ax : ay;
+                        const __int64 pb = split_x ? bx : by;
+                        if (pa != pb)
+                            return pa < pb;
+                        const __int64 sa = split_x ? ay : ax;
+                        const __int64 sb = split_x ? by : bx;
+                        if (sa != sb)
+                            return sa < sb;
+                        return a < b;
+                    });
+
+                const SpatialCluster left = make_cluster(c.begin, mid);
+                const SpatialCluster right = make_cluster(mid, c.end);
+                if (left.end - left.begin > 1)
+                    splittable.push(left);
+                else
+                    done_clusters.push_back(left);
+                if (right.end - right.begin > 1)
+                    splittable.push(right);
+                else
+                    done_clusters.push_back(right);
+            }
+
+            while (!splittable.empty()) {
+                done_clusters.push_back(splittable.top());
+                splittable.pop();
+            }
+
+            std::vector<LibassComponent> collapsed;
+            collapsed.reserve(done_clusters.size());
+            for (const SpatialCluster &c : done_clusters) {
+                if (c.end - c.begin == 1) {
+                    collapsed.push_back(std::move(components[indices[c.begin]]));
+                } else {
+                    size_t total_tiles = 0;
+                    for (size_t i = c.begin; i < c.end; ++i)
+                        total_tiles += components[indices[i]].tile_indices.size();
+                    std::vector<int> merged_indices;
+                    merged_indices.reserve(total_tiles);
+                    for (size_t i = c.begin; i < c.end; ++i) {
+                        const auto &src = components[indices[i]].tile_indices;
+                        merged_indices.insert(merged_indices.end(), src.begin(), src.end());
+                    }
+                    std::sort(merged_indices.begin(), merged_indices.end());
+                    collapsed.push_back({ c.bounds, std::move(merged_indices) });
+                }
+            }
+            components.swap(collapsed);
+
+            if (components.size() <= limit) {
+                std::sort(components.begin(), components.end(),
+                    [](const LibassComponent &first, const LibassComponent &second) {
+                        return first.tile_indices.front() < second.tile_indices.front();
+                    });
+                return;
+            }
+        }
 
         components.reserve(components.size() * 2);
         std::vector<bool> active(components.size(), true);
@@ -5209,30 +5775,39 @@ namespace
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count)
+                                        int max_bitmap_count, AssBitmapCache& cache)
 {
+    // The renderer keeps its last frame. Alternate two sets of canvases and
+    // never write through a bitmap still owned by a consumer or a prediction.
+    cache.current.swap(cache.previous);
+    auto newFrame = [&](UINT count) {
+        cache.current.resize(count);
+        return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, count);
+    };
+    auto allocate = [&](XySubRenderFrame* frame, size_t index, const RECT& rect) {
+        auto& slot = cache.current[index];
+        if (!slot || !slot.unique()) slot.reset(DEBUG_NEW XyBitmap());
+        slot->Reset(rect, cfg.bitmap_layout, cfg.xy_color_space != XY_CS_ARGB_F);
+        frame->m_bitmaps.GetAt(index) = slot;
+        return slot.get();
+    };
     if (!img) {
-        return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 0);
+        return newFrame(0);
     }
 
     const XyColorSpace color_space = cfg.xy_color_space;
-    const bool inverted_alpha = (color_space != XY_CS_ARGB_F);
-
     if (max_bitmap_count > 1) {
         const std::vector<LibassTile> tiles = CollectLibassTiles(img, color_space);
         std::vector<LibassComponent> components = FindOverlapComponents(tiles);
         MergeComponentsToLimit(components, static_cast<size_t>(max_bitmap_count));
 
-        XySubRenderFrame *sub_render_frame =
-            XySubRenderFrameCreater::NewXySubRenderFrame(cfg, static_cast<UINT>(components.size()));
+        XySubRenderFrame *sub_render_frame = newFrame(static_cast<UINT>(components.size()));
 
         for (size_t component_index = 0; component_index < components.size(); ++component_index) {
             const LibassComponent &component = components[component_index];
             const RECT allocation_rect =
                 NormalizeLibassAllocationRect(component.allocation_rect, color_space);
-            XyBitmap *bitmap = XySubRenderFrameCreater::CreateBitmap(
-                cfg, allocation_rect, inverted_alpha);
-            sub_render_frame->m_bitmaps.GetAt(component_index).reset(bitmap);
+            XyBitmap *bitmap = allocate(sub_render_frame, component_index, allocation_rect);
 
             if (color_space == XY_CS_AYUV_PLANAR) {
                 CompositeLibassComponent<true, true>(*bitmap, component, tiles, cfg);
@@ -5253,9 +5828,8 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     }
     clip_rect = NormalizeLibassAllocationRect(clip_rect, color_space);
 
-    XySubRenderFrame *sub_render_frame = XySubRenderFrameCreater::NewXySubRenderFrame(cfg, 1);
-    XyBitmap *tmp = XySubRenderFrameCreater::CreateBitmap(cfg, clip_rect, inverted_alpha);
-    sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
+    XySubRenderFrame *sub_render_frame = newFrame(1);
+    XyBitmap *tmp = allocate(sub_render_frame, 0, clip_rect);
 
     for (auto i = img; i != nullptr; i = i->next) {
         if (i->w <= 0 || i->h <= 0 || (i->color & 0xFF) == 0xFF)
@@ -5296,18 +5870,17 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
 
 // Animated polygons usually have distinct transforms, so neither the GDI cache
 // nor the shared overlay MRUs are useful here. Only touch this word's geometry.
-SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style)
+SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch)
 {
-    PathData path;
+    auto& path = batch.path;
     if (!CreatePath(&path)) return {};
     if (NeedTransform(style))
         Transform(&path, CPoint((org.x - p.x) * MAX_SUB_PIXEL, (org.y - p.y) * MAX_SUB_PIXEL), style);
     CPoint offset;
     CSize size;
     path.AlignLeftTop(&offset, &size);
-    auto lines = boost::make_shared<ScanLineData>();
-    if (!lines->ScanConvert(path, size)) return {};
-    ScanLineData2 outline(offset, lines);
+    if (!batch.lines->ScanConvert(path, size, batch.scratch)) return {};
+    ScanLineData2 outline(offset, batch.lines);
     if (style.outlineWidthX + style.outlineWidthY > 0)
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
                                     int(style.outlineWidthY * m_target_scale_y + 0.5));
@@ -5329,42 +5902,6 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
 
 namespace
 {
-    // The calling thread participates, including when pool creation fails.
-    template<class F>
-    void RunBatches(size_t count, size_t batch, const F& process)
-    {
-        struct Work
-        {
-            size_t count, batch;
-            const F& process;
-            std::atomic<size_t> next{0};
-
-            static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK)
-            {
-                auto& work = *static_cast<Work*>(context);
-                for (;;)
-                {
-                    size_t start = work.next.fetch_add(work.batch, std::memory_order_relaxed);
-                    if (start >= work.count) return;
-                    size_t end = (std::min)(start + work.batch, work.count);
-                    for (size_t i = start; i < end; ++i)
-                        work.process(i);
-                }
-            }
-        } work{count, batch, process};
-        PTP_WORK task = count > batch ? CreateThreadpoolWork(Work::Run, &work, nullptr) : nullptr;
-        if (task)
-            for (size_t i = 1; i < 8 && i * batch < count; ++i) SubmitThreadpoolWork(task);
-        Work::Run(nullptr, &work, nullptr);
-        if (task)
-        {
-            WaitForThreadpoolWorkCallbacks(task, FALSE);
-            CloseThreadpoolWork(task);
-        }
-    }
-
-    constexpr size_t MinDensePolygons = 512;
-
     struct PolygonLayer
     {
         const CSubtitle2* sub;
@@ -5375,8 +5912,8 @@ namespace
         std::unique_ptr<CompositeDrawItemList> regular;
     };
 
-    // Dense drawings change on every frame. Composite directly in script order
-    // instead of constructing and hashing a tree of tiny intersecting bitmaps.
+    // Preserve script order without constructing and hashing a tree of tiny
+    // intersecting bitmaps.
     XySubRenderFrame* DrawDensePolygons(const CSubtitle2List& subs, CRect video,
                                        const CRect& margin)
     {
@@ -5425,30 +5962,33 @@ namespace
                 }
                 bounds |= layer.dirty;
             }
-            else if (line.s->m_polygonAnimation)
-                animated.push_back(&layer);
             else
             {
-                auto& polygon = *layer.polygon;
-                const auto& move = *line.s->m_effects[EF_MOVE];
-                const bool fixed = !line.s->m_fAnimated && move.param[0] == move.param[2] && move.param[1] == move.param[3];
-                int level = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
-                if (fixed && polygon.m_subpixelLevel == level)
-                    layer.overlay = polygon.m_fixedOverlay;
-                else
-                {
-                    CWordPaintMachine::PaintBody(line.s->m_words.GetHead(), layer.p, layer.origin, &layer.overlay);
-                    if (fixed && layer.overlay && layer.overlay->mOverlayWidth <= 64 && layer.overlay->mOverlayHeight <= 64)
-                    {
-                        polygon.m_fixedOverlay = layer.overlay;
-                        polygon.m_subpixelLevel = level;
+                // Compiled transforms only animate angles and colours. When
+                // the angles match, use the shared cache at the current origin
+                // and subpixel position. Colour and fade are applied at draw time.
+                if (auto* anim = line.s->m_polygonAnimation.get()) {
+                    const auto& base = layer.polygon->m_style.get();
+                    if (anim->current.fontAngleX != base.fontAngleX ||
+                        anim->current.fontAngleY != base.fontAngleY ||
+                        anim->current.fontAngleZ != base.fontAngleZ) {
+                        animated.push_back(&layer);
+                        continue;
                     }
                 }
+                layer.overlay = PolygonCoverage(*line.s, layer.p, layer.origin);
             }
         }
-        RunBatches(animated.size(), 32, [&](size_t i) {
-            auto& layer = *animated[i];
-            layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin, layer.sub->s->m_polygonAnimation->current);
+        constexpr size_t batchSize = 32;
+        const size_t groups = (animated.size() + batchSize - 1) / batchSize;
+        RunDrawTasks(groups, [&](size_t group) {
+            CWord::PolygonBatch batch;
+            const size_t end = (std::min)((group + 1) * batchSize, animated.size());
+            for (size_t i = group * batchSize; i < end; ++i) {
+                auto& layer = *animated[i];
+                layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin,
+                    layer.sub->s->m_polygonAnimation->current, batch);
+            }
         });
         for (auto& layer : layers)
         {
@@ -5469,7 +6009,10 @@ namespace
         auto* bitmap = creator->CreateBitmap(bounds);
         frame->m_bitmaps[0].reset(bitmap);
         // Bands own disjoint scanlines. Preserve script order within each band.
-        constexpr int height = 16;
+        // Oversubscribe when particles cluster on a few rows, while limiting
+        // repeated work for large overlays and high resolution frames.
+        const int targetBands = 8 * DrawWorkerLimit();
+        const int height = (std::max)(16, (bounds.Height() / targetBands + 1) & ~1);
         std::vector<std::vector<PolygonLayer*>> bands((bounds.Height() + height - 1) / height);
         for (auto& layer : layers)
         {
@@ -5477,7 +6020,7 @@ namespace
             for (int i = (layer.dirty.top - bounds.top) / height; i <= (layer.dirty.bottom - 1 - bounds.top) / height; ++i)
                 bands[i].push_back(&layer);
         }
-        RunBatches(bands.size(), 1, [&](size_t i) {
+        RunDrawTasks(bands.size(), [&](size_t i) {
             CRect clip = bounds;
             clip.top += int(i) * height;
             clip.bottom = (std::min)(bounds.bottom, clip.top + height);
@@ -5511,7 +6054,10 @@ namespace
             }
         });
         // Free transient coverage planes in batches as well.
-        RunBatches(animated.size(), 64, [&](size_t i) { animated[i]->overlay.reset(); });
+        RunDrawTasks(groups, [&](size_t group) {
+            const size_t end = (std::min)((group + 1) * batchSize, animated.size());
+            for (size_t i = group * batchSize; i < end; ++i) animated[i]->overlay.reset();
+        });
         if (frame->m_xy_color_space == XY_CS_ARGB_F)
             XyBitmap::FlipAlphaValue(bitmap->bits, bitmap->w, bitmap->h, bitmap->pitch);
         return frame;
@@ -5654,18 +6200,33 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             }
         }
 
-        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count);
+        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, m_ass_context.m_bitmaps);
         m_last_frame = sub_render_frame;
         (*subRenderFrame = sub_render_frame)->AddRef();
 
         return S_OK;
     }
 
+    const auto started = std::chrono::steady_clock::now();
+    const int ms = static_cast<int>(rt / 10000);
+    auto prepare = [&] {
+        PrepareUpcoming(ms, fps, std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count());
+    };
+    const int subpixel = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
+    const auto config = render_frame_creater->SnapshotConfig(color_space, video_rect, subtitle_target_rect);
+    if (m_active.frame && ms >= m_active.from && ms < m_active.until &&
+        m_active.entryCount == m_entries.GetCount() && m_active.fps == fps &&
+        m_active.subpixel == subpixel && m_active.config == config && !m_direct_render_target) {
+        prepare();
+        return m_active.frame.CopyTo(subRenderFrame);
+    }
     TRACE_RENDERER_REQUEST("Begin ParseScript");
     CSubtitle2List sub2List(128);
     HRESULT hr = ParseScript(rt, fps, &sub2List);
     if(hr!=S_OK)
     {
+        if (hr == S_FALSE) prepare();
         return hr;
     }
 
@@ -5692,8 +6253,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         m_subtitle_target_rect.right - m_video_rect.right,
         m_subtitle_target_rect.bottom - m_video_rect.bottom);
     XySubRenderFrame *sub_render_frame = nullptr;
-    if (!IsVsFilterModMode() && sub2List.GetCount() >= MinDensePolygons)
+    if (!IsVsFilterModMode() && sub2List.GetCount() >= MinDensePolygons) {
         sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect);
+    }
     if (!sub_render_frame)
     {
         CompositeDrawItemListList compDrawItemListList;
@@ -5710,8 +6272,14 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     ClearUnCachedSubtitle(sub2List);
     sub_render_frame->MoveTo(video_rect.left, video_rect.top);
     (*subRenderFrame = sub_render_frame)->AddRef();
+    if (m_active.until > ms) {
+        m_active.config = config;
+        m_active.subpixel = subpixel;
+        m_active.frame = sub_render_frame;
+    }
 
     ShrinkCache();
+    prepare();
 
     TRACE_RENDERER_REQUEST("Finished");
     return hr;
