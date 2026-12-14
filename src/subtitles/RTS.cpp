@@ -2445,6 +2445,7 @@ void CRenderedTextSubtitle::Deinit()
 void CRenderedTextSubtitle::Deinit(bool clear_ass_tag_cache, bool reset_geometry)
 {
     m_last_frame.Release();
+    m_ass_bitmaps = {};
     ResetLegacyCache();
 
     if (reset_geometry) {
@@ -5778,7 +5779,9 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
                                         int max_bitmap_count, AssBitmapCache& cache)
 {
     // The renderer keeps its last frame. Alternate two sets of canvases and
-    // never write through a bitmap still owned by a consumer or a prediction.
+    // never write through a bitmap still owned by a consumer.
+    cache.config = cfg;
+    cache.imageCount = 0;
     cache.current.swap(cache.previous);
     auto newFrame = [&](UINT count) {
         cache.current.resize(count);
@@ -5798,6 +5801,7 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     const XyColorSpace color_space = cfg.xy_color_space;
     if (max_bitmap_count > 1) {
         const std::vector<LibassTile> tiles = CollectLibassTiles(img, color_space);
+        cache.imageCount = tiles.size();
         std::vector<LibassComponent> components = FindOverlapComponents(tiles);
         MergeComponentsToLimit(components, static_cast<size_t>(max_bitmap_count));
 
@@ -5822,6 +5826,7 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
 
     RECT clip_rect = {};
     for (auto i = img; i != nullptr; i = i->next) {
+        ++cache.imageCount;
         RECT rect1 = clip_rect;
         RECT rect2 = { i->dst_x, i->dst_y, i->dst_x + i->w, i->dst_y + i->h };
         UnionRect(&clip_rect, &rect1, &rect2);
@@ -6179,28 +6184,19 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 
         const XySubRenderFrameConfig cfg = render_frame_creater->SnapshotConfig(
             color_space, cvideo_rect, subtitle_target_rect);
-        AssFrame frame = m_ass_context.QueueFrame(cfg, original_video_size, m_max_bitmap_count, rt, fps, true);
-        if (frame.valid()) {
-            (*subRenderFrame = frame.get())->AddRef();
-            return S_OK;
-        }
-
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);
         ass_set_frame_size(m_ass_context.m_renderer.get(), subtitle_target_rect.right-subtitle_target_rect.left, subtitle_target_rect.bottom-subtitle_target_rect.top);
 
         int changed = 0;
         ASS_Image *img = m_ass_context.RenderFrame(rt / 10000, &changed);
 
-        if (!changed && m_last_frame) {
-            int cached_color_space = -1;
-            if (SUCCEEDED(m_last_frame->GetXyColorSpace(&cached_color_space)) &&
-                cached_color_space == static_cast<int>(color_space)) {
-                (*subRenderFrame = m_last_frame)->AddRef();
-                return S_OK;
-            }
+        // libass reports image changes only. Output conversion can change independently.
+        if (!changed && m_last_frame && m_ass_bitmaps.config == cfg) {
+            (*subRenderFrame = m_last_frame)->AddRef();
+            return S_OK;
         }
 
-        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, m_ass_context.m_bitmaps);
+        XySubRenderFrame *sub_render_frame = CompositeLibassImages(img, cfg, m_max_bitmap_count, m_ass_bitmaps);
         m_last_frame = sub_render_frame;
         (*subRenderFrame = sub_render_frame)->AddRef();
 

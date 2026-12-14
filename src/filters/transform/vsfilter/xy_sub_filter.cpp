@@ -18,7 +18,9 @@
 #include "moreuuids.h"
 #include <Mfidl.h>
 #include <evr.h>
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <thread>
 
 #include "SubFrame.h"
@@ -1596,15 +1598,13 @@ DWORD XySubFilter::ThreadProc()
 // ISubRenderProvider
 //
 
-// Workers finish out of order. Only this FIFO calls the consumer, without
-// holding any filter or renderer locks. No job retains the provider.
+// Deliver completed frames in request order without holding the filter lock.
+// The queue owns the frames and consumer, never the provider or libass state.
 struct XySubFilter::DeliveryQueue
 {
     struct Entry {
         REFERENCE_TIME start, stop;
         LPVOID context;
-        ULONGLONG context_id;
-        AssFrame pending;
         CComPtr<IXySubRenderFrame> frame;
     };
 
@@ -1623,12 +1623,6 @@ struct XySubFilter::DeliveryQueue
             Entry item = std::move(entries.front());
             entries.pop_front();
             changed.notify_all();
-            lock.unlock();
-            if (item.pending.valid()) {
-                item.frame = new XySubRenderFrameWrapper2(item.pending.get(), item.context_id);
-            }
-            lock.lock();
-            if (stopped) return;
             lock.unlock();
             consumer->DeliverFrame(item.start, item.stop, item.context, item.frame);
             lock.lock();
@@ -1714,33 +1708,6 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
         if(m_sub_provider)
         {
             auto rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
-#ifndef SUBTITLE_FRAME_DUMP_FILE
-            if (rts && rts->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS &&
-                rts->m_ass_context.CanPreRender() && !m_xy_str_opt[STRING_CONNECTED_CONSUMER].IsEmpty() &&
-                m_xy_str_opt[STRING_CONNECTED_CONSUMER].CompareNoCase(L"XySubFilterConsumer") != 0) {
-                XySubRenderProviderWrapper2::Params params;
-                if (SUCCEEDED(params.Read(this)) && (params.output_rect & params.subtitle_target_rect) == params.output_rect) {
-                    params.output_rect.MoveToXY(0, 0);
-                    auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(
-                        params.use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F, params.output_rect, params.subtitle_target_rect);
-                    AssFrame pending = rts->m_ass_context.QueueFrame(cfg, params.original_video_size,
-                        params.max_bitmap_count, now, params.fps, false);
-                    if (pending.valid()) {
-                        if (!m_delivery) {
-                            auto queue = std::make_shared<DeliveryQueue>();
-                            queue->thread = std::thread([queue, consumer = m_consumer] {
-                                HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-                                queue->Run(consumer);
-                                if (SUCCEEDED(result)) CoUninitialize();
-                            });
-                            m_delivery = queue;
-                        }
-                        m_delivery->Push({start, stop, context, m_context_id, pending, {}});
-                        return S_OK;
-                    }
-                }
-            }
-#endif
             hr = m_sub_provider->RequestFrame(&sub_render_frame, now);
             if (FAILED(hr))
             {
@@ -1781,9 +1748,26 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
             }
 
             m_xy_bool_opt[BOOL_IS_MOVABLE] = (!rts) || ((rts->IsMovable()) && ((rts->IsSimple()) || (m_xy_bool_opt[BOOL_ALLOW_MOVING])));
+#ifndef SUBTITLE_FRAME_DUMP_FILE
+            // Start queued delivery on a dense output frame and keep FIFO order until disconnect.
+            // XySubFilterConsumer needs delivery before RequestFrame returns.
+            const auto& consumer_name = m_xy_str_opt[STRING_CONNECTED_CONSUMER];
+            if (!m_delivery && m_external_subtitle && rts &&
+                rts->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS &&
+                sub_render_frame && rts->LastLibassImageCount() >= 512 &&
+                !consumer_name.IsEmpty() && consumer_name.CompareNoCase(L"XySubFilterConsumer") != 0) {
+                auto queue = std::make_shared<DeliveryQueue>();
+                queue->thread = std::thread([queue, consumer = m_consumer] {
+                    HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+                    queue->Run(consumer);
+                    if (SUCCEEDED(result)) CoUninitialize();
+                });
+                m_delivery = queue;
+            }
+#endif
         }
         if (m_delivery) {
-            m_delivery->Push({start, stop, context, m_context_id, {}, sub_render_frame});
+            m_delivery->Push({start, stop, context, sub_render_frame});
             return S_OK;
         }
     }

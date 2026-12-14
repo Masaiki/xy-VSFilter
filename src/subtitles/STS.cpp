@@ -2881,8 +2881,8 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
         }
     }
 
-    // A file-backed libass track already owns the events, regardless of
-    // pre-render scheduling. In-memory input loses its temporary file on return.
+    // File-backed tracks can defer the legacy parse. In-memory input loses
+    // its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
         m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
     return(Open(&f, CharSet, name, defer_events));

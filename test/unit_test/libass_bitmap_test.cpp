@@ -387,6 +387,40 @@ TEST_F(LibassBitmapTest, ReusedCanvasesPreserveHeldFramesAndClearOldPixels)
     }
 }
 
+TEST_F(LibassBitmapTest, CachedOutputTracksFormatBitmapLimitAndRewind)
+{
+    auto request = [&](REFERENCE_TIME time, int format, int limit) {
+        EXPECT_HRESULT_SUCCEEDED(subtitle_->SetMaxBitmapCount(limit));
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_HRESULT_SUCCEEDED(subtitle_->RenderEx(&frame, format, kFrameRect, kFrameRect,
+                                                     kFrameSize, time, kFps));
+        return frame;
+    };
+
+    auto held = request(25000000, MSP_RGBA, 1);
+    ASSERT_TRUE(held != NULL);
+    EXPECT_EQ(1, BitmapCount(held));
+    const auto original = FlattenFrame(held).bytes;
+    const auto images = subtitle_->LastLibassImageCount();
+    EXPECT_GT(images, 1u);
+    auto split = request(25000000, MSP_RGBA, 16);
+    ASSERT_TRUE(split != NULL);
+    EXPECT_GT(BitmapCount(split), 1);
+    EXPECT_EQ(images, subtitle_->LastLibassImageCount());
+    EXPECT_EQ(original, FlattenFrame(split).bytes);
+    auto flipped = request(25000000, MSP_RGBA_F, 16);
+    ASSERT_TRUE(flipped != NULL);
+    ExpectColorSpace(flipped, XY_CS_ARGB_F);
+    auto empty = request(70000000, MSP_RGBA_F, 16);
+    ASSERT_TRUE(empty != NULL);
+    EXPECT_EQ(0, BitmapCount(empty));
+    EXPECT_EQ(0u, subtitle_->LastLibassImageCount());
+    auto rewind = request(25000000, MSP_RGBA, 16);
+    ASSERT_TRUE(rewind != NULL);
+    EXPECT_EQ(original, FlattenFrame(rewind).bytes);
+    EXPECT_EQ(original, FlattenFrame(held).bytes);
+}
+
 TEST_F(LibassBitmapTest, CompositeMatchesScalarReference)
 {
     const REFERENCE_TIME time = 5000000;
