@@ -422,6 +422,8 @@ bool DrawItemHashKey::operator==( const DrawItemHashKey& key ) const
 ULONG GroupedDrawItemsHashKey::UpdateHashValue()
 {
     m_hash_value = hash_value(m_clip_rect);
+    m_hash_value += (m_hash_value<<5);
+    m_hash_value += m_color_space;
     ASSERT(m_key);
     for( unsigned i=0;i<m_key->GetCount();i++)
     {
@@ -438,7 +440,8 @@ bool GroupedDrawItemsHashKey::operator==( const GroupedDrawItemsHashKey& key ) c
     {
         return true;
     }
-    else if ( m_key->GetCount()!=key.m_key->GetCount() || m_clip_rect!=key.m_clip_rect)
+    else if (m_color_space != key.m_color_space || m_clip_rect != key.m_clip_rect ||
+             m_key->GetCount() != key.m_key->GetCount())
     {
         return false;
     }

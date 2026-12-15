@@ -433,20 +433,31 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
 
     *output = render_frame_creater->NewXySubRenderFrame(grouped_draw_items.GetCount());
-    XySubRenderFrame& sub_render_frame = **output;
-
-    // The caches stay on this thread and see the same requests in the same
-    // order. Each new bitmap belongs to one group, so they are drawn together.
-    std::vector<unsigned> new_bitmaps;
-    for (unsigned i=0;i<grouped_draw_items.GetCount();i++)
-    {
-        if (grouped_draw_items[i].Lookup(&sub_render_frame.m_bitmaps.GetAt(i), &sub_render_frame.m_bitmap_ids.GetAt(i)))
+    XySubRenderFrame& frame = **output;
+    BitmapMruCache* cache = CacheManager::GetBitmapMruCache();
+    std::vector<size_t> new_bitmaps;
+    for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i) {
+        auto& group = grouped_draw_items[i];
+        const size_t id = group.GetBitmapId(frame.m_xy_color_space);
+        frame.m_bitmap_ids[i] = id;
+        if (POSITION pos = cache->Lookup(id)) {
+            frame.m_bitmaps[i] = cache->GetAt(pos);
+        } else {
+            frame.m_bitmaps[i].reset(render_frame_creater->CreateBitmap(group.clip_rect));
+            group.PrepareMasks();
             new_bitmaps.push_back(i);
+        }
     }
     RunDrawTasks(new_bitmaps.size(), [&](size_t i) {
-        const unsigned group = new_bitmaps[i];
-        grouped_draw_items[group].Render(sub_render_frame.m_bitmaps[group].get());
+        const size_t group = new_bitmaps[i];
+        grouped_draw_items[group].Render(frame.m_bitmaps[group].get(), frame.m_xy_color_space);
     });
+
+    // Publish only finished pixels, including the final alpha conversion.
+    // Replay hits and misses in draw order so worker timing cannot affect MRU order.
+    for (size_t i = 0; i < frame.m_bitmaps.GetCount(); ++i) {
+        cache->UpdateCache(static_cast<size_t>(frame.m_bitmap_ids[i]), frame.m_bitmaps[i]);
+    }
 }
 
 void CompositeDrawItem::DrawDirect(SubPicDesc& target,
@@ -516,8 +527,8 @@ void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, const st
                 not_lowest2++;
                 if (!*not_lowest2)
                 {
-                    if (!(rect.left  >= other_rect.right || 
-                          rect.right <= other_rect.left  || 
+                    if (!(rect.left  >= other_rect.right ||
+                          rect.right <= other_rect.left  ||
                           rect.top   >= other_rect.bottom||
                           rect.bottom<= other_rect.top))
                     {
@@ -587,8 +598,7 @@ void RunDrawTasks(size_t count, const std::function<void(size_t)>& draw)
 
 namespace
 {
-    // Each band has disjoint rows. Preserve draw order within a band. Lookup
-    // has already filled the overlay and clip masks, so bands only read them.
+    // Bands have disjoint rows and share read-only masks. Preserve draw order within each band.
     struct DrawBands
     {
         struct Band {
@@ -630,36 +640,19 @@ namespace
     };
 }
 
-bool GroupedDrawItems::Lookup( SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num )
+void GroupedDrawItems::PrepareMasks()
 {
-    ASSERT(bitmap && bitmap_identity_num);
-    BitmapMruCache *bitmap_cache = CacheManager::GetBitmapMruCache();
-    GroupedDrawItemsHashKey *key = DEBUG_NEW GroupedDrawItemsHashKey();
-    CreateHashKey(key);
-    XyFwGroupedDrawItemsHashKey::IdType key_id = XyFwGroupedDrawItemsHashKey(key).GetId();
-    *bitmap_identity_num = key_id;
-    POSITION pos = bitmap_cache->Lookup( key_id );
-    if (pos)
-    {
-        *bitmap = bitmap_cache->GetAt(pos);
-        bitmap_cache->UpdateCache(pos);
-        return false;
-    }
-    bitmap->reset(XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(clip_rect));
-    // Fill the lazy coverage and clip masks now; their caches are not
-    // thread-safe. A later group with the same key shares this bitmap.
-    pos = draw_item_list.GetHeadPosition();
+    // Populate the lazy mask caches on the caller thread before workers share them.
+    POSITION pos = draw_item_list.GetHeadPosition();
     while (pos)
     {
         DrawItem& item = *draw_item_list.GetNext(pos);
         item.clipper->Paint(NULL);
         item.overlay_paint_machine->Paint();
     }
-    bitmap_cache->UpdateCache(key_id, *bitmap);
-    return true;
 }
 
-void GroupedDrawItems::Render( XyBitmap *tmp )
+void GroupedDrawItems::Render(XyBitmap* tmp, XyColorSpace color_space)
 {
     if (!DrawBands::Render(*this, tmp))
     {
@@ -670,9 +663,6 @@ void GroupedDrawItems::Render( XyBitmap *tmp )
             DrawItem::Draw(tmp, item, clip_rect);
         }
     }
-    XyColorSpace color_space;
-    HRESULT hr = XySubRenderFrameCreater::GetDefaultCreater()->GetColorSpace(&color_space);
-    ASSERT(SUCCEEDED(hr));
     if (color_space==XY_CS_ARGB_F)
         XyBitmap::FlipAlphaValue(tmp->bits, tmp->w, tmp->h, tmp->pitch);
 #ifdef XY_DBG_SHOW_BITMAP_BOX_IN_COLOR
@@ -714,9 +704,10 @@ void GroupedDrawItems::DrawDirect(XyBitmap* bitmap)
     }
 }
 
-void GroupedDrawItems::CreateHashKey(GroupedDrawItemsHashKey *key)
+size_t GroupedDrawItems::GetBitmapId(XyColorSpace color_space)
 {
-    ASSERT(key);
+    auto* key = DEBUG_NEW GroupedDrawItemsHashKey();
+    key->m_color_space = color_space;
     key->m_clip_rect = clip_rect;
     GroupedDrawItemsHashKey::Keys *inner_key = DEBUG_NEW GroupedDrawItemsHashKey::Keys();
     ASSERT(inner_key);
@@ -728,4 +719,5 @@ void GroupedDrawItems::CreateHashKey(GroupedDrawItemsHashKey *key)
         inner_key->GetAt(i) = draw_item_list.GetNext(pos)->GetHashKey();
     }
     key->UpdateHashValue();
+    return XyFwGroupedDrawItemsHashKey(key).GetId();
 }

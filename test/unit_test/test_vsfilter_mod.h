@@ -492,6 +492,46 @@ static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
     return BitmapPixels(frame, 0, bounds);
 }
 
+TEST(VsFilterModTest, BitmapCacheDistinguishesAlphaFormats)
+{
+    ScopedColorSpace color_space;
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer.SetVsFilterCompatibilityMode(mode);
+        const CSize size(320, 180);
+        const CRect rect(0, 0, size.cx, size.cy);
+        renderer.m_dstScreenSize = size;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\an7\\pos(40,40)\\bord0\\shad0\\1a&H40&\\p1}m 0 0 l 20 0 20 20 0 20", true, 0, 1000);
+        renderer.Sort();
+
+        auto draw = [&](int format, ULONGLONG& id) {
+            CComPtr<IXySubRenderFrame> frame;
+            EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, 1000000, 25));
+            if (frame) EXPECT_EQ(S_OK, frame->GetBitmap(0, &id, nullptr, nullptr, nullptr, nullptr));
+            return frame;
+        };
+        ULONGLONG first_id = 0, flipped_id = 0, restored_id = 0;
+        auto first = draw(MSP_RGBA, first_id);
+        const auto pixels = SingleBitmapPixels(first);
+        ASSERT_FALSE(pixels.empty());
+        auto flipped = draw(MSP_RGBA_F, flipped_id);
+        auto expected = pixels;
+        for (size_t i = 3; i < expected.size(); i += 4) expected[i] ^= 0xff;
+        EXPECT_NE(first_id, flipped_id);
+        EXPECT_EQ(expected, SingleBitmapPixels(flipped));
+
+        auto restored = draw(MSP_RGBA, restored_id);
+        EXPECT_EQ(first_id, restored_id);
+        EXPECT_EQ(pixels, SingleBitmapPixels(restored));
+        EXPECT_EQ(pixels, SingleBitmapPixels(first));
+        EXPECT_EQ(expected, SingleBitmapPixels(flipped));
+    }
+}
+
 TEST(VsFilterModTest, ModEffectsRemainLiveAcrossStyleResetsAndRewind)
 {
     CCritSec lock;
