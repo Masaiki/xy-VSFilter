@@ -777,6 +777,62 @@ TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)
     EXPECT_EQ(original, SingleBitmapPixels(held));
 }
 
+static void CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VsFilterCompatibilityMode mode)
+{
+    SCOPED_TRACE(mode);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(mode);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    // Two overlapping boxes need three bands; a box touching a taller one
+    // shares its first band. The later blue box covers the red one.
+    renderer.Add(L"{\\an7\\pos(10,10)\\bord0\\shad0\\1c&H0000FF&\\p1}m 0 0 l 40 0 40 20 0 20", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(30,20)\\bord0\\shad0\\1c&HFF0000&\\p1}m 0 0 l 40 0 40 20 0 20", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(100,10)\\bord0\\shad0\\p1}m 0 0 l 20 0 20 30 0 30", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(120,10)\\bord0\\shad0\\p1}m 0 0 l 10 0 10 10 0 10", true, 0, 1000);
+    renderer.Sort();
+    CComPtr<IXySubRenderFrame> frame;
+    ASSERT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, 100 * 10000LL, 25));
+    int count = 0;
+    ASSERT_EQ(S_OK, frame->GetBitmapCount(&count));
+    ASSERT_EQ(5, count);
+    struct Bitmap { CRect bounds; std::vector<BYTE> pixels; };
+    std::vector<Bitmap> bitmaps(count);
+    for (int i = 0; i < count; ++i) bitmaps[i].pixels = BitmapPixels(frame, i, bitmaps[i].bounds);
+    auto pixel = [&](int x, int y) {
+        for (const auto& b : bitmaps) {
+            if (b.bounds.PtInRect(CPoint(x, y))) {
+                const BYTE* p = &b.pixels[((y - b.bounds.top) * b.bounds.Width() + x - b.bounds.left) * 4];
+                return std::vector<BYTE>(p, p + 4);
+            }
+        }
+        return std::vector<BYTE>();
+    };
+    for (int i = 0; i < count; ++i) {
+        for (int j = i + 1; j < count; ++j) {
+            const CRect &a = bitmaps[i].bounds, &b = bitmaps[j].bounds;
+            EXPECT_TRUE(a.top < b.top || (a.top == b.top && a.left < b.left)) << i << " " << j;
+            CRect overlap;
+            EXPECT_FALSE(overlap.IntersectRect(a, b)) << i << " " << j;
+        }
+    }
+    const auto overlap = pixel(40, 25);
+    ASSERT_FALSE(overlap.empty());
+    EXPECT_EQ(pixel(60, 25), overlap);
+    EXPECT_NE(pixel(15, 25), overlap);
+    EXPECT_EQ(pixel(110, 15), pixel(125, 15));
+}
+
+TEST(VsFilterModTest, DirtyRectsSplitIntoOrderedDisjointBitmaps)
+{
+    CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VSFILTER_COMPATIBILITY_XY);
+    CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VSFILTER_COMPATIBILITY_MOD);
+}
+
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
 {
     CCritSec lock;

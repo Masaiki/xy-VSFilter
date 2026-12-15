@@ -84,7 +84,9 @@ public:
     CAtlList<SharedPtrDrawItem> draw_item_list;
     CRectCoor2 clip_rect;
 public:
-    void Draw(SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num);
+    // Returns true for a new bitmap that Render must fill before use.
+    bool Lookup(SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num);
+    void Render(XyBitmap* bitmap);
     void DrawDirect(XyBitmap* bitmap);
 
     void CreateHashKey(GroupedDrawItemsHashKey *key);
