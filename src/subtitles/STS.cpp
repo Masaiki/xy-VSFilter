@@ -2994,10 +2994,13 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
 {
     if (!m_legacy_events_deferred) return;
-    // Try once. A missing file would otherwise be reopened on every lookup.
+    // CreateSegments also requests legacy events. Clear the flag before parsing.
     m_legacy_events_deferred = false;
-    CWebTextFile f(CTextFile::UTF8);
-    if (!f.Open(m_path) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
+    // A later backend switch must see the exact file that libass opened.
+    size_t size;
+    const char* source = m_ass_context.FileSource(size);
+    CTextFile f(CTextFile::UTF8);
+    if (!f.OpenMemory(source, size) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
         m_entries.RemoveAll();
         XY_LOG_ERROR("Failed to read deferred subtitle events");
         return;

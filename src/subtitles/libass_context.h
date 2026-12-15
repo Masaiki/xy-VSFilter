@@ -41,6 +41,12 @@ struct ASS_Context
     ASS_Image* RenderFrame(long long time, int* changed);
     void LoadASSFont(IPin *pPin, IFilterGraph *pGraph);
     void UnloadASS();
+    // Valid until the track is replaced or unloaded. Style changes reuse these bytes.
+    const char* FileSource(size_t& size) const
+    {
+        size = m_source_size;
+        return m_streaming ? nullptr : m_source.get();
+    }
     bool HasEvents() const { return m_assloaded && m_track && m_track->n_events > 0; }
 private:
     // The enclosing subtitle owns the style.

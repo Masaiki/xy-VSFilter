@@ -707,6 +707,56 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
 }
 
+TEST(LibassRegressionUtilityTest, MemorySourcePreservesBomOffsetsAndEncodingFallback)
+{
+    CTextFile input(CTextFile::UTF8);
+    const char utf16[] = {char(0xff), char(0xfe), 'a', 0, '\n', 0, 'b', 0, '\n', 0};
+    ASSERT_TRUE(input.OpenMemory(utf16, sizeof(utf16)));
+    EXPECT_EQ(CTextFile::LE16, input.GetEncoding());
+    EXPECT_EQ(8u, input.GetLength());
+    CStringW line;
+    ASSERT_TRUE(input.ReadString(line));
+    EXPECT_TRUE(line == L"a");
+    EXPECT_EQ(4u, input.GetPosition());
+    ASSERT_EQ(0u, input.Seek(0, CFile::begin));
+    ASSERT_TRUE(input.ReadString(line));
+    EXPECT_TRUE(line == L"a");
+
+    // A no-BOM line containing a non-UTF-8 byte must be reread from its start.
+    const char legacy[] = "first\nabc\xff\n";
+    ASSERT_TRUE(input.OpenMemory(legacy, sizeof(legacy) - 1));
+    ASSERT_TRUE(input.ReadString(line));
+    EXPECT_TRUE(line == L"first");
+    ASSERT_TRUE(input.ReadString(line));
+    EXPECT_EQ(CTextFile::DEFAULT_ENCODING, input.GetEncoding());
+    EXPECT_TRUE(line == L"abc\x00ff");
+}
+
+TEST_F(LibassRegressionTest, DeferredEventsUseOriginalSourceAfterFileRemoval)
+{
+    wchar_t folder[MAX_PATH], temp[MAX_PATH];
+    ASSERT_NE(0u, GetTempPathW(MAX_PATH, folder));
+    ASSERT_NE(0u, GetTempFileNameW(folder, L"xyr", 0, temp));
+    CStringW path = CStringW(temp) + L".ass";
+    ASSERT_TRUE(DeleteFileW(temp));
+    ASSERT_TRUE(CopyFileW(kFixturePath, path, TRUE));
+
+    CRenderedTextSubtitle file(&lock_);
+    file.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+    const bool opened = file.Open(path, DEFAULT_CHARSET);
+    ASSERT_TRUE(DeleteFileW(path));
+    ASSERT_TRUE(opened);
+    ASSERT_TRUE(file.m_ass_context.HasEvents());
+    file.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const auto* actual = file.SearchSubs(1500, kFps);
+    const auto* expected = subtitle_->SearchSubs(1500, kFps);
+    ASSERT_TRUE(actual != nullptr);
+    ASSERT_TRUE(expected != nullptr);
+    ASSERT_EQ(expected->subs.GetCount(), actual->subs.GetCount());
+    for (size_t i = 0; i < expected->subs.GetCount(); ++i)
+        EXPECT_TRUE(subtitle_->GetStrW(expected->subs[i], true) == file.GetStrW(actual->subs[i], true));
+}
+
 TEST_F(LibassRegressionTest, FileAndMemoryInputsProvideTheSameLegacyEvents)
 {
     CRenderedTextSubtitle file(&lock_);

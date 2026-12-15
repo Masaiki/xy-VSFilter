@@ -21,6 +21,7 @@
 
 #include "stdafx.h"
 
+#include <algorithm>
 #include <atlbase.h>
 #include <afxinet.h>
 
@@ -42,15 +43,41 @@ bool CTextFile::Open(LPCTSTR lpszFileName)
 		return false;
 	}
 
+	m_memory = nullptr;
+	if (InitRead()) return true;
+	Close();
+	return false;
+}
+
+bool CTextFile::OpenMemory(const char* data, size_t size)
+{
+	if (!data) return false;
+	m_memory = data;
+	m_memorySize = size;
+	m_memoryPos = 0;
+	return InitRead();
+}
+
+size_t CTextFile::ReadBytes(void* dst, size_t count)
+{
+	if (!m_memory) return Read(dst, static_cast<UINT>(count));
+	count = (std::min)(count, m_memorySize - m_memoryPos);
+	memcpy(dst, m_memory + m_memoryPos, count);
+	m_memoryPos += count;
+	return count;
+}
+
+bool CTextFile::InitRead()
+{
 	m_encoding = m_defaultencoding;
 	m_offset = 0;
-	m_bufferCount = false;
+	m_bufferPos = m_bufferCount = 0;
 
-	if(__super::GetLength() >= 2)
+	if(GetLength() >= 2)
 	{
 		WORD w;
-		if(sizeof(w) != Read(&w, sizeof(w)))
-			return Close(), false;
+		if(sizeof(w) != ReadBytes(&w, sizeof(w)))
+			return false;
 
 		if(w == 0xfeff)
 		{
@@ -62,11 +89,11 @@ bool CTextFile::Open(LPCTSTR lpszFileName)
 			m_encoding = BE16;
 			m_offset = 2;
 		}
-		else if(w == 0xbbef && __super::GetLength() >= 3)
+		else if(w == 0xbbef && GetLength() >= 3)
 		{
 			BYTE b;
-			if(sizeof(b) != Read(&b, sizeof(b)))
-				return Close(), false;
+			if(sizeof(b) != ReadBytes(&b, sizeof(b)))
+				return false;
 
 			if(b == 0xbf)
 			{
@@ -88,6 +115,7 @@ bool CTextFile::Save(LPCTSTR lpszFileName, enc e)
 	if(!__super::Open(lpszFileName, modeCreate|modeWrite|shareDenyWrite|(e==DEFAULT_ENCODING?typeText:typeBinary)))
 		return(false);
 
+	m_memory = nullptr;
 	if(e == UTF8)
 	{
 		BYTE b[3] = {0xef,0xbb,0xbf};
@@ -136,12 +164,13 @@ CString CTextFile::GetFilePath() const
 
 ULONGLONG CTextFile::GetPosition() const
 {
-	return (__super::GetPosition() - m_offset - (m_bufferCount ? m_bufferCount - m_bufferPos : 0));
+	const auto pos = m_memory ? m_memoryPos : __super::GetPosition();
+	return pos - m_offset - (m_bufferCount ? m_bufferCount - m_bufferPos : 0);
 }
 
 ULONGLONG CTextFile::GetLength() const
 {
-	return (__super::GetLength() - m_offset);
+	return (m_memory ? m_memorySize : __super::GetLength()) - m_offset;
 }
 
 ULONGLONG CTextFile::Seek(LONGLONG lOff, UINT nFrom)
@@ -159,7 +188,12 @@ ULONGLONG CTextFile::Seek(LONGLONG lOff, UINT nFrom)
 
 	lOff = max((LONGLONG)min((ULONGLONG)lOff, len), 0ll) + m_offset;
 
-	pos = __super::Seek(lOff, begin) - m_offset;
+	if (m_memory) {
+		m_memoryPos = static_cast<size_t>(lOff);
+		pos = m_memoryPos - m_offset;
+	} else {
+		pos = __super::Seek(lOff, begin) - m_offset;
+	}
 	m_bufferCount = 0;
 
 	return pos;
@@ -200,7 +234,7 @@ bool CTextFile::ReadLine() {
 
 	while (true) {
 		if (m_bufferPos >= m_bufferCount) {
-			m_bufferCount = Read(m_readbuffer, sizeof(m_readbuffer));
+			m_bufferCount = ReadBytes(m_readbuffer, sizeof(m_readbuffer));
 			if (!m_bufferCount) return true;
 			m_bufferPos = 0;
 		}
@@ -222,7 +256,7 @@ bool CTextFile::ReadLine() {
 		if (c == CHARERR_NEED_MORE) {
 			size_t count = m_bufferCount - m_bufferPos;
 			memmove(m_readbuffer, m_readbuffer + m_bufferPos, count);
-			m_bufferCount = count + Read(m_readbuffer + count, sizeof(m_readbuffer) - count);
+			m_bufferCount = count + ReadBytes(m_readbuffer + count, sizeof(m_readbuffer) - count);
 			m_bufferPos = 0;
 			if (m_bufferCount == count) return true;
 			continue;
