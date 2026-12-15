@@ -1405,7 +1405,9 @@ HRESULT CDirectVobSubFilter2::CheckInputType(const CMediaType* mtIn)
 HRESULT CDirectVobSubFilter2::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePin)
 {
     HRESULT hr = __super::CompleteConnect(dir, pReceivePin);
-    if (SUCCEEDED(hr) && dir == PINDIR_INPUT) {
+    // CBaseVideoOutputPin calls this after its allocator negotiation, so the decoder -> DirectVobSub ->
+    // renderer chain is complete here and will not be rolled back by the output connection.
+    if (SUCCEEDED(hr) && dir == PINDIR_OUTPUT) {
         ConnectPotPlayerSubtitlePins();
     }
     return hr;
@@ -1438,6 +1440,38 @@ bool CDirectVobSubFilter2::IsAppBlackListed()
     }
 
     return false;
+}
+
+static bool IsPotPlayerProcess()
+{
+    // theApp.m_AppName comes from STARTUPINFO::lpTitle, which is the shortcut name when the player
+    // is started from a shortcut, so use the executable path instead.
+    WCHAR path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len == MAX_PATH) {
+        return false;
+    }
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
+}
+
+static bool IsSubtitleOutputPin(IPin* pPin)
+{
+    PIN_DIRECTION dir;
+    if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT) {
+        return false;
+    }
+    bool is_subtitle = false;
+    BeginEnumMediaTypes(pPin, pEM, pmt)
+    {
+        if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
+            is_subtitle = true;
+            break;
+        }
+    }
+    EndEnumMediaTypes(pmt)
+    return is_subtitle;
 }
 
 bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
@@ -1481,6 +1515,26 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
         }
         EndEnumPins
 	}
+
+    // The known source filter list only has PotPlayer's MKV source, and an existing user's list is
+    // persisted in the registry, so detect embedded subtitles of PotPlayer's other built-in splitters
+    // (MP4, MPEG-TS, ...) by their subtitle output pins.
+    if (!fRet && m_fEmbeddedLoad && IsPotPlayerProcess())
+    {
+        BeginEnumFilters(pGraph, pEF, pBF)
+        {
+            BeginEnumPins(pBF, pEP, pPin)
+            {
+                if (IsSubtitleOutputPin(pPin)) {
+                    fRet = true;
+                    break;
+                }
+            }
+            EndEnumPins
+            if (fRet) break;
+        }
+        EndEnumFilters
+    }
 
 	// find file name
 
@@ -1536,25 +1590,11 @@ void CDirectVobSubFilter2::GetRidOfInternalScriptRenderer()
 	}
 }
 
-static bool IsPotPlayerProcess()
-{
-    // theApp.m_AppName comes from STARTUPINFO::lpTitle, which is the shortcut name when the player
-    // is started from a shortcut, so use the executable path instead.
-    WCHAR path[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (len == 0 || len == MAX_PATH) {
-        return false;
-    }
-    const WCHAR* name = wcsrchr(path, L'\\');
-    name = name ? name + 1 : path;
-    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
-}
-
 // PotPlayer's built-in splitters expose embedded subtitles on output pins. With a third-party video
 // decoder PotPlayer connects those pins to DirectVobSub after building the video chain, but with its
 // built-in video codec it leaves them unconnected and renders the subtitles itself, so DirectVobSub
-// never receives them (issue #38). Connect the pins that have no other consumer, which gives the
-// same graph PotPlayer builds with a third-party decoder.
+// never receives them (issue #38). Connect the pins that have no other consumer once the video chain
+// is complete, which gives the same graph PotPlayer builds with a third-party decoder.
 void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
 {
     int level;
@@ -1568,27 +1608,22 @@ void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
     {
         BeginEnumPins(pBF, pEP, pPin)
         {
-            PIN_DIRECTION dir;
             CComPtr<IPin> pPinTo;
-            if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT || SUCCEEDED(pPin->ConnectedTo(&pPinTo))) {
+            if (!IsSubtitleOutputPin(pPin) || SUCCEEDED(pPin->ConnectedTo(&pPinTo))) {
                 continue;
             }
 
-            bool is_subtitle = false;
-            BeginEnumMediaTypes(pPin, pEM, pmt)
-            {
-                if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
-                    is_subtitle = true;
-                    break;
+            // AddSubStream keeps at least one text input pin free, but after a disconnect it is not
+            // necessarily the last one.
+            CTextInputPin* pFreeInput = NULL;
+            for (size_t i = 0; i < m_pTextInput.GetCount() && !pFreeInput; i++) {
+                if (!m_pTextInput[i]->IsConnected()) {
+                    pFreeInput = m_pTextInput[i];
                 }
             }
-            EndEnumMediaTypes(pmt)
-
-            if (is_subtitle) {
-                // AddSubStream keeps the last text input pin unconnected for the next stream.
-                HRESULT hr = m_pGraph->ConnectDirect(pPin, m_pTextInput[m_pTextInput.GetCount() - 1], NULL);
-                XY_LOG_INFO("Connect PotPlayer subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
-            }
+            ASSERT(pFreeInput);
+            HRESULT hr = m_pGraph->ConnectDirect(pPin, pFreeInput, NULL);
+            XY_LOG_INFO("Connect PotPlayer subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
         }
         EndEnumPins
     }
