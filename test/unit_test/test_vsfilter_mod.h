@@ -452,6 +452,90 @@ TEST(VsFilterModTest, TextLayoutSurvivesPaintChangesButTracksNewMetrics)
     EXPECT_DOUBLE_EQ(100, FindTextWord(parse(200), 0)->m_style.get().fontScaleX);
 }
 
+static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
+{
+    std::vector<BYTE> data;
+    int count = 0;
+    if (!frame || FAILED(frame->GetBitmapCount(&count)) || count != 1) return data;
+    POINT p;
+    SIZE sz;
+    LPCVOID bits;
+    int pitch;
+    if (FAILED(frame->GetBitmap(0, nullptr, &p, &sz, &bits, &pitch))) return data;
+    for (int y = 0; y < sz.cy; ++y) {
+        const BYTE* row = static_cast<const BYTE*>(bits) + y * pitch;
+        data.insert(data.end(), row, row + sz.cx * 4);
+    }
+    return data;
+}
+
+TEST(VsFilterModTest, SpacedPathPublishesOnlyAfterResuming)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    STSStyle style;
+    style.fontName = L"Arial";
+    style.fontSize = 96;
+    style.fontSpacing = 8;
+    CText::PendingPath pending;
+    pending.text = boost::make_shared<CText>(FwSTSStyle(style), CStringW(L"Spaced"), 0, 0, 0);
+    pending.path = boost::make_shared<PathData>();
+    PathDataCacheKey key(*pending.text);
+    key.UpdateHashValue();
+    auto* cache = CacheManager::GetPathDataMruCache();
+    cache->RemoveAll();
+
+    using Clock = std::chrono::steady_clock;
+    pending.PrepareUntil(Clock::now());
+    ASSERT_TRUE(pending.text != nullptr);
+    EXPECT_FALSE(cache->Lookup(key));
+    pending.PrepareUntil((Clock::time_point::max)());
+    EXPECT_TRUE(pending.text == nullptr);
+    EXPECT_TRUE(cache->Lookup(key));
+}
+
+TEST(VsFilterModTest, DenseLookaheadMatchesColdDrawOnEntry)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an7\\pos(20,50)\\fsp3}Spaced", true, 1000, 2000);
+    for (int i = 0; i < 512; ++i) {
+        CStringW text;
+        text.Format(L"{\\an7\\pos(%d,12)\\bord0\\shad0\\p1}m 0 0 l 4 0 4 4 0 4", 10 + i % 240);
+        renderer.Add(text, true, 1000, 2000);
+    }
+    renderer.Sort();
+    auto render = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_HRESULT_SUCCEEDED(renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto* paths = CacheManager::GetPathDataMruCache();
+    paths->RemoveAll();
+    for (int ms = 0; ms < 1000; ms += 40)
+        EXPECT_TRUE(render(ms) == NULL);
+
+    // Inspect the actual text key before drawing can populate the path cache.
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(1000 * 10000LL, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    auto word = FindTextWord(lines.GetHead().s, 0);
+    ASSERT_TRUE(word != nullptr);
+    ASSERT_TRUE(dynamic_cast<CText*>(word.get()) != nullptr);
+    PathDataCacheKey key(*word);
+    key.UpdateHashValue();
+    EXPECT_TRUE(paths->Lookup(key));
+    const auto warm = SingleBitmapPixels(render(1000));
+    ASSERT_FALSE(warm.empty());
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    EXPECT_EQ(warm, SingleBitmapPixels(render(1000)));
+}
+
 TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)
 {
     CCritSec lock;
@@ -476,37 +560,22 @@ TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)
         EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, ms * 10000LL, 25));
         return frame;
     };
-    auto pixels = [](IXySubRenderFrame* frame) {
-        std::vector<BYTE> data;
-        int count = 0;
-        if (!frame || FAILED(frame->GetBitmapCount(&count)) || count != 1) return data;
-        POINT p;
-        SIZE sz;
-        LPCVOID bits;
-        int pitch;
-        if (FAILED(frame->GetBitmap(0, nullptr, &p, &sz, &bits, &pitch))) return data;
-        for (int y = 0; y < sz.cy; ++y) {
-            const BYTE* row = static_cast<const BYTE*>(bits) + y * pitch;
-            data.insert(data.end(), row, row + sz.cx * 4);
-        }
-        return data;
-    };
     auto held = render(0, MSP_RGBA);
-    const auto original = pixels(held);
+    const auto original = SingleBitmapPixels(held);
     ASSERT_FALSE(original.empty());
     for (int ms : {100, 550, 1000, 450, 200, 900, 0}) {
         SCOPED_TRACE(ms);
         const int format = ms == 200 ? MSP_RGBA_F : MSP_RGBA;
-        const auto warm = pixels(render(ms, format));
+        const auto warm = SingleBitmapPixels(render(ms, format));
         ASSERT_FALSE(warm.empty());
         ASSERT_TRUE(renderer.Init(rect, rect, size));
-        EXPECT_EQ(warm, pixels(render(ms, format)));
+        EXPECT_EQ(warm, SingleBitmapPixels(render(ms, format)));
     }
     renderer.SetStr(0, L"{\\an7\\pos(10,12)\\bord0\\shad0\\1c&HFF0000&\\p1}m 0 0 l 9 0 9 9 0 9", true);
-    const auto edited = pixels(render(0, MSP_RGBA));
+    const auto edited = SingleBitmapPixels(render(0, MSP_RGBA));
     ASSERT_FALSE(edited.empty());
     EXPECT_NE(original, edited);
-    EXPECT_EQ(original, pixels(held));
+    EXPECT_EQ(original, SingleBitmapPixels(held));
 }
 
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)

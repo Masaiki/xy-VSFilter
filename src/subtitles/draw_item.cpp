@@ -309,8 +309,8 @@ struct CompositeDrawItemEx
 
 
 typedef CAtlList<CompositeDrawItemEx*> PCompositeDrawItemExList;
-typedef CAtlArray<CompositeDrawItemEx> CompositeDrawItemExVec;
-typedef CAtlArray<CompositeDrawItemExVec> CompositeDrawItemExTree;
+typedef std::vector<CompositeDrawItemEx> CompositeDrawItemExVec;
+typedef std::vector<CompositeDrawItemExVec> CompositeDrawItemExTree;
 
 typedef ::boost::shared_ptr<PCompositeDrawItemExList> SharedPCompositeDrawItemExList;
 
@@ -366,11 +366,9 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
                 item->otherRects.push_back(id);
         }
     }
-    for (unsigned i = 0; i < tree.GetCount(); ++i) {
-        CompositeDrawItemExVec& items = tree[i];
+    for (auto& items : tree) {
         for (int layer = 0; layer < 3; ++layer) {
-            for (unsigned j = 0; j < items.GetCount(); ++j) {
-                CompositeDrawItemEx& item = items[j];
+            for (auto& item : items) {
                 SharedPtrDrawItem* draw = layer == 0 ? &item.item->shadow
                     : layer == 1 ? &item.item->outline : &item.item->body;
                 if (!*draw) continue;
@@ -446,19 +444,19 @@ void CreateDrawItemExTree( CompositeDrawItemListList& input,
     ASSERT(out_draw_item_ex_tree!=NULL && out_rect_ex_list!=NULL);
 
     int list_count = input.GetCount();
-    out_draw_item_ex_tree->SetCount(list_count);
+    out_draw_item_ex_tree->resize(list_count);
     POSITION list_pos = input.GetHeadPosition();
     for (int list_id=0;list_id<list_count;list_id++)
     {
         CompositeDrawItemList& compDrawItemList = input.GetNext(list_pos);
         int count = compDrawItemList.GetCount();
-        CompositeDrawItemExVec& out_draw_item_exs = out_draw_item_ex_tree->GetAt(list_id);
-        out_draw_item_exs.SetCount(count);
+        CompositeDrawItemExVec& out_draw_item_exs = (*out_draw_item_ex_tree)[list_id];
+        out_draw_item_exs.resize(count);
         POSITION item_pos = compDrawItemList.GetHeadPosition();
         for (int item_id=0; item_id<count; item_id++ )
         {
             CompositeDrawItem& comp_draw_item = compDrawItemList.GetNext(item_pos);
-            CompositeDrawItemEx& comp_draw_item_ex = out_draw_item_exs.GetAt(item_id);
+            CompositeDrawItemEx& comp_draw_item_ex = out_draw_item_exs[item_id];
             comp_draw_item_ex.item = &comp_draw_item;
 
             XyRectEx &rect_ex = out_rect_ex_list->GetAt(out_rect_ex_list->AddTail());
