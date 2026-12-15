@@ -5781,7 +5781,6 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     // The renderer keeps its last frame. Alternate two sets of canvases and
     // never write through a bitmap still owned by a consumer.
     cache.config = cfg;
-    cache.imageCount = 0;
     cache.current.swap(cache.previous);
     auto newFrame = [&](UINT count) {
         cache.current.resize(count);
@@ -5801,7 +5800,6 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     const XyColorSpace color_space = cfg.xy_color_space;
     if (max_bitmap_count > 1) {
         const std::vector<LibassTile> tiles = CollectLibassTiles(img, color_space);
-        cache.imageCount = tiles.size();
         std::vector<LibassComponent> components = FindOverlapComponents(tiles);
         MergeComponentsToLimit(components, static_cast<size_t>(max_bitmap_count));
 
@@ -5826,7 +5824,6 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
 
     RECT clip_rect = {};
     for (auto i = img; i != nullptr; i = i->next) {
-        ++cache.imageCount;
         RECT rect1 = clip_rect;
         RECT rect2 = { i->dst_x, i->dst_y, i->dst_x + i->w, i->dst_y + i->h };
         UnionRect(&clip_rect, &rect1, &rect2);

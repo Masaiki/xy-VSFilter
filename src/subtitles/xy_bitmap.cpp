@@ -65,7 +65,10 @@ void XyBitmap::Reset(const CRect& target_rect, MemLayout layout, bool inverted_a
     pitch = w16 * bytes_per_pixel;
     const size_t size = size_t(w16) * h * 4;
     const int shift = (x * bytes_per_pixel) & 15;
-    if (!bits || capacity < size || (reinterpret_cast<uintptr_t>(bits) & 15) != shift)
+    // Keep headroom for small animation changes, but release a full-frame
+    // allocation when the slot returns to a much smaller subtitle.
+    if (!bits || capacity < size || capacity / 4 > size ||
+        (reinterpret_cast<uintptr_t>(bits) & 15) != shift)
     {
         xy_free(bits);
         bits = xy_malloc(size, shift);

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "xy_malloc.h"
 #include "xy_bitmap.h"
 
 namespace
@@ -346,6 +347,33 @@ namespace
     }
 }
 
+TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
+{
+    const CRect full(0, 0, 3840, 2160);
+    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, full, full);
+    BYTE mask[4] = {255, 255, 255, 255};
+    ASS_Image first = {};
+    first.w = first.h = first.stride = 2;
+    first.bitmap = mask;
+    ASS_Image last = first;
+    first.next = &last;
+    AssBitmapCache cache;
+    auto render = [&](int w, int h) {
+        last.dst_x = w - 2;
+        last.dst_y = h - 2;
+        CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&first, cfg, 1, cache);
+        EXPECT_EQ(1, BitmapCount(frame));
+    };
+
+    const size_t before = g_xy_malloc_used_size.load();
+    for (int i = 0; i < 2; ++i) render(3840, 2160);
+    const size_t peak = g_xy_malloc_used_size.load() - before;
+    for (int i = 0; i < 2; ++i) render(640, 64);
+    const size_t retained = g_xy_malloc_used_size.load() - before;
+    EXPECT_GE(peak, 2u * 3840 * 2160 * 4);
+    EXPECT_EQ(2u * 640 * 64 * 4, retained) << "Peak allocation was " << peak;
+}
+
 TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
 {
     for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
@@ -401,20 +429,17 @@ TEST_F(LibassBitmapTest, CachedOutputTracksFormatBitmapLimitAndRewind)
     ASSERT_TRUE(held != NULL);
     EXPECT_EQ(1, BitmapCount(held));
     const auto original = FlattenFrame(held).bytes;
-    const auto images = subtitle_->LastLibassImageCount();
-    EXPECT_GT(images, 1u);
     auto split = request(25000000, MSP_RGBA, 16);
     ASSERT_TRUE(split != NULL);
     EXPECT_GT(BitmapCount(split), 1);
-    EXPECT_EQ(images, subtitle_->LastLibassImageCount());
     EXPECT_EQ(original, FlattenFrame(split).bytes);
     auto flipped = request(25000000, MSP_RGBA_F, 16);
     ASSERT_TRUE(flipped != NULL);
     ExpectColorSpace(flipped, XY_CS_ARGB_F);
+    EXPECT_EQ(BitmapCount(split), BitmapCount(flipped));
     auto empty = request(70000000, MSP_RGBA_F, 16);
     ASSERT_TRUE(empty != NULL);
     EXPECT_EQ(0, BitmapCount(empty));
-    EXPECT_EQ(0u, subtitle_->LastLibassImageCount());
     auto rewind = request(25000000, MSP_RGBA, 16);
     ASSERT_TRUE(rewind != NULL);
     EXPECT_EQ(original, FlattenFrame(rewind).bytes);

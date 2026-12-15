@@ -410,7 +410,6 @@ struct AssBitmapCache
 {
     std::vector<boost::shared_ptr<XyBitmap>> current, previous;
     XySubRenderFrameConfig config{};
-    size_t imageCount = 0;
 };
 
 XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
@@ -658,7 +657,6 @@ public:
         const CSubtitle2& sub2, 
         CompositeDrawItemList* compDrawItemList /*output*/);
     STDMETHODIMP_(bool) IsColorTypeSupported(int type);
-    size_t LastLibassImageCount() const { return m_ass_bitmaps.imageCount; }
     STDMETHODIMP_(bool) IsMovable();
     STDMETHODIMP_(bool) IsSimple();
 
