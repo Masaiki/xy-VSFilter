@@ -259,7 +259,7 @@ public:
         double target_scale_x, double target_scale_y, 
         SharedPtrOverlay output_overlay );
 
-    static void DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
+    static CRect DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
                           CPoint p, DWORD color, bool body, bool border);
 
     static SharedPtrByte CompositeAlphaMask(const SharedPtrOverlay& overlay, const CRect& clipRect, 

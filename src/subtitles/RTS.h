@@ -63,7 +63,6 @@ typedef CAtlList<CompositeDrawItem> CompositeDrawItemList;
 typedef CAtlList<CompositeDrawItemList> CompositeDrawItemListList;
 
 class CWord;
-typedef CWord* PCWord;
 typedef ::boost::shared_ptr<CWord> SharedPtrCWord;
 typedef ::boost::shared_ptr<CPolygon> SharedPtrCPolygon;
 
@@ -78,7 +77,7 @@ class CWord
     bool NeedTransform() { return NeedTransform(m_style.get()); }
     bool NeedTransform(const STSStyle& style);
     void Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
-    void TransformMod   (PathData* path_data, const CPointCoor2& org);
+    void TransformMod(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
 //  void Transform_C    (PathData* path_data, const CPointCoor2 &org );
 //  void Transform_SSE2 (PathData* path_data, const CPointCoor2 &org );
     bool CreateOpaqueBox();
@@ -109,7 +108,6 @@ public:
         SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
     };
     SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch);
-    static void PaintFromOverlay   (const CPointCoor2& p, const CPointCoor2& trans_org2, OverlayKey &subpixel_variance_key, SharedPtrOverlay& overlay);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
     bool PaintFromPathData         (const CPointCoor2& psub, const CPointCoor2& trans_org, const PathData& path_data, const OverlayKey& key, SharedPtrOverlay* overlay );
@@ -139,7 +137,7 @@ public:
     friend class PathDataCacheKey;
     friend class ClipperTraits;
     friend class ClipperAlphaMaskCacheKey;
-    friend class CWordPaintMachine;
+    friend class OverlayPaintMachine;
     friend class CWordPaintResultKey;
     friend class CClipper;
 };
@@ -290,14 +288,13 @@ public:
     virtual ~CLine();
 
     void Compact();
-    void SetUniformStyle(const FwSTSStyle& style);
+    void SetUniformStyle(const FwSTSStyle& style, const SharedPtrConstModStyleState& mod);
 
     SharedPtrCWord SingleWord() const { return GetCount() == 1 ? GetHead() : SharedPtrCWord(); }
-    int GetWordCount();
     void AddWord2Tail(SharedPtrCWord words);
     bool IsEmpty();
 
-    CRectCoor2 PaintAll(CompositeDrawItemList* output, const CRectCoor2& clipRect,
+    void PaintAll(CompositeDrawItemList* output, const CRectCoor2& clipRect,
         const CPointCoor2& margin,
         const SharedPtrCClipperPaintMachine &clipper,
         CPoint p, const CPoint& org, const int time, const int alpha, REFERENCE_TIME rt);
@@ -318,6 +315,12 @@ public:
         STSStyle from, to, current;
         int start, end;
         double accel;
+
+        bool RotationChanged(const STSStyle& base) const
+        {
+            return current.fontAngleX != base.fontAngleX || current.fontAngleY != base.fontAngleY ||
+                current.fontAngleZ != base.fontAngleZ;
+        }
     };
     std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     // Relative to the event start. A transform may be dormant for most of an event.
@@ -354,8 +357,10 @@ public:
 
     void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
 
+    bool HasFixedCoverage() const;
+    SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin);
     void MakeLines(CSize size, CRect marginRect);
-    bool UpdatePaint(const FwSTSStyle& style);
+    bool UpdatePaint(const FwSTSStyle& style, const SharedPtrConstModStyleState& mod);
 
     POSITION GetHeadLinePosition();
     CLine* GetNextLine(POSITION& pos);
@@ -598,8 +603,10 @@ private:
     double CalcAnimation(double dst, double src, bool fAnimate);
     COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
+    void NormalizeStyleSpacing(STSStyle& style) const;
 
-    CSubtitle* GetSubtitle(int entry);
+    static bool HasImageTag(const AssTagList& tags);
+    CSubtitle* GetSubtitle(int entry, bool preparing = false);
 
     void ClearUnCachedSubtitle(CSubtitle2List& sub2List);
     void ShrinkCache();

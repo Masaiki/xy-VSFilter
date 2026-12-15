@@ -1152,40 +1152,24 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     }
 
     if (gaussian_blur_strength > 0) {
-        GaussianKernel filter(gaussian_blur_strength);
-        if (output_overlay->mOverlayWidth >= filter.width
-                && output_overlay->mOverlayHeight >= filter.width) {
-            const size_t plane_bytes = static_cast<size_t>(output_overlay->mOverlayPitch)
-                * output_overlay->mOverlayHeight;
-            BYTE* temporary = new BYTE[plane_bytes];
-            if (!temporary) {
-                return false;
-            }
-            SeparableFilterX<1>(blur_plane, temporary,
-                output_overlay->mOverlayWidth, output_overlay->mOverlayHeight,
-                output_overlay->mOverlayPitch, filter.kernel, filter.width, filter.divisor);
-            SeparableFilterY<1>(temporary, blur_plane,
-                output_overlay->mOverlayWidth, output_overlay->mOverlayHeight,
-                output_overlay->mOverlayPitch, filter.kernel, filter.width, filter.divisor);
-            delete [] temporary;
-        }
+        // Adjacent glyphs often share a radius. Keep MOD's integer weights local to each worker.
+        static thread_local GaussianKernel filter(gaussian_blur_strength);
+        if (filter.sigma != gaussian_blur_strength) filter = GaussianKernel(gaussian_blur_strength);
+        // Very large radii can round every integer weight to zero.
+        if (filter.divisor <= 0) return false;
+        ASSERT(copy_offset >= filter.width / 2);
+        filter.Blur(blur_plane, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight,
+            output_overlay->mOverlayPitch, copy_offset);
     }
 
     // VSFilterMod applies an integer number of 3x3 [1 2 1] passes.  Keep the
     // edge pixels unchanged, matching its copy-before-filter behaviour.
+    if (!mod_be || output_overlay->mOverlayWidth < 3 || output_overlay->mOverlayHeight < 3) return true;
+    std::unique_ptr<BYTE[]> temporary(new BYTE[output_bytes]);
     for (int pass = 0; pass < mod_be; ++pass) {
-        if (output_overlay->mOverlayWidth < 3 || output_overlay->mOverlayHeight < 3) {
-            break;
-        }
-        const size_t plane_bytes = static_cast<size_t>(output_overlay->mOverlayPitch)
-            * output_overlay->mOverlayHeight;
-        BYTE* temporary = new BYTE[plane_bytes];
-        if (!temporary) {
-            return false;
-        }
-        memcpy(temporary, blur_plane, plane_bytes);
+        memcpy(temporary.get(), blur_plane, output_bytes);
         for (int row = 1; row < output_overlay->mOverlayHeight - 1; ++row) {
-            const BYTE* source = temporary + row * output_overlay->mOverlayPitch + 1;
+            const BYTE* source = temporary.get() + row * output_overlay->mOverlayPitch + 1;
             BYTE* destination = blur_plane + row * output_overlay->mOverlayPitch + 1;
             for (int column = 1; column < output_overlay->mOverlayWidth - 1;
                     ++column, ++source, ++destination) {
@@ -1200,7 +1184,6 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
                         + source[1 + output_overlay->mOverlayPitch]) >> 4);
             }
         }
-        delete [] temporary;
     }
     return true;
 }
@@ -1998,10 +1981,11 @@ void AlphaBlt8bppSingleAlphaSse2(byte* pY,
 // For CPUID usage in Rasterizer::Draw
 #include "../dsutil/vd.h"
 
-void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
+static void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy, tSpanBuffer& temp)
 {
-    tSpanBuffer temp;
-    temp.reserve(dst.size() + src.size());
+    temp.clear();
+    if (temp.capacity() < dst.size() + src.size())
+        temp.reserve(_MAX(dst.size() + src.size(), temp.capacity() * 2));
     dst.swap(temp);
     tSpanBuffer::iterator itA = temp.begin();
     tSpanBuffer::iterator itAE = temp.end();
@@ -2093,14 +2077,14 @@ void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
 
 // A particle has a single color and no clip mask. Fuse coverage and blending
 // so that even a one-pixel shape does not allocate a temporary alpha plane.
-void Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
+CRect Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
                            CPoint p, DWORD color, bool body, bool border)
 {
-    if (!(color >> 24) || (border && !overlay.mBorder)) return;
+    if ((!body && !border) || (border && !overlay.mBorder)) return CRect(0, 0, 0, 0);
     const int left = (p.x + overlay.mOffsetX + 4) >> 3;
     const int top = (p.y + overlay.mOffsetY + 4) >> 3;
     clip &= CRect(left, top, left + overlay.mOverlayWidth, top + overlay.mOverlayHeight);
-    if (clip.IsRectEmpty()) return;
+    if (clip.IsRectEmpty() || !(color >> 24)) return clip;
     const BYTE* coverage = border ? overlay.mBorder.get() : overlay.mBody.get();
     for (int y = clip.top; y < clip.bottom; ++y)
     {
@@ -2130,6 +2114,7 @@ void Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
             }
         }
     }
+    return clip;
 }
 
 SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, const CRect& clipRect, 
@@ -3690,6 +3675,7 @@ bool ScanLineData2::CreateWidenedRegion(int rx, int ry, bool vsfilter_mod_compat
     mWideOutline.clear();
 
     const tSpanBuffer& out_line = m_scan_line_data->mOutline;
+    tSpanBuffer scratch; // Alternate buffers across offsets instead of allocating for every row.
     if (ry > 0 && vsfilter_mod_compatibility)
     {
         // VSFilterMod widens an outline by applying the integer half-circle
@@ -3701,7 +3687,7 @@ bool ScanLineData2::CreateWidenedRegion(int rx, int ry, bool vsfilter_mod_compat
             const int x = static_cast<int>(
                 0.5f + sqrtf(static_cast<float>(ry * ry - y * y))
                     * static_cast<float>(rx) / static_cast<float>(ry));
-            OverlapRegion(mWideOutline, out_line, x, y);
+            OverlapRegion(mWideOutline, out_line, x, y, scratch);
         }
     }
     else if (ry > 0)
@@ -3712,8 +3698,8 @@ bool ScanLineData2::CreateWidenedRegion(int rx, int ry, bool vsfilter_mod_compat
     else if (ry == 0 && rx > 0)
     {
         // There are artifacts if we don't make at least two overlaps of the line, even at same Y coord
-        OverlapRegion(mWideOutline, out_line, rx, 0);
-        OverlapRegion(mWideOutline, out_line, rx, 0);
+        OverlapRegion(mWideOutline, out_line, rx, 0, scratch);
+        OverlapRegion(mWideOutline, out_line, rx, 0, scratch);
     }
     return true;
 }

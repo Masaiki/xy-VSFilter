@@ -87,18 +87,9 @@ CRectCoor2 DrawItem::Draw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoo
         return ModPaintDraw(bitmap, draw_item, clip_rect);
     }
 
-    // PF 20180411 disable use_addition=true for planar
-    // because bitmap->type == XyBitmap::PLANNA is not supported and
-    // asserts FATAL in AdditionDraw (use case: Avisynth TextSub plugin for YV12)
-    bool PLANAR = (bitmap->type == XyBitmap::PLANNA);
-
-    // VSFilterMod composites each item with the normal alpha path.  The xy
-    // AdditionDraw overlap optimization changes layer ordering/coverage and
-    // must not be reused for MOD compatibility items.
-    return !PLANAR && draw_item.use_addition_draw
-        && !draw_item.vsfilter_mod_compatibility
+    return draw_item.use_addition_draw
         ? AdditionDraw(bitmap, draw_item, clip_rect)
-                                       : AlphaBltDraw(bitmap, draw_item, clip_rect);
+        : AlphaBltDraw(bitmap, draw_item, clip_rect);
 }
 
 CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect )
@@ -107,11 +98,18 @@ CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const 
     SharedPtrGrayImage2 alpha_mask;
     draw_item.clipper->Paint(&alpha_mask);
 
-    SharedPtrOverlay overlay;
     ASSERT(draw_item.overlay_paint_machine);
-    draw_item.overlay_paint_machine->Paint(&overlay);
+    const auto& overlay = draw_item.overlay_paint_machine->Paint();
 
-    const SharedPtrByte& alpha = Rasterizer::CompositeAlphaMask(overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
+    const CRect clip = draw_item.clip_rect & clip_rect;
+    // Avoid a full temporary alpha plane for narrow, solid spans. Wider spans
+    // benefit from the vectorized mask and blend loops below.
+    if (!alpha_mask && draw_item.switchpts[1] == 0xffffffff && bitmap->type == XyBitmap::PACK &&
+        (std::min)(clip.Width(), overlay->mOverlayWidth) <= 32) {
+        return Rasterizer::DrawSolid(*bitmap, *overlay, clip, CPoint(draw_item.xsub, draw_item.ysub),
+            draw_item.switchpts[0], draw_item.fBody, draw_item.fBorder);
+    }
+    const SharedPtrByte& alpha = Rasterizer::CompositeAlphaMask(overlay, clip, alpha_mask.get(),
         draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody, draw_item.fBorder,
         &result);
 
@@ -128,9 +126,8 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     SharedPtrGrayImage2 alpha_mask;
     draw_item.clipper->Paint(&alpha_mask);
 
-    SharedPtrOverlay overlay;
     ASSERT(draw_item.overlay_paint_machine);
-    draw_item.overlay_paint_machine->Paint(&overlay);
+    const auto& overlay = draw_item.overlay_paint_machine->Paint();
 
     const SharedPtrByte& coverage = Rasterizer::CompositeModAlphaMask(
         overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
@@ -232,9 +229,8 @@ CRectCoor2 DrawItem::AdditionDraw( XyBitmap *bitmap, DrawItem& draw_item, const 
     SharedPtrGrayImage2 alpha_mask;
     draw_item.clipper->Paint(&alpha_mask);
 
-    SharedPtrOverlay overlay;
     ASSERT(draw_item.overlay_paint_machine);
-    draw_item.overlay_paint_machine->Paint(&overlay);
+    const auto& overlay = draw_item.overlay_paint_machine->Paint();
 
     const SharedPtrByte& alpha = Rasterizer::CompositeAlphaMask(overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
         draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody, draw_item.fBorder,
@@ -245,12 +241,11 @@ CRectCoor2 DrawItem::AdditionDraw( XyBitmap *bitmap, DrawItem& draw_item, const 
     return result;
 }
 
-DrawItem* DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_paint_machine, const CRect& clipRect,
+SharedPtrDrawItem DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_paint_machine, const CRect& clipRect,
     const SharedPtrCClipperPaintMachine &clipper, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder,
-    const SharedPtrConstModPaintSource& mod_paint_source,
-    bool vsfilter_mod_compatibility )
+    const SharedPtrConstModPaintSource& mod_paint_source )
 {
-    DrawItem* result              = DEBUG_NEW DrawItem();
+    auto result = boost::make_shared<DrawItem>();
     result->overlay_paint_machine = overlay_paint_machine;
     result->clip_rect             = clipRect;
     result->clipper               = clipper;
@@ -260,19 +255,20 @@ DrawItem* DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_
     memcpy(result->switchpts, switchpts, sizeof(result->switchpts));
     result->fBody   = fBody;
     result->fBorder = fBorder;
-    result->vsfilter_mod_compatibility = vsfilter_mod_compatibility;
     result->mod_paint_source = mod_paint_source;
 
     result->use_addition_draw = false;
-
-    result->m_key.reset( DEBUG_NEW DrawItemHashKey(*result) );
-    result->m_key->UpdateHashValue();
 
     return result;
 }
 
 const SharedPtrDrawItemHashKey& DrawItem::GetHashKey()
 {
+    // Clipped items and direct surface draws never enter the bitmap cache.
+    if (!m_key) {
+        m_key = boost::make_shared<DrawItemHashKey>(*this);
+        m_key->UpdateHashValue();
+    }
     return m_key;
 }
 
@@ -344,12 +340,12 @@ void CreateDrawItemExTree( CompositeDrawItemListList& input,
 void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, XyRectExList& rect_ex_list );
 
 static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
-    CAtlArray<GroupedDrawItems>& output)
+    CAtlArray<GroupedDrawItems>& output, bool allowAddition)
 {
     CompositeDrawItemExTree tree;
     XyRectExList rects;
     CreateDrawItemExTree(input, &tree, &rects);
-    DecideDrawMethod(input, rects);
+    if (allowAddition) DecideDrawMethod(input, rects);
     XyRectExList grouped;
     MergeRects(rects, &grouped);
     output.SetCount(grouped.GetCount());
@@ -379,7 +375,7 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
     }
 }
 
-void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList )
+void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList, bool allowAddition )
 {
     if (!output)
     {
@@ -388,7 +384,7 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     *output = NULL;
 
     CAtlArray<GroupedDrawItems> grouped_draw_items;
-    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, allowAddition);
 
     XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
 
@@ -409,7 +405,7 @@ void CompositeDrawItem::DrawDirect(SubPicDesc& target,
     }
 
     CAtlArray<GroupedDrawItems> grouped_draw_items;
-    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, false);
 
     // Draw into the caller's RGB32 surface.  The normal frame path first
     // renders onto an opaque-black premultiplied bitmap and then performs a
