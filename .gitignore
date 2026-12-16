@@ -16,4 +16,4 @@ ipch
 /src/filters/transform/vsfilter/version_in.h
 /test/unit_test/bin
 /.vs
-/msvc
+/vcpkg_installed

@@ -35,17 +35,32 @@ jobs:
             publish: false
 
     steps:
-      - name: Check out pinned sources and submodules
+      - name: Check out sources
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
 
-      - name: Install VSNASM
-        shell: cmd
+      # vcpkg.json pins libass through its builtin-baseline. vcpkg needs the
+      # baseline commit in its own history, so use a full clone rather than
+      # the runner image's copy, which can be older than the baseline.
+      - name: Set up vcpkg
+        shell: pwsh
         run: |
-          git clone https://github.com/ShiftMediaProject/VSNASM.git
-          .\VSNASM\install_script.bat
+          $root = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          git clone --quiet https://github.com/microsoft/vcpkg.git $root
+          & "$root\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed.' }
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          $null = New-Item -ItemType Directory -Path $cache -Force
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ matrix.platform }}-
 
       - name: Install VS2010 Redistributable for VSYASM
         shell: pwsh

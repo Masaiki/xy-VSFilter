@@ -1,0 +1,15 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    libass and its dependencies come from vcpkg in manifest mode (vcpkg.json).
+    Builds install them into vcpkg_installed\ on first use. The static triplets
+    (x86-windows-static, x64-windows-static) match the static CRT selected in
+    Directory.Build.targets.
+  -->
+  <PropertyGroup>
+    <VcpkgRoot Condition="'$(VcpkgRoot)' == ''">$(VCPKG_ROOT)</VcpkgRoot>
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgUseStatic>true</VcpkgUseStatic>
+  </PropertyGroup>
+  <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.props"
+          Condition="'$(VcpkgRoot)' != '' and '$(VcpkgPropsImported)' != 'true'" />
+</Project>

@@ -178,22 +178,32 @@ Review logs for private paths before sharing them.
 ## Building from source
 
 Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell 7.
-Install [VSNASM](https://github.com/ShiftMediaProject/VSNASM) and
-[VSYASM](https://github.com/ShiftMediaProject/VSYASM) using their `install_script.bat`
-scripts as administrator. The [CI workflow](.github/workflows/main.yml) shows the
+Install [VSYASM](https://github.com/ShiftMediaProject/VSYASM) using its `install_script.bat`
+script as administrator. The [CI workflow](.github/workflows/main.yml) shows the
 setup, including the Visual C++ 2010 Redistributable for VSYASM.
 
-Clone with full history, tags, and the pinned submodules. Run the build and
-regression tests from PowerShell 7.
+libass and its dependencies come from [vcpkg](https://github.com/microsoft/vcpkg).
+[vcpkg.json](vcpkg.json) pins their versions, and the build installs them into
+`vcpkg_installed\` on first use. Use a full clone of vcpkg, not a shallow one,
+because the build reads the pinned versions from its Git history. Point the
+`VCPKG_ROOT` environment variable at it, or pass `/p:VcpkgRoot=<path>` to MSBuild.
+
+Clone with full history and tags. Run the build and regression tests from
+PowerShell 7.
 
 ```powershell
-git clone --recurse-submodules https://github.com/Masaiki/xy-VSFilter.git
+git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+$env:VCPKG_ROOT = 'C:\vcpkg'
+
+git clone https://github.com/Masaiki/xy-VSFilter.git
 cd xy-VSFilter
 ./scripts/Run-RegressionTests.ps1 -Configuration Release -Platform x64
 ```
 
-For an existing checkout, run `git submodule update --init --recursive` first.
-The Release build produces both DLLs in `bin\lib_17.0\x64\Release\`. Use
+The first build also compiles libass, FreeType, HarfBuzz, and FriBidi, which
+takes several minutes. The Release build produces both DLLs in
+`bin\lib_17.0\x64\Release\`. Use
 `-Platform Win32` for 32-bit builds. See the [regression test guide](test/unit_test/README.md)
 and [pixel comparison guide](test/pixel_regression/README.md) for details.
 

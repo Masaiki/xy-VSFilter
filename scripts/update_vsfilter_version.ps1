@@ -2,6 +2,7 @@ param(
     [string]$VersionHeader,
     [string]$SolutionDir,
     [string]$Platform,
+    [Parameter(Mandatory)]
     [string]$LibassHeader
 )
 
@@ -73,12 +74,6 @@ function Invoke-Git([string[]]$arguments) {
     }
 }
 
-function Add-IfNotEmpty([System.Collections.Generic.List[string]]$list, [string]$value) {
-    if (-not [string]::IsNullOrWhiteSpace($value) -and -not $list.Contains($value)) {
-        $list.Add($value)
-    }
-}
-
 function Convert-LibassVersionMacro([string]$value) {
     $hex = $value.Trim()
     if ($hex.StartsWith("0x", [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -115,7 +110,6 @@ $minor = Get-ExistingNumber "XY_VSFILTER_VERSION_MINOR" 0
 $patch = Get-ExistingNumber "XY_VSFILTER_VERSION_PATCH" 0
 $commit = Get-ExistingNumber "XY_VSFILTER_VERSION_COMMIT" 0
 $sha1 = Get-ExistingString "XY_VSFILTER_VERSION_COMMIT_SHA1" ""
-$libassVersion = Get-ExistingString "LIBASS_VERSION_STRING" "0.17.4"
 
 $gitSha1 = Invoke-Git @("rev-parse", "HEAD")
 if ($gitSha1) {
@@ -135,19 +129,9 @@ if ($currentRevCount -match '^\d+$' -and $baseRevCount -match '^\d+$') {
     $commit = [int]$currentRevCount - [int]$baseRevCount + 4
 }
 
-$assHeaderCandidates = New-Object 'System.Collections.Generic.List[string]'
-Add-IfNotEmpty $assHeaderCandidates $LibassHeader
-Add-IfNotEmpty $assHeaderCandidates (Join-Path $RepoRoot "SMP\libass\libass\ass.h")
-Add-IfNotEmpty $assHeaderCandidates (Join-Path $RepoRoot "msvc\include\ass\ass.h")
-Add-IfNotEmpty $assHeaderCandidates (Join-Path $RepoRoot "include\ass\ass.h")
-Add-IfNotEmpty $assHeaderCandidates (Join-Path $RepoRoot "src\thirdparty\libass\libass\ass.h")
-
-foreach ($assHeader in $assHeaderCandidates) {
-    $candidateVersion = Get-LibassVersionFromHeader $assHeader
-    if ($candidateVersion) {
-        $libassVersion = $candidateVersion
-        break
-    }
+$libassVersion = Get-LibassVersionFromHeader $LibassHeader
+if (-not $libassVersion) {
+    throw "Cannot read the libass version from '$LibassHeader'."
 }
 
 $buildDate = Get-Date -Format "yyyy/MM/dd"

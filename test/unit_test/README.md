@@ -1,7 +1,8 @@
 # Regression tests
 
 Run from PowerShell 7 with Visual Studio 2022 C++/MFC tools, the Windows SDK,
-VSNASM/VSYASM, and the repository's pinned submodules installed:
+VSYASM, and vcpkg (`VCPKG_ROOT`) set up as described in the
+[build instructions](../../README.md#building-from-source):
 
 ```powershell
 ./scripts/Run-RegressionTests.ps1 -Configuration Release -Platform x64
@@ -12,8 +13,8 @@ The script builds the dependencies and test executable, then runs:
 - `unit-tests`: all compiled tests except `OverallTest`, including the libass
   scalar-reference and golden comparisons (70 render/format/bitmap-limit cases),
   empty-frame transitions, cached-frame format/range/size changes, bitmap identity
-  and grouping, color conversion, font fallback, HDR side data, and cross-subtype
-  VideoInfo2 metadata.
+  and grouping, subtitle file encodings, color conversion, font fallback, HDR side
+  data, and cross-subtype VideoInfo2 metadata.
 - `csri-smoke`: the `OverallTest` suite, using the synthetic
   `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
   CSRI, rejects unsupported pixel formats, and renders twice on the same instance

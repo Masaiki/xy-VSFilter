@@ -9,4 +9,9 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
+
+  <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgRoot)' != ''" />
+  <Target Name="RequireVcpkgRoot" BeforeTargets="PrepareForBuild" Condition="'$(VcpkgRoot)' == ''">
+    <Error Text="libass is provided by vcpkg. Set the VCPKG_ROOT environment variable to a vcpkg checkout, or pass /p:VcpkgRoot=&lt;path&gt;." />
+  </Target>
 </Project>

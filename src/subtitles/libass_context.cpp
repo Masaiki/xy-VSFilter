@@ -2,6 +2,8 @@
 #include "libass_context.h"
 #include "STS.h"
 #include "LibassLog.h"
+#include <cstdint>
+#include <string>
 
 static void LibassMessageCallback(int level, const char* format, va_list args, void*)
 {
@@ -58,20 +60,68 @@ static std::unique_ptr<char[]> read_file_bytes(FILE *fp, size_t *bufsize)
     return buf;
 }
 
-static const char *detect_bom(const char *buf, const size_t bufsize) {
-    if (bufsize >= 4) {
-        if (!strncmp(buf, "\xef\xbb\xbf", 3))
-            return "UTF-8";
-        if (!strncmp(buf, "\x00\x00\xfe\xff", 4))
-            return "UTF-32BE";
-        if (!strncmp(buf, "\xff\xfe\x00\x00", 4))
-            return "UTF-32LE";
-        if (!strncmp(buf, "\xfe\xff", 2))
-            return "UTF-16BE";
-        if (!strncmp(buf, "\xff\xfe", 2))
-            return "UTF-16LE";
+static bool Utf16ToUtf8(const std::wstring& utf16, std::string* utf8)
+{
+    if (utf16.size() > INT_MAX) return false;
+    const int length = static_cast<int>(utf16.size());
+    const int utf8_length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        utf16.data(), length, nullptr, 0, nullptr, nullptr);
+    if (utf8_length <= 0) return false;
+    utf8->resize(utf8_length);
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        utf16.data(), length, &(*utf8)[0], utf8_length, nullptr, nullptr) == utf8_length;
+}
+
+// libass only recodes input when it is built with iconv, and the vcpkg build
+// has no iconv. Decode BOM-marked UTF-16/UTF-32 here instead. Like the iconv
+// path, text that is not valid Unicode fails to load, so such files keep using
+// the legacy parser. The BOM is kept; libass skips the UTF-8 BOM it becomes.
+static bool DecodeSubtitleText(const char* data, size_t size, std::string* utf8)
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(data);
+    const auto has_bom = [&](const char* bom, size_t bom_size) {
+        return size >= 4 && memcmp(data, bom, bom_size) == 0;
+    };
+
+    const bool utf32_be = has_bom("\x00\x00\xfe\xff", 4);
+    if (utf32_be || has_bom("\xff\xfe\x00\x00", 4)) {
+        if (size % 4) return false;
+        std::wstring utf16;
+        utf16.reserve(size / 4);
+        for (size_t i = 0; i < size; i += 4) {
+            const uint32_t c = utf32_be
+                ? (uint32_t(bytes[i]) << 24) | (uint32_t(bytes[i + 1]) << 16) | (uint32_t(bytes[i + 2]) << 8) | bytes[i + 3]
+                : (uint32_t(bytes[i + 3]) << 24) | (uint32_t(bytes[i + 2]) << 16) | (uint32_t(bytes[i + 1]) << 8) | bytes[i];
+            if (c > 0x10FFFF) return false;
+            if (c >= 0x10000) {
+                utf16.push_back(wchar_t(0xD800 + ((c - 0x10000) >> 10)));
+                utf16.push_back(wchar_t(0xDC00 + ((c - 0x10000) & 0x3FF)));
+            } else {
+                // Lone surrogates are rejected by Utf16ToUtf8.
+                utf16.push_back(wchar_t(c));
+            }
+        }
+        return Utf16ToUtf8(utf16, utf8);
     }
-    return "UTF-8";
+
+    const bool utf16_be = has_bom("\xfe\xff", 2);
+    if (utf16_be || has_bom("\xff\xfe", 2)) {
+        if (size % 2) return false;
+        std::wstring utf16;
+        utf16.reserve(size / 2);
+        for (size_t i = 0; i < size; i += 2) {
+            utf16.push_back(utf16_be
+                ? wchar_t((bytes[i] << 8) | bytes[i + 1])
+                : wchar_t((bytes[i + 1] << 8) | bytes[i]));
+        }
+        return Utf16ToUtf8(utf16, utf8);
+    }
+
+    if (size > INT_MAX ||
+        (size && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, static_cast<int>(size), nullptr, 0)))
+        return false;
+    utf8->assign(data, size);
+    return true;
 }
 
 static ASS_Hinting ToAssHinting(LibassHintingMode mode)
@@ -209,8 +259,12 @@ bool ASS_Context::BuildTrack()
         if (!track) return false;
         ass_process_codec_private(track.get(), m_source.get(), static_cast<int>(m_source_size));
     } else {
-        const char* encoding = detect_bom(m_source.get(), m_source_size);
-        track.reset(ass_read_memory(library.get(), m_source.get(), m_source_size, const_cast<char*>(encoding)));
+        std::string text;
+        if (!DecodeSubtitleText(m_source.get(), m_source_size, &text)) {
+            XY_LOG_WARN("Subtitle file is not valid UTF-8, UTF-16 or UTF-32");
+            return false;
+        }
+        track.reset(ass_read_memory(library.get(), &text[0], text.size(), nullptr));
         if (!track) return false;
     }
     ass_set_extract_fonts(library.get(), 0);
