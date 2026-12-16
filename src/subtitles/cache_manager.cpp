@@ -364,8 +364,6 @@ ULONG DrawItemHashKey::UpdateHashValue()
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_fBody;
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += m_vsfilter_mod_compatibility;
-    m_hash_value += (m_hash_value<<5);
     m_hash_value += (m_xsub<<16) + m_ysub;
     m_hash_value += (m_hash_value<<5);
     for (int i = 0; i < countof(m_switchpts); ++i)
@@ -392,7 +390,6 @@ DrawItemHashKey::DrawItemHashKey( const DrawItem& draw_item)
     , m_ysub(draw_item.ysub)
     , m_fBody(draw_item.fBody)
     , m_fBorder(draw_item.fBorder)
-    , m_vsfilter_mod_compatibility(draw_item.vsfilter_mod_compatibility)
     , m_mod_paint_source(draw_item.mod_paint_source)
     , m_mod_paint_hash(draw_item.mod_paint_source ? draw_item.mod_paint_source->GetHash() : 0)
 {
@@ -409,7 +406,6 @@ bool DrawItemHashKey::operator==( const DrawItemHashKey& key ) const
         m_ysub == key.m_ysub &&
         m_fBody == key.m_fBody &&
         m_fBorder == key.m_fBorder &&
-        m_vsfilter_mod_compatibility == key.m_vsfilter_mod_compatibility &&
         m_mod_paint_hash == key.m_mod_paint_hash &&
         !memcmp(m_switchpts, key.m_switchpts, sizeof(m_switchpts)) &&
         ((m_mod_paint_source.get() == key.m_mod_paint_source.get())
@@ -426,6 +422,8 @@ bool DrawItemHashKey::operator==( const DrawItemHashKey& key ) const
 ULONG GroupedDrawItemsHashKey::UpdateHashValue()
 {
     m_hash_value = hash_value(m_clip_rect);
+    m_hash_value += (m_hash_value<<5);
+    m_hash_value += m_color_space;
     ASSERT(m_key);
     for( unsigned i=0;i<m_key->GetCount();i++)
     {
@@ -442,7 +440,8 @@ bool GroupedDrawItemsHashKey::operator==( const GroupedDrawItemsHashKey& key ) c
     {
         return true;
     }
-    else if ( m_key->GetCount()!=key.m_key->GetCount() || m_clip_rect!=key.m_clip_rect)
+    else if (m_color_space != key.m_color_space || m_clip_rect != key.m_clip_rect ||
+             m_key->GetCount() != key.m_key->GetCount())
     {
         return false;
     }

@@ -354,6 +354,525 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     EXPECT_FALSE(near_key == far_key);
 }
 
+TEST(VsFilterModTest, AnimatedOverridesSurviveTagEvictionAndFollowEdits)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\fscx100\\t(0,1000,\\fscx150.5)}A{\\t(0,1000,\\fscx200)}B", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    auto check = [&](int ms, double first, double second) {
+        CSubtitle2List lines;
+        ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25.0, &lines));
+        ASSERT_FALSE(lines.IsEmpty());
+        ASSERT_TRUE(lines.GetHead().s->m_fAnimated);
+        std::unique_ptr<CSubtitle> sub(lines.GetHead().s);
+        const auto a = FindTextWord(sub.get(), 0);
+        const auto b = FindTextWord(sub.get(), 1);
+        ASSERT_TRUE(a && b);
+        EXPECT_DOUBLE_EQ(first, a->m_style.get().fontScaleX);
+        EXPECT_DOUBLE_EQ(second, b->m_style.get().fontScaleX);
+    };
+    check(500, 125.25, 162.625);
+    auto cache = CacheManager::GetAssTagListMruCache();
+    cache->RemoveAll();
+    check(250, 112.625, 134.46875);
+    EXPECT_EQ(0u, cache->GetCurItemNum());
+    renderer.SetStr(0, L"{\\fscx100\\t(0,1000,\\fscx200)}A{\\fscx90}B", true);
+    check(500, 150, 90);
+}
+
+static void CheckReusesOnlyStableIntervalsAndInvalidatesOnEdits(VsFilterCompatibilityMode mode)
+{
+    SCOPED_TRACE(mode);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(mode);
+    const CSize size(640, 360);
+    const CRect rect(0, 0, 640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\move(100,100,200,100,600,700)\\fad(100,100)\\t(300,500,\\fscx180)}A", true, 0, 1000);
+    renderer.Sort();
+    auto draw = [&](int ms, int format = MSP_RGBA) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+    auto first = draw(150);
+    EXPECT_EQ(first.p, draw(299).p);
+    EXPECT_NE(first.p, draw(300).p);
+    EXPECT_NE(draw(350).p, draw(400).p);
+    auto middle = draw(500);
+    EXPECT_EQ(middle.p, draw(599).p);
+    EXPECT_NE(middle.p, draw(650).p);
+    auto last = draw(750);
+    EXPECT_EQ(last.p, draw(899).p);
+    EXPECT_NE(last.p, draw(900).p);
+    auto rewind = draw(150);
+    EXPECT_NE(last.p, rewind.p);
+    EXPECT_NE(rewind.p, draw(160, MSP_RGBA_F).p);
+    auto before = draw(170);
+    renderer.SetStr(0, L"{\\pos(80,80)}Edited", true);
+    auto edited = draw(180);
+    EXPECT_NE(before.p, edited.p);
+    renderer.Add(L"{\\pos(300,300)}Second", true, 100, 500);
+    EXPECT_NE(edited.p, draw(190).p);
+}
+
+TEST(VsFilterModTest, ReusesOnlyStableIntervalsAndInvalidatesOnEdits)
+{
+    CheckReusesOnlyStableIntervalsAndInvalidatesOnEdits(VSFILTER_COMPATIBILITY_XY);
+    CheckReusesOnlyStableIntervalsAndInvalidatesOnEdits(VSFILTER_COMPATIBILITY_MOD);
+}
+
+static void CheckTextLayoutSurvivesPaintChangesButTracksNewMetrics(VsFilterCompatibilityMode mode)
+{
+    SCOPED_TRACE(mode);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(mode);
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\pos(100,100)\\1c&H000000&\\clip(0,0,100,120)\\t(0,500,\\1c&HFFFFFF&\\clip(0,0,200,120))"
+                 L"\\t(600,900,\\fscx200)}Two words", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    auto parse = [&](int ms) {
+        CSubtitle2List lines;
+        EXPECT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &lines));
+        return lines.GetHead().s;
+    };
+    auto* early = parse(100);
+    const auto word = FindTextWord(early, 0);
+    ASSERT_NE(nullptr, word.get());
+    const auto color = word->m_style.get().colors[0];
+    EXPECT_EQ(120, early->m_clip.right);
+    auto* later = parse(400);
+    EXPECT_EQ(early, later);
+    EXPECT_EQ(180, later->m_clip.right);
+    EXPECT_NE(color, FindTextWord(later, 0)->m_style.get().colors[0]);
+    EXPECT_DOUBLE_EQ(150, FindTextWord(parse(750), 0)->m_style.get().fontScaleX);
+    EXPECT_DOUBLE_EQ(100, FindTextWord(parse(200), 0)->m_style.get().fontScaleX);
+}
+
+TEST(VsFilterModTest, TextLayoutSurvivesPaintChangesButTracksNewMetrics)
+{
+    CheckTextLayoutSurvivesPaintChangesButTracksNewMetrics(VSFILTER_COMPATIBILITY_XY);
+    CheckTextLayoutSurvivesPaintChangesButTracksNewMetrics(VSFILTER_COMPATIBILITY_MOD);
+}
+
+static std::vector<BYTE> BitmapPixels(IXySubRenderFrame* frame, int index, CRect& bounds)
+{
+    std::vector<BYTE> data;
+    POINT p;
+    SIZE sz;
+    LPCVOID bits;
+    int pitch;
+    if (FAILED(frame->GetBitmap(index, nullptr, &p, &sz, &bits, &pitch))) return data;
+    bounds = CRect(p, sz);
+    for (int y = 0; y < sz.cy; ++y) {
+        const BYTE* row = static_cast<const BYTE*>(bits) + y * pitch;
+        data.insert(data.end(), row, row + sz.cx * 4);
+    }
+    return data;
+}
+
+static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
+{
+    int count = 0;
+    if (!frame || FAILED(frame->GetBitmapCount(&count)) || count != 1) return {};
+    CRect bounds;
+    return BitmapPixels(frame, 0, bounds);
+}
+
+TEST(VsFilterModTest, BitmapCacheDistinguishesAlphaFormats)
+{
+    ScopedColorSpace color_space;
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer.SetVsFilterCompatibilityMode(mode);
+        const CSize size(320, 180);
+        const CRect rect(0, 0, size.cx, size.cy);
+        renderer.m_dstScreenSize = size;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\an7\\pos(40,40)\\bord0\\shad0\\1a&H40&\\p1}m 0 0 l 20 0 20 20 0 20", true, 0, 1000);
+        renderer.Sort();
+
+        auto draw = [&](int format, ULONGLONG& id) {
+            CComPtr<IXySubRenderFrame> frame;
+            EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, 1000000, 25));
+            if (frame) EXPECT_EQ(S_OK, frame->GetBitmap(0, &id, nullptr, nullptr, nullptr, nullptr));
+            return frame;
+        };
+        ULONGLONG first_id = 0, flipped_id = 0, restored_id = 0;
+        auto first = draw(MSP_RGBA, first_id);
+        const auto pixels = SingleBitmapPixels(first);
+        ASSERT_FALSE(pixels.empty());
+        auto flipped = draw(MSP_RGBA_F, flipped_id);
+        auto expected = pixels;
+        for (size_t i = 3; i < expected.size(); i += 4) expected[i] ^= 0xff;
+        EXPECT_NE(first_id, flipped_id);
+        EXPECT_EQ(expected, SingleBitmapPixels(flipped));
+
+        auto restored = draw(MSP_RGBA, restored_id);
+        EXPECT_EQ(first_id, restored_id);
+        EXPECT_EQ(pixels, SingleBitmapPixels(restored));
+        EXPECT_EQ(pixels, SingleBitmapPixels(first));
+        EXPECT_EQ(expected, SingleBitmapPixels(flipped));
+    }
+}
+
+TEST(VsFilterModTest, ModEffectsRemainLiveAcrossStyleResetsAndRewind)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an7\\moves3(10,40,100,80,240,40)}Moving", true, 0, 1000);
+    renderer.Sort();
+    auto draw = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto first = draw(100);
+    auto later = draw(800);
+    ASSERT_TRUE(first && later);
+    POINT a = {}, b = {};
+    ASSERT_EQ(S_OK, first->GetBitmap(0, nullptr, &a, nullptr, nullptr, nullptr));
+    ASSERT_EQ(S_OK, later->GetBitmap(0, nullptr, &b, nullptr, nullptr, nullptr));
+    EXPECT_LT(a.x, b.x);
+    renderer.SetStr(0, L"{\\pos(120,90)\\jitter(4,4,4,4,20,12)}A{\\r}B", true);
+    auto jitter = draw(200);
+    EXPECT_NE(jitter.p, draw(300).p);
+    EXPECT_NE(jitter.p, draw(100).p);
+}
+
+TEST(VsFilterModTest, StaticModPaintReusesFramesAndAnimatedPaintTracksTime)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(640, 360);
+    const CRect rect(0, 0, 640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\pos(320,180)\\1vc(FF,FF00,FF0000,FFFFFF)\\t(300,700,\\1c&H000000&)}Two words", true, 0, 1000);
+    renderer.Sort();
+    auto draw = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto first = draw(100);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first.p, draw(299).p);
+    const auto early = SingleBitmapPixels(draw(350));
+    const auto late = SingleBitmapPixels(draw(650));
+    ASSERT_FALSE(early.empty());
+    EXPECT_NE(early, late);
+    auto last = draw(700);
+    EXPECT_EQ(last.p, draw(900).p);
+    EXPECT_EQ(early, SingleBitmapPixels(draw(350)));
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    EXPECT_EQ(late, SingleBitmapPixels(draw(650)));
+    renderer.SetStr(0, L"{\\pos(320,180)\\frs0\\t(0,1000,\\frs90)}Rotated", true);
+    const auto rotated = SingleBitmapPixels(draw(800));
+    EXPECT_NE(rotated, SingleBitmapPixels(draw(100)));
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    EXPECT_EQ(rotated, SingleBitmapPixels(draw(800)));
+}
+
+TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
+{
+    Overlay input;
+    input.mfWideOutlineEmpty = true;
+    input.mWidth = 80;
+    input.mHeight = 74;
+    input.mOverlayWidth = 11;
+    input.mOverlayHeight = 12;
+    input.mOverlayPitch = 16;
+    input.mBody.reset(new BYTE[input.mOverlayPitch * input.mOverlayHeight](), std::default_delete<BYTE[]>());
+    input.mBody.get()[0] = 64;
+    // The second impulse straddles the eight-pixel vector boundary.
+    input.mBody.get()[7 * input.mOverlayPitch + 7] = 64;
+    auto output = boost::make_shared<Overlay>();
+    ASSERT_TRUE(Rasterizer::Blur(input, 0, 1, 1, 1, output, true));
+    ASSERT_EQ(19, output->mOverlayWidth);
+    ASSERT_EQ(20, output->mOverlayHeight);
+    // At sigma 1 the integer weights are [62, 101, 62] / 225.
+    const BYTE expected[3][3] = {{4, 7, 4}, {7, 12, 7}, {4, 7, 4}};
+    for (int y = 0; y < output->mOverlayHeight; ++y) {
+        for (int x = 0; x < output->mOverlayPitch; ++x) {
+            int value = 0;
+            for (int start : {3, 10}) {
+                if (x >= start && x < start + 3 && y >= start && y < start + 3)
+                    value = expected[y - start][x - start];
+            }
+            EXPECT_EQ(value, output->mBody.get()[y * output->mOverlayPitch + x]);
+        }
+    }
+}
+
+TEST(VsFilterModTest, BatchedModPolygonsMatchOrdinaryDrawing)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    for (int i = 0; i < 512; ++i) {
+        CStringW text;
+        text.Format(L"{\\an7\\pos(%d,80)\\shad0\\bord1\\blur1.5\\p1\\t(0,1000,\\frz90)}m 0 0 l 12 0 4 9", 40 + i % 160);
+        renderer.Add(text, true, 0, 1000);
+    }
+    renderer.Sort();
+    auto draw = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, 25));
+        return SingleBitmapPixels(frame);
+    };
+    const auto initial = draw(0);
+    const auto rotated = draw(500);
+    ASSERT_FALSE(rotated.empty());
+    EXPECT_NE(initial, rotated);
+    EXPECT_EQ(initial, draw(0));
+    // One fixed angle puts the same image below the parallel batch threshold.
+    renderer.SetStr(0, L"{\\an7\\pos(40,80)\\shad0\\bord1\\blur1.5\\p1\\frz45}m 0 0 l 12 0 4 9", true);
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    EXPECT_EQ(rotated, draw(500));
+}
+
+TEST(VsFilterModTest, SpacedPathPublishesOnlyAfterResuming)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    STSStyle style;
+    style.fontName = L"Arial";
+    style.fontSize = 96;
+    style.fontSpacing = 8;
+    CText::PendingPath pending;
+    pending.text = boost::make_shared<CText>(FwSTSStyle(style), CStringW(L"Spaced"), 0, 0, 0);
+    pending.path = boost::make_shared<PathData>();
+    PathDataCacheKey key(*pending.text);
+    key.UpdateHashValue();
+    auto* cache = CacheManager::GetPathDataMruCache();
+    cache->RemoveAll();
+
+    using Clock = std::chrono::steady_clock;
+    pending.PrepareUntil(Clock::now());
+    ASSERT_TRUE(pending.text != nullptr);
+    EXPECT_FALSE(cache->Lookup(key));
+    pending.PrepareUntil((Clock::time_point::max)());
+    EXPECT_TRUE(pending.text == nullptr);
+    EXPECT_TRUE(cache->Lookup(key));
+}
+
+static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode mode)
+{
+    SCOPED_TRACE(mode);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(mode);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(mode == VSFILTER_COMPATIBILITY_MOD
+        ? L"{\\an7\\pos(20,50)\\fsp3\\1vc(FF,FF00,FF0000,FFFFFF)}imgSpaced"
+        : L"{\\an7\\pos(20,50)\\fsp3}Spaced", true, 1000, 2000);
+    ScopedTempPng file;
+    if (mode == VSFILTER_COMPATIBILITY_MOD) {
+        ASSERT_TRUE(file.IsValid());
+        CStringW path = file.GetPath();
+        path.Replace(L'\\', L'/'); // Backslashes delimit ASS tags.
+        CStringW text;
+        text.Format(L"{\\pos(60,130)\\t(0,500,\\1img(%s,1,2))}Image", path.GetString());
+        renderer.Add(text, true, 1000, 2000);
+    }
+    for (int i = 0; i < 512; ++i) {
+        CStringW text;
+        text.Format(L"{\\an7\\pos(%d,12)\\bord0\\shad0\\p1}m 0 0 l 4 0 4 4 0 4", 10 + i % 240);
+        renderer.Add(text, true, 1000, 2000);
+    }
+    renderer.Sort();
+    auto render = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_HRESULT_SUCCEEDED(renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto* paths = CacheManager::GetPathDataMruCache();
+    paths->RemoveAll();
+    for (int ms = 0; ms < 1000; ms += 40)
+        EXPECT_TRUE(render(ms) == NULL);
+
+    // A speculative image lookup would have cached a miss before the file existed.
+    if (mode == VSFILTER_COMPATIBILITY_MOD) ASSERT_TRUE(file.Write());
+
+    // Inspect the actual text key before drawing can populate the path cache.
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(1000 * 10000LL, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    auto word = FindTextWord(lines.GetHead().s, 0);
+    ASSERT_TRUE(word != nullptr);
+    ASSERT_TRUE(dynamic_cast<CText*>(word.get()) != nullptr);
+    PathDataCacheKey key(*word);
+    key.UpdateHashValue();
+    EXPECT_TRUE(paths->Lookup(key));
+    if (mode == VSFILTER_COMPATIBILITY_MOD) {
+        POSITION pos = lines.GetHeadPosition();
+        lines.GetNext(pos);
+        ASSERT_TRUE(pos != nullptr);
+        auto image = FindTextWord(lines.GetNext(pos).s, 0);
+        ASSERT_TRUE(image != nullptr);
+        ASSERT_TRUE(image->m_mod_style != nullptr);
+        EXPECT_TRUE(image->m_mod_style->paint[0].image != nullptr);
+    }
+    const auto warm = render(1000);
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    const auto cold = render(1000);
+    ASSERT_TRUE(warm && cold);
+    int warmCount = 0, coldCount = 0;
+    ASSERT_EQ(S_OK, warm->GetBitmapCount(&warmCount));
+    ASSERT_EQ(S_OK, cold->GetBitmapCount(&coldCount));
+    ASSERT_EQ(warmCount, coldCount);
+    if (mode == VSFILTER_COMPATIBILITY_XY) {
+        ASSERT_EQ(1, warmCount);
+    } else {
+        ASSERT_GT(warmCount, 1); // MOD preserves separate text and drawing regions.
+    }
+    for (int i = 0; i < warmCount; ++i) {
+        CRect a, b;
+        const auto pixels = BitmapPixels(warm, i, a);
+        ASSERT_FALSE(pixels.empty());
+        EXPECT_EQ(pixels, BitmapPixels(cold, i, b));
+        EXPECT_TRUE(a == b);
+    }
+}
+
+TEST(VsFilterModTest, DenseLookaheadMatchesColdDrawOnEntry)
+{
+    CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_XY);
+    CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD);
+}
+
+TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    for (int i = 0; i < 512; ++i) {
+        CStringW text;
+        text.Format(L"{\\an7\\pos(%d,12)\\bord0\\shad0\\alpha&H80&\\p1}m 0 0 l 4 0 4 4 0 4", 10 + i % 240);
+        renderer.Add(text, true, 0, 2000);
+    }
+    renderer.Add(L"{\\an7\\pos(290,155)\\bord0\\shad0\\p1}m 0 0 l 4 0 4 4 0 4", true, 0, 2000);
+    renderer.Add(L"{\\an7\\move(20,100,20,12,0,1000)\\bord0\\shad0\\1c&H0000FF&"
+                 L"\\t(100,900,\\1c&HFF0000&)\\p1}m 0 0 l 20 0 20 10 0 10", true, 0, 2000);
+    renderer.Add(L"{\\an7\\pos(140,80)\\bord1\\blur1\\shad0\\t(300,800,\\frz90)\\p1}m 0 0 l 9 0 3 7", true, 0, 2000);
+    renderer.Sort();
+    auto render = [&](int ms, int format) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, format, rect, rect, size, ms * 10000LL, 25));
+        return frame;
+    };
+    auto held = render(0, MSP_RGBA);
+    const auto original = SingleBitmapPixels(held);
+    ASSERT_FALSE(original.empty());
+    for (int ms : {100, 550, 1000, 450, 200, 900, 0}) {
+        SCOPED_TRACE(ms);
+        const int format = ms == 200 ? MSP_RGBA_F : MSP_RGBA;
+        const auto warm = SingleBitmapPixels(render(ms, format));
+        ASSERT_FALSE(warm.empty());
+        ASSERT_TRUE(renderer.Init(rect, rect, size));
+        EXPECT_EQ(warm, SingleBitmapPixels(render(ms, format)));
+    }
+    renderer.SetStr(0, L"{\\an7\\pos(10,12)\\bord0\\shad0\\1c&HFF0000&\\p1}m 0 0 l 9 0 9 9 0 9", true);
+    const auto edited = SingleBitmapPixels(render(0, MSP_RGBA));
+    ASSERT_FALSE(edited.empty());
+    EXPECT_NE(original, edited);
+    EXPECT_EQ(original, SingleBitmapPixels(held));
+}
+
+static void CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VsFilterCompatibilityMode mode)
+{
+    SCOPED_TRACE(mode);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(mode);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    // Two overlapping boxes need three bands; a box touching a taller one
+    // shares its first band. The later blue box covers the red one.
+    renderer.Add(L"{\\an7\\pos(10,10)\\bord0\\shad0\\1c&H0000FF&\\p1}m 0 0 l 40 0 40 20 0 20", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(30,20)\\bord0\\shad0\\1c&HFF0000&\\p1}m 0 0 l 40 0 40 20 0 20", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(100,10)\\bord0\\shad0\\p1}m 0 0 l 20 0 20 30 0 30", true, 0, 1000);
+    renderer.Add(L"{\\an7\\pos(120,10)\\bord0\\shad0\\p1}m 0 0 l 10 0 10 10 0 10", true, 0, 1000);
+    renderer.Sort();
+    CComPtr<IXySubRenderFrame> frame;
+    ASSERT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, 100 * 10000LL, 25));
+    int count = 0;
+    ASSERT_EQ(S_OK, frame->GetBitmapCount(&count));
+    ASSERT_EQ(5, count);
+    struct Bitmap { CRect bounds; std::vector<BYTE> pixels; };
+    std::vector<Bitmap> bitmaps(count);
+    for (int i = 0; i < count; ++i) bitmaps[i].pixels = BitmapPixels(frame, i, bitmaps[i].bounds);
+    auto pixel = [&](int x, int y) {
+        for (const auto& b : bitmaps) {
+            if (b.bounds.PtInRect(CPoint(x, y))) {
+                const BYTE* p = &b.pixels[((y - b.bounds.top) * b.bounds.Width() + x - b.bounds.left) * 4];
+                return std::vector<BYTE>(p, p + 4);
+            }
+        }
+        return std::vector<BYTE>();
+    };
+    for (int i = 0; i < count; ++i) {
+        for (int j = i + 1; j < count; ++j) {
+            const CRect &a = bitmaps[i].bounds, &b = bitmaps[j].bounds;
+            EXPECT_TRUE(a.top < b.top || (a.top == b.top && a.left < b.left)) << i << " " << j;
+            CRect overlap;
+            EXPECT_FALSE(overlap.IntersectRect(a, b)) << i << " " << j;
+        }
+    }
+    const auto overlap = pixel(40, 25);
+    ASSERT_FALSE(overlap.empty());
+    EXPECT_EQ(pixel(60, 25), overlap);
+    EXPECT_NE(pixel(15, 25), overlap);
+    EXPECT_EQ(pixel(110, 15), pixel(125, 15));
+}
+
+TEST(VsFilterModTest, DirtyRectsSplitIntoOrderedDisjointBitmaps)
+{
+    CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VSFILTER_COMPATIBILITY_XY);
+    CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VSFILTER_COMPATIBILITY_MOD);
+}
+
 TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
 {
     CCritSec lock;

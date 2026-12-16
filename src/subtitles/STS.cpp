@@ -2425,7 +2425,10 @@ bool CSimpleTextSubtitle::SetDefaultStyle(STSStyle& s)
 {
     LogStyles(m_styles);
 
-    m_defaultStyle = s;
+    if (m_defaultStyle != s) {
+        m_defaultStyle = s;
+        OnChanged();
+    }
     if (m_ass_context.m_options.style_override == LIBASS_STYLE_OVERRIDE_FORCE) {
         m_ass_context.ApplyDefaultStyle();
         m_last_frame.Release();
@@ -2719,6 +2722,7 @@ void CSimpleTextSubtitle::ConvertUnicode(int i, bool fUnicode)
             : UnicodeSSAToMBCS(stse.str, CharSet);
 
         stse.fUnicode = fUnicode;
+        OnChanged();
     }
 }
 
@@ -2763,6 +2767,7 @@ void CSimpleTextSubtitle::SetStr(int i, CStringW str, bool fUnicode)
     if(stse.fUnicode && !fUnicode) stse.str = MBCSSSAToUnicode(str, GetCharSet(i));
     else if(!stse.fUnicode && fUnicode) stse.str = UnicodeSSAToMBCS(str, GetCharSet(i));
     else stse.str = str;
+    OnChanged();
 }
 
 static int comp1(const void* a, const void* b)
@@ -2876,8 +2881,10 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
         }
     }
 
+    // File-backed tracks can defer the legacy parse. In-memory input loses
+    // its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
-        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.CanPreRender();
+        m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
     return(Open(&f, CharSet, name, defer_events));
 }
 
@@ -2987,10 +2994,13 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
 {
     if (!m_legacy_events_deferred) return;
-    // Try once. A missing file would otherwise be reopened on every lookup.
+    // CreateSegments also requests legacy events. Clear the flag before parsing.
     m_legacy_events_deferred = false;
-    CWebTextFile f(CTextFile::UTF8);
-    if (!f.Open(m_path) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
+    // A later backend switch must see the exact file that libass opened.
+    size_t size;
+    const char* source = m_ass_context.FileSource(size);
+    CTextFile f(CTextFile::UTF8);
+    if (!f.OpenMemory(source, size) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
         m_entries.RemoveAll();
         XY_LOG_ERROR("Failed to read deferred subtitle events");
         return;
@@ -3254,8 +3264,7 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
 
 bool CSimpleTextSubtitle::IsEmpty()
 {
-    if (m_legacy_events_deferred && m_ass_context.m_assloaded &&
-        m_ass_context.m_track && m_ass_context.m_track->n_events > 0)
+    if (m_legacy_events_deferred && m_ass_context.HasEvents())
         return false;
     return m_entries.IsEmpty();
 }

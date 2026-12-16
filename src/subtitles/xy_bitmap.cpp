@@ -49,35 +49,35 @@ XyBitmap * XyBitmap::CreateBitmap( const CRect& target_rect, MemLayout layout,
         ASSERT(0);
         return result;
     }
-    result->type = layout;
-    result->x = target_rect.left;
-    result->y = target_rect.top;
-    result->w = target_rect.Width();
-    result->h = target_rect.Height();
-    int w16 = (result->w + 15) & ~15;
-        
-    switch (result->type)
-    {
-    case PACK:
-        result->pitch = w16*4;
-        result->bits = xy_malloc(4*w16*result->h, (result->x*4)&15);
-        result->plans[0] = reinterpret_cast<BYTE*>(result->bits);
-        break;
-    case PLANNA:
-        result->bits = xy_malloc(4*w16*result->h, result->x&15);
-        result->pitch = w16;
-        result->plans[0] = reinterpret_cast<BYTE*>(result->bits);
-        result->plans[1] = result->plans[0] + result->pitch * result->h;
-        result->plans[2] = result->plans[1] + result->pitch * result->h;
-        result->plans[3] = result->plans[2] + result->pitch * result->h;
-        break;
-    default:
-        ASSERT(0);
-        result->bits = NULL;
-        break;
-    }
-    ClearBitmap(result, inverted_alpha);
+    result->Reset(target_rect, layout, inverted_alpha);
     return result;
+}
+
+void XyBitmap::Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha)
+{
+    type = layout;
+    x = target_rect.left;
+    y = target_rect.top;
+    w = target_rect.Width();
+    h = target_rect.Height();
+    const int w16 = (w + 15) & ~15;
+    const int bytes_per_pixel = layout == PACK ? 4 : 1;
+    pitch = w16 * bytes_per_pixel;
+    const size_t size = size_t(w16) * h * 4;
+    const int shift = (x * bytes_per_pixel) & 15;
+    // Keep headroom for small animation changes, but release a full-frame
+    // allocation when the slot returns to a much smaller subtitle.
+    if (!bits || capacity < size || capacity / 4 > size ||
+        (reinterpret_cast<uintptr_t>(bits) & 15) != shift)
+    {
+        xy_free(bits);
+        bits = xy_malloc(size, shift);
+        capacity = size;
+    }
+    plans[0] = reinterpret_cast<BYTE*>(bits);
+    for (int i = 1; i < 4; ++i)
+        plans[i] = layout == PLANNA ? plans[i - 1] + pitch * h : nullptr;
+    ClearBitmap(this, inverted_alpha);
 }
 
 void XyBitmap::ClearBitmap( XyBitmap *bitmap, bool inverted_alpha )
@@ -501,11 +501,6 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRende
     result->m_bitmaps.SetCount(bitmap_count);
     AssignNewBitmapIds(result, bitmap_count);
     return result;
-}
-
-XyBitmap* XySubRenderFrameCreater::CreateBitmap( const XySubRenderFrameConfig& cfg, const RECT& target_rect, bool inverted_alpha )
-{
-    return XyBitmap::CreateBitmap(target_rect, cfg.bitmap_layout, inverted_alpha);
 }
 
 DWORD XySubRenderFrameCreater::TransColor( const XySubRenderFrameConfig& cfg, DWORD argb )

@@ -272,7 +272,6 @@ private:
     DWORD m_switchpts[6];
     bool m_fBody;
     bool m_fBorder;
-    bool m_vsfilter_mod_compatibility;
     SharedPtrConstModPaintSource m_mod_paint_source;
     size_t m_mod_paint_hash;
 };
@@ -296,6 +295,7 @@ private:
 
     PKeys m_key;
     CRect m_clip_rect;
+    XyColorSpace m_color_space;
 
     friend struct GroupedDrawItems;
 };

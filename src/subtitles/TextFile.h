@@ -40,6 +40,11 @@ private:
 	enc m_encoding, m_defaultencoding;
 	int m_offset;
 
+	const char* m_memory = nullptr;
+	size_t m_memorySize = 0, m_memoryPos = 0;
+	size_t ReadBytes(void* dst, size_t count);
+	bool InitRead();
+
 	unsigned char m_readbuffer[4096];
 	size_t m_bufferPos;
 	size_t m_bufferCount;
@@ -54,6 +59,8 @@ public:
 	CTextFile(enc e = DEFAULT_ENCODING);
 
 	virtual bool Open(LPCTSTR lpszFileName);
+	// Borrowed for the duration of the read. Uses the same decoder as Open().
+	bool OpenMemory(const char* data, size_t size);
 	virtual bool Save(LPCTSTR lpszFileName, enc e /*= DEFAULT_ENCODING*/);
 
 	void SetEncoding(enc e);

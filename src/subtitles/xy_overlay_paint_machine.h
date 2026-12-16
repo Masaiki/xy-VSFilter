@@ -1,12 +1,7 @@
 #ifndef __XY_OVERLAY_PAINT_MACHINE_47C522B7_4317_441C_A536_5F667DCB0141_H__
 #define __XY_OVERLAY_PAINT_MACHINE_47C522B7_4317_441C_A536_5F667DCB0141_H__
 
-#include <boost/shared_ptr.hpp>
-class CWord;
-typedef ::boost::shared_ptr<CWord> SharedPtrCWord;
-
-struct Overlay;
-typedef ::boost::shared_ptr<Overlay> SharedPtrOverlay;
+#include "RTS.h"
 
 class OverlayPaintMachine;
 typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
@@ -14,63 +9,29 @@ typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
 class OverlayKey;
 typedef ::boost::shared_ptr<OverlayKey> SharedPtrOverlayKey;
 
-class CWordPaintMachine
-{
-public:
-    enum LAYER 
-    {
-        SHADOW = 0
-        , OUTLINE
-        , BODY
-    };
-public:
-    static void CreatePaintMachines(const SharedPtrCWord& word
-        , const CPointCoor2& shadow_pos, const CPointCoor2& outline_pos, const CPointCoor2& body_pos
-        , const CPointCoor2& org
-        , SharedPtrOverlayPaintMachine *shadow, SharedPtrOverlayPaintMachine *outline, SharedPtrOverlayPaintMachine *body);
-
-    static void PaintBody(const SharedPtrCWord& word, const CPointCoor2& p, const CPointCoor2& org, SharedPtrOverlay* overlay);
-
-    void Paint(LAYER layer, SharedPtrOverlay* overlay);
-    const SharedPtrOverlayKey& GetHashKey(LAYER layer);
-private:
-    CWordPaintMachine(){}
-
-    void PaintBody(const SharedPtrCWord& word, const CPointCoor2& p, SharedPtrOverlay* overlay);
-    void PaintOutline(const SharedPtrCWord& word, const CPointCoor2& p, SharedPtrOverlay* overlay);
-    void PaintShadow(const SharedPtrCWord& word, const CPointCoor2& p, SharedPtrOverlay* overlay);
-
-    OverlayKey* CreateBodyOverlayHashKey(const SharedPtrCWord& word, const CPointCoor2& p);
-    OverlayKey* CreateOutlineOverlayHashKey(const SharedPtrCWord& word, const CPointCoor2& p);
-    OverlayKey* CreateShadowOverlayHashKey(const SharedPtrCWord& word, const CPointCoor2& p);
-
-    SharedPtrCWord m_word;
-    CPointCoor2 m_shadow_pos, m_outline_pos, m_body_pos;
-    CPointCoor2 m_trans_org;
-
-    SharedPtrOverlayKey m_shadow_key, m_border_key, m_body_key;
-};
-
-typedef ::boost::shared_ptr<CWordPaintMachine> SharedCWordPaintMachine;
-
+// One coverage plane per distinct word and placement. Normal outlines can
+// share the body's machine because both planes are stored in one overlay.
 class OverlayPaintMachine
 {
 public:
-    OverlayPaintMachine(const SharedCWordPaintMachine& inner_paint_machine, CWordPaintMachine::LAYER layer)
-        : m_inner_paint_machine(inner_paint_machine)
-        , m_layer(layer)
-        , m_painted(false) {}
- 
-    void Paint(SharedPtrOverlay* overlay);
-    CRectCoor2 CalcDirtyRect();//return a 8x8 supersampled rect
-    const SharedPtrOverlayKey& GetHashKey();
+    OverlayPaintMachine(const SharedPtrCWord& word, CPoint pos, CPoint relativeOrigin);
+    static void CreatePaintMachines(const SharedPtrCWord& word, CPoint shadowPos, CPoint outlinePos,
+        CPoint bodyPos, CPoint origin, SharedPtrOverlayPaintMachine* shadow,
+        SharedPtrOverlayPaintMachine* outline, SharedPtrOverlayPaintMachine& body);
+    static SharedPtrOverlay PaintBody(const SharedPtrCWord& word, CPoint pos, CPoint origin);
+
+    void PrepareFixedPolygon(CSubtitle& sub);
+    void RasterizePolygon(CWord::PolygonBatch& batch);
+    const SharedPtrOverlay& Paint();
+    CRectCoor2 CalcDirtyRect();
+    const SharedPtrOverlayKey& GetHashKey() const { return m_key; }
+
 private:
-    SharedCWordPaintMachine m_inner_paint_machine;
-    CWordPaintMachine::LAYER m_layer;
-
+    static SharedPtrOverlay LookupOrPaint(CWord& word, const OverlayKey& key);
+    SharedPtrCWord m_word;
+    CPoint m_pos;
+    SharedPtrOverlayKey m_key;
     SharedPtrOverlay m_overlay;
-    bool m_painted;
 };
-
 
 #endif // __XY_OVERLAY_PAINT_MACHINE_47C522B7_4317_441C_A536_5F667DCB0141_H__

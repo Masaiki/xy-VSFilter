@@ -23,70 +23,11 @@
 
 #pragma once
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include <algorithm>
+#include <climits>
+#include <emmintrin.h>
 #include <math.h>
-
-
-// Filter an image in horizontal direction with a one-dimensional filter
-// PixelWidth is the distance in bytes between pixels
-template<ptrdiff_t PixelDist>
-void SeparableFilterX(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor)
-{
-#pragma omp parallel for
-	for (int y = 0; y < height; y++) {
-		unsigned char *in = src + y*stride;
-		unsigned char *out = dst + y*stride;
-		for (int x = 0; x < width; x++) {
-			int accum = 0;
-			for (int k = 0; k < kernel_size; k++) {
-				int xofs = k - kernel_size/2;
-				if (x+xofs < 0) xofs += width;
-				if (x+xofs >= width) xofs -= width;
-				accum += (int)(in[xofs*PixelDist] * kernel[k]);
-			}
-			accum /= divisor;
-			if (accum > 255) accum = 255;
-			if (accum < 0) accum = 0;
-			*out = (unsigned char)accum;
-			in+=PixelDist;
-			out+=PixelDist;
-		}
-	}
-}
-
-
-// Filter an image in vertical direction with a one-dimensional filter
-// This one templated with PixelWidth since the channel interlacing is horizontal only,
-// filtering once vertically will automatically catch all channels.
-// (Width must be multiplied by pixel width for that to happen though.)
-template<ptrdiff_t PixelDist>
-void SeparableFilterY(unsigned char *src, unsigned char *dst, int width, int height, ptrdiff_t stride, int *kernel, int kernel_size, int divisor)
-{
-#pragma omp parallel for
-	width *= PixelDist;
-	for (int  x = 0; x < width; x+=PixelDist) {
-		unsigned char *in = src + x;
-		unsigned char *out = dst + x;
-		for (int y = 0; y < height; y++) {
-			int accum = 0;
-			for (int k = 0; k < kernel_size; k++) {
-				int yofs = k - kernel_size/2;
-				if (y+yofs < 0) yofs += height;
-				if (y+yofs >= height) yofs -= height;
-				accum += (int)(in[yofs*stride] * kernel[k]);
-			}
-			accum /= divisor;
-			if (accum > 255) accum = 255;
-			if (accum < 0) accum = 0;
-			*out = (unsigned char)accum;
-			in += stride;
-			out += stride;
-		}
-	}
-}
-
+#include <vector>
 
 static inline double NormalDist(double sigma, double x)
 {
@@ -97,14 +38,15 @@ static inline double NormalDist(double sigma, double x)
 
 
 struct GaussianKernel {
-	int *kernel;
+	double sigma;
+	std::vector<int> kernel;
 	int width;
 	int divisor;
-	inline GaussianKernel(double sigma)
+	explicit GaussianKernel(double sigma) : sigma(sigma)
 	{
 		width = (int)(sigma*3 + 0.5) | 1; // binary-or with 1 to make sure the number is odd
 		if (width < 3) width = 3;
-		kernel = new int[width];
+		kernel.resize(width);
 		kernel[width/2] = (int)(NormalDist(sigma, 0) * 255);
 		divisor = kernel[width/2];
 		for (int x = width/2-1; x >= 0; x--) {
@@ -114,8 +56,45 @@ struct GaussianKernel {
 			kernel[width - x - 1] = val;
 		}
 	}
-	inline ~GaussianKernel()
+	// MOD pads each edge with at least one kernel radius of zeroes. The
+	// wrapped samples of the original filter therefore contribute nothing.
+	// Transpose between passes so both convolutions read contiguous rows.
+	void Blur(unsigned char* plane, int w, int h, ptrdiff_t pitch, int padding) const
 	{
-		delete[] kernel;
+		const int radius = width / 2;
+		const int expanded = w + 2 * radius;
+		std::vector<unsigned char> temp(static_cast<size_t>(expanded) * h);
+		std::vector<int> sums((std::max)(w, h) + 2 * radius);
+		FilterAndTranspose(plane + padding * (pitch + 1), pitch, temp.data(), h, w, h, sums);
+		FilterAndTranspose(temp.data(), h, plane + (padding - radius) * (pitch + 1), pitch, h, expanded, sums);
+	}
+
+private:
+	void FilterAndTranspose(const unsigned char* src, ptrdiff_t srcPitch,
+		unsigned char* dst, ptrdiff_t dstPitch, int w, int h, std::vector<int>& sums) const
+	{
+		for (int y = 0; y < h; ++y, src += srcPitch) {
+			std::fill_n(sums.begin(), w + width - 1, 0);
+			for (int k = 0; k < width; ++k) {
+				const int weight = kernel[k];
+				// Widen products before accumulating. Very narrow kernels can
+				// have weights too large for a 16-bit product even for one byte.
+				int x = 0;
+				const auto zero = _mm_setzero_si128();
+				const auto factor = _mm_set1_epi16(static_cast<short>(weight));
+				for (; weight <= USHRT_MAX / UCHAR_MAX && x <= w - 8; x += 8) {
+					const auto pixels = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src + x));
+					const auto products = _mm_mullo_epi16(_mm_unpacklo_epi8(pixels, zero), factor);
+					auto* out = reinterpret_cast<__m128i*>(&sums[x + k]);
+					_mm_storeu_si128(out, _mm_add_epi32(_mm_loadu_si128(out), _mm_unpacklo_epi16(products, zero)));
+					_mm_storeu_si128(out + 1, _mm_add_epi32(_mm_loadu_si128(out + 1), _mm_unpackhi_epi16(products, zero)));
+				}
+				for (; x < w; ++x) sums[x + k] += src[x] * weight;
+			}
+			// The symmetric kernel spreads each pixel over its neighbours.
+			// Truncate to a byte after each pass, including the intermediate one.
+			for (int x = 0; x < w + width - 1; ++x)
+				dst[x * dstPitch + y] = static_cast<unsigned char>(sums[x] / divisor);
+		}
 	}
 };

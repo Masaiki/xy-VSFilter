@@ -2,10 +2,16 @@
 #define __DRAW_ITEM_21D18040_C396_4CA5_BFCE_5616A63F2C56_H__
 
 #include <WTypes.h>
+#include <functional>
 #include "RTS.h"
 #include <atlcoll.h>
 #include <boost/shared_ptr.hpp>
 #include "xy_bitmap.h"
+
+// Independent raster jobs or disjoint scanline bands. The caller also
+// drains the queue, including when no thread pool work can be created.
+unsigned DrawWorkerLimit();
+void RunDrawTasks(size_t count, const std::function<void(size_t)>& draw);
 
 class OverlayPaintMachine;
 typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
@@ -27,7 +33,6 @@ public:
     DWORD switchpts[6];
     bool  fBody;
     bool  fBorder;
-    bool  vsfilter_mod_compatibility;
     SharedPtrConstModPaintSource mod_paint_source;
 
     bool  use_addition_draw;
@@ -41,13 +46,12 @@ public:
     static CRectCoor2 ModPaintDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
     const SharedPtrDrawItemHashKey& GetHashKey();
 
-    static DrawItem* CreateDrawItem(const SharedPtrOverlayPaintMachine& overlay_paint_machine,
+    static boost::shared_ptr<DrawItem> CreateDrawItem(const SharedPtrOverlayPaintMachine& overlay_paint_machine,
         const CRect& clipRect,
         const SharedPtrCClipperPaintMachine &clipper,
         int xsub, int ysub,
         const DWORD* switchpts, bool fBody, bool fBorder,
-        const SharedPtrConstModPaintSource& mod_paint_source = SharedPtrConstModPaintSource(),
-        bool vsfilter_mod_compatibility = false);
+        const SharedPtrConstModPaintSource& mod_paint_source = SharedPtrConstModPaintSource());
 };
 
 typedef ::boost::shared_ptr<DrawItem> SharedPtrDrawItem;
@@ -70,7 +74,7 @@ public:
 public:
     static CRectCoor2 GetDirtyRect( CompositeDrawItem& item );
 
-    static void Draw(XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList);
+    static void Draw(XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList, bool allowAddition);
     static void DrawDirect(SubPicDesc& target, CompositeDrawItemListList& compDrawItemListList);
 };
 
@@ -80,10 +84,10 @@ public:
     CAtlList<SharedPtrDrawItem> draw_item_list;
     CRectCoor2 clip_rect;
 public:
-    void Draw(SharedPtrXyBitmap *bitmap, ULONGLONG *bitmap_identity_num);
+    size_t GetBitmapId(XyColorSpace color_space);
+    void PrepareMasks();
+    void Render(XyBitmap* bitmap, XyColorSpace color_space);
     void DrawDirect(XyBitmap* bitmap);
-
-    void CreateHashKey(GroupedDrawItemsHashKey *key);
 };
 
 #endif // __DRAW_ITEM_21D18040_C396_4CA5_BFCE_5616A63F2C56_H__
