@@ -1,78 +1,219 @@
-## What is this
-This is a subtitle render filter for directshow video players such as mpc-hc/mpc-be, potplayer with madVR, which use libass to render ASS and SSA format subtitles, and origns from https://github.com/Cyberbeing/xy-VSFilter/pull/16, named XySubFilter with libass.
+# xy-VSFilter / XySubFilter with libass
 
-## How to use
-1. Run Install_XySubFilter.bat as administrator and dont move or delete the "XySubFilter.dll".
-    - Alternatively, you can install [XySubFilter](https://scoop.sh/#/apps?q=xysubfilter-libass-np&s=0&d=1&o=true) via Scoop:
-    ```
-    scoop bucket add nonportable
-    scoop install xysubfilter-libass-np -g
-    ```
-3. Select XySubFilter in your player as your subtitle renderer.
-    - Options -> Subtitle -> Subtitle renderer in MPC-BE 
-    - Options -> Playback -> Output -> Subtitle Renderer in MPC-HC
+[![Regression CI](https://github.com/Masaiki/xy-VSFilter/actions/workflows/main.yml/badge.svg?branch=xysubfilter_libass)](https://github.com/Masaiki/xy-VSFilter/actions/workflows/main.yml)
 
-When updating an existing installation, close the player, replace the DLL in
-its installed location, and run `Install_XySubFilter.bat` as administrator again
-before restarting the player. New property tabs such as `libass` have their own
-COM class registrations; replacing or rebuilding the DLL alone leaves those
-classes unregistered, so the player can show the old tabs while omitting the new
-ones. For a development build without the install script next to it, register
-the DLL using `regsvr32.exe "<full path to XySubFilter.dll>"` from an elevated
-command prompt.
+xy-VSFilter and XySubFilter are Windows DirectShow filters for external and
+embedded subtitles. Both use [libass](https://github.com/libass/libass) by
+default for ASS/SSA and include a traditional VSFilter renderer with optional
+VSFilterMod compatibility.
 
-The **Logs** tab shows a snapshot of recent libass messages from all instances
-of this filter DLL in the current player process. Open the tab or click
-**Refresh** after reproducing an issue, then use **Copy all** to copy the text.
-Logging starts when libass initializes, including for external and embedded
-ASS/SSA subtitles. The in-memory buffer retains up to 256 messages (2 KiB per
-message, with longer messages marked as truncated); verbose debug output is
-excluded. Logs are not saved to disk and disappear when the DLL is unloaded.
+**[Download the latest release](https://github.com/Masaiki/xy-VSFilter/releases/latest)** ·
+[Installation](#installation) · [Player setup](#player-setup) ·
+[VSFilterMod](#vsfiltermod-compatibility) · [libass settings](#libass-settings) ·
+[Troubleshooting](#troubleshooting)
 
-For libass, automatic event pruning only applies to streamed subtitles. External
-ASS files keep all events for backward seeking. Changing style overrides reparses
-the original file or stream header and preserves buffered stream packets.
+## Which filter should I use?
 
-## How to compile
-1. Clone or download release from https://github.com/ShiftMediaProject/VSYASM and https://github.com/ShiftMediaProject/VSNASM, and run install_script.bat as administrator.
-2. Clone the repo and run `git submodule update --init --recursive --remote` in the folder.
-3. In Visual Studio, manully set the Runtime Library of libass and its dependencies to "/MT" for Release and "/MTd" for Debug. See [here](https://docs.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library?view=msvc-170) for more.
-4. Build project xy_sub_filter.
+Choose the filter that fits your player's video pipeline. You can switch ASS/SSA
+renderers later without installing a different DLL.
+
+| Filter | How it works | When to use it |
+| --- | --- | --- |
+| **XySubFilter** (`XySubFilter.dll`) | Sends subtitle bitmaps to the video renderer for composition. | Your player and video renderer support XySubFilter, for example with madVR. |
+| **xy-VSFilter** (`VSFilter.dll`, shown as **DirectVobSub**) | Blends subtitles into the video frames before they reach the video renderer. | You use a traditional DirectShow filter chain or your video renderer cannot accept separate subtitle bitmaps. |
+
+For a script that uses VSFilterMod effects, either filter works. Follow the
+[compatibility settings](#vsfiltermod-compatibility) after installation.
+
+## Installation
+
+### Manual installation
+
+1. Close the player. Download the archive for your chosen filter from
+   [Releases](https://github.com/Masaiki/xy-VSFilter/releases).
+2. Match the DLL to the **player's architecture**. Use `x64` for a 64-bit player
+   or `x86` (Win32) for a 32-bit player, even on 64-bit Windows.
+3. Extract the DLL and its scripts to a permanent folder. Open **Command Prompt
+   as administrator**, change to that folder, and run the matching install script.
+4. Restart the player and [select the filter](#player-setup). Keep the DLL in
+   its registered location.
+
+| Filter | Install or re-register | Uninstall |
+| --- | --- | --- |
+| XySubFilter | `Install_XySubFilter.bat` | `Uninstall_XySubFilter.bat` |
+| xy-VSFilter | `Install_VSFilter.bat` | `Uninstall_VSFilter.bat` |
+
+**To update**, close the player, replace the DLL in its installed location, and
+run the install script again as administrator. This registers new property pages
+such as **libass** and **Logs**. Replacing the DLL alone can leave these tabs missing.
+
+**To uninstall**, close the player and run the matching uninstall script from
+that folder as administrator before removing the files.
+
+### Scoop (XySubFilter only)
+
+You can also install the [Scoop package](https://github.com/ScoopInstaller/Nonportable/blob/master/bucket/xysubfilter-libass-np.json)
+from an elevated PowerShell window.
+
+```powershell
+scoop bucket add nonportable
+scoop install xysubfilter-libass-np -g
+```
+
+If you installed with Scoop, use Scoop to update or uninstall the package.
+
+## Player setup
+
+Select **XySubFilter** in your player's subtitle renderer settings.
+
+- **MPC-HC** — Options → Playback → Output → Subtitle Renderer
+- **MPC-BE** — Options → Subtitle → Subtitle renderer
+
+For **xy-VSFilter**, enable **DirectVobSub** in the player's DirectShow filter
+settings. During playback, check the active filters to see which one loaded.
+If subtitles appear twice, disable the player's own subtitle rendering.
+
+In **PotPlayer**, the auto-loading DirectVobSub filter can pick up embedded tracks
+with the built-in video decoder when embedded subtitle loading is enabled. Once
+DirectVobSub takes over, those tracks may disappear from PotPlayer's subtitle
+menu. Use the DirectVobSub tray menu or hotkeys to switch tracks.
+
+## Rendering backends
+
+Open the active filter's properties during playback. The backend determines how
+subtitle scripts are interpreted. Different backends can produce different line
+breaks, font choices, positioning, and effects.
+
+| Backend | When to use it |
+| --- | --- |
+| **libass (default)** | Start here for ASS/SSA playback. Use the **libass** tab to adjust fonts, layout, and styles. |
+| **VSFilter (legacy)** | Choose this for scripts authored for traditional VSFilter behavior or VSFilterMod extensions. |
+| **CSRI (experimental)** | In XySubFilter, select an external renderer DLL under **CSRI Renderer Path** on the **Main** tab. |
+
+In **XySubFilter**, use **Main → Rendering backend**. Check **Actual backend**
+to see what the current track uses. For example, non-ASS/SSA text subtitles can
+use the built-in VSFilter renderer even when libass is selected.
+
+In **DirectVobSub**, open **More** and check **Use VSFilter (legacy) ASS
+implementation** to switch from libass to VSFilter. Clear it to return to libass.
+
+For legacy text rendering, the **More** tab offers **Legacy GDI (TextOutW)**,
+**Auto fallback**, and **Uniscribe**. Try **Auto fallback** if the selected
+font lacks characters used by the subtitle.
 
 ## VSFilterMod compatibility
 
-The `VSFilter` rendering backend has an explicit `VSFilter compatibility`
-setting:
+VSFilterMod is built in. No separate VSFilterMod DLL is required.
 
-- `xy-VSFilter (default)` preserves the existing xy-VSFilter behavior.
-- `VSFilterMod` enables the MOD-only tag semantics.
+| Filter | How to enable VSFilterMod |
+| --- | --- |
+| XySubFilter | On **Main**, set **Rendering backend** to **VSFilter (legacy)**, then set **VSFilter compatibility** to **VSFilterMod**. |
+| DirectVobSub | On **More**, check **Use VSFilter (legacy) ASS implementation**, then set **VSFilter compatibility** to **VSFilterMod**. |
 
-The setting is disabled, but retained, while another rendering backend is
-selected. It is never selected automatically from subtitle contents.
+The default is **xy-VSFilter**. The filter remembers your choice when another
+backend is active and never switches modes based on subtitle contents.
+Only enable MOD for scripts that use its syntax. For example, `\rnd20` applies
+random displacement in MOD mode but selects style `nd20` via `\r` in xy mode.
 
-Implemented MOD commands include `\1img` through `\4img`, `\1vc` through
-`\4vc`, `\1va` through `\4va`, `\distort`, `\frs`, `\fsvp`, `\jitter`,
-`\mover`, `\moves3`, `\moves4`, `\movevc`, `\rnd`, `\rndx`, `\rndy`,
-`\rndz`, `\rnds`, and `\z`, together with the VSFilterMod forms of `\fsc`,
-`\pos`, and `\org`. External PNG files, ASS `[Graphics]` resources, subtitle
-directory lookup, and the Aegisub resource path are supported.
+| Effect | Supported commands |
+| --- | --- |
+| Image fills | `\1img` through `\4img` |
+| Color and alpha gradients | `\1vc` through `\4vc`, `\1va` through `\4va` |
+| Transformations | `\distort`, `\frs`, `\fsvp`, `\z` |
+| Motion | `\mover`, `\moves3`, `\moves4`, `\movevc` |
+| Jitter and random effects | `\jitter`, `\rnd`, `\rndx`, `\rndy`, `\rndz`, `\rnds` |
+| Extended syntax | `\fsc`, `\pos`, `\org` |
 
-Ordinary solid-color subtitles continue to use the existing SSE2 rasterizer
-path. MOD state is allocated only after a MOD feature is applied, PNG files are
-decoded through WIC once per resource state, and only gradient/image draw items
-use the variable-paint pixel loop. Switching compatibility mode clears rendered
-subtitle and bitmap state. The shared ASS tag cache keys each block by its text
-and compatibility mode. Each mode matches its longest known command prefix,
-so `\rnd20` selects style `nd20` via `\r` in xy mode and sets random displacement
-in MOD mode.
+Image fills support external PNG files and embedded ASS `[Graphics]` resources.
+The filter can look up images in the subtitle directory and the Aegisub resource
+path. Some scripts may render differently from the original VSFilterMod.
 
-## Note
-This project (XySubFilter with libass) is a **variant** of XySubFilter, which uses [libass](https://github.com/libass/libass) to render **SSA/ASS**, so
-1. This project may have some compatibility issues with XySubFilter when rendering SSA/ASS, which is largely dependent on the libass ( of course, we welcome issues, if you don't know whether this comes from libass or from itself )
-2. As for the rest of the project ( such as srt, sup and other basic parts ), I basically left it unchanged, so basically it inherits all the strengths and weaknesses of the original project
+## libass settings
 
-## License
+Select libass and open the **libass** tab in either filter.
+
+- **Rendering** — Adjust font scale, line spacing, vertical position, text shaping,
+  and font hinting.
+- **Style Override** — Load a styles file or enter comma-separated overrides such
+  as `Default.FontSize=48,Default.Outline=2`. Select **No** to ignore these
+  overrides. To enlarge dialogue without scaling signs, increase **Font scale**
+  with **Scale (default)** selected and **Scale signs (typesetting) too** unchecked.
+- **Fonts** — Use fonts embedded in the media container or supply a fonts directory.
+- **Caches & Memory** — Set glyph and bitmap cache limits. A limit of `0` uses
+  the libass default. **Prune delay** applies only to streamed events and `-1`
+  disables pruning. External ASS files retain all events for backward seeking.
+
+Changing style overrides rebuilds the track from its original data and preserves
+buffered subtitle packets for embedded tracks.
+
+## Performance
+
+The built-in VSFilter renderer reuses unchanged frames, text layouts, and vector
+geometry. It can prepare complex events ahead of time and draw independent bitmap
+regions in parallel. Both xy and MOD modes benefit automatically.
+
+With libass, the filter can keep distant regions such as dialogue and a sign in
+separate bitmaps to avoid copying the empty space between them. Dense animations
+can still exceed the time available per frame, especially at high resolutions.
+
+## Troubleshooting
+
+- **The filter is missing.** Check the player's architecture, the registered DLL
+  location, and the player's active DirectShow filters.
+- **The libass or Logs tab is missing.** Close the player and re-run the matching
+  [install script](#manual-installation) as administrator from the DLL folder.
+- **Fonts or effects look wrong.** Check the active backend, the compatibility
+  mode, and the fonts available to the filter. For libass, reproduce the issue
+  and choose **Logs → Refresh → Copy all** before closing the player.
+
+The **Logs** tab shows up to 256 recent libass messages shared by instances of
+that filter DLL in the current player process. Messages are limited to 2 KiB
+each. The log stays in memory and disappears when the DLL unloads.
+
+When [reporting an issue](https://github.com/Masaiki/xy-VSFilter/issues), include
+the filter version, player and video renderer, active backend, subtitle format,
+and a timestamp. A short sample and a screenshot help reproduce rendering issues.
+Review logs for private paths before sharing them.
+
+## Building from source
+
+Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell 7.
+Install [VSNASM](https://github.com/ShiftMediaProject/VSNASM) and
+[VSYASM](https://github.com/ShiftMediaProject/VSYASM) using their `install_script.bat`
+scripts as administrator. The [CI workflow](.github/workflows/main.yml) shows the
+setup, including the Visual C++ 2010 Redistributable for VSYASM.
+
+Clone with full history, tags, and the pinned submodules. Run the build and
+regression tests from PowerShell 7.
+
+```powershell
+git clone --recurse-submodules https://github.com/Masaiki/xy-VSFilter.git
+cd xy-VSFilter
+./scripts/Run-RegressionTests.ps1 -Configuration Release -Platform x64
+```
+
+For an existing checkout, run `git submodule update --init --recursive` first.
+The Release build produces both DLLs in `bin\lib_17.0\x64\Release\`. Use
+`-Platform Win32` for 32-bit builds. See the [regression test guide](test/unit_test/README.md)
+and [pixel comparison guide](test/pixel_regression/README.md) for details.
+
+To register a locally built DLL without the install script, run
+`regsvr32.exe "<full path to the DLL>"` from an elevated Command Prompt.
+
+To inspect subtitle frames without a player, build the `render_frames` project in
+[VSFilter.sln](VSFilter.sln). From the repository root, this example renders two
+frames and writes a `manifest.tsv` with SHA-256 hashes. Times are in seconds.
+
+```powershell
+./bin/lib_17.0/x64/Release/render_frames.exe --times '1.5,2.5' --manifest test/unit_test/fixtures/libass_regression.ass
+```
+
+## Credits and license
+
+This project builds on [xy-VSFilter and XySubFilter](https://github.com/Cyberbeing/xy-VSFilter)
+and the [original libass integration](https://github.com/Cyberbeing/xy-VSFilter/pull/16).
+See [License.txt](License.txt) for the original xy-VSFilter license.
 
 The VSFilterMod-derived compatibility work is covered by GPLv3. See
-[NOTICE-VSFilterMod.md](NOTICE-VSFilterMod.md) for source, commit, copyright,
+[NOTICE-VSFilterMod.md](NOTICE-VSFilterMod.md) for its source, copyright,
 and distribution details.
