@@ -64,22 +64,33 @@ jobs:
       # covers the vcpkg checkout, compiler, and triplet, not just vcpkg.json. A
       # fixed cache key would keep restoring stale binaries after any of those
       # change, and actions/cache never saves over an exact key hit. Restore the
-      # newest entry by prefix instead and save a new one whenever vcpkg added
-      # binaries during the build.
+      # newest entry by prefix instead and save a new one whenever vcpkg changed
+      # the cache during the build.
+      #
+      # Jobs for the same platform share entries: the static triplets build both
+      # debug and release libraries, so release-x64 and debug-x64 produce the
+      # same binaries. matrix.name only keeps their save keys unique.
       - name: Restore vcpkg binary cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: vcpkg-${{ matrix.name }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
           restore-keys: |
-            vcpkg-${{ matrix.name }}-${{ hashFiles('vcpkg.json') }}-
-            vcpkg-${{ matrix.name }}-
+            vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-${{ matrix.platform }}-
 
-      - name: Count restored vcpkg binaries
+      # Fingerprint paths, sizes, and write times rather than counting files:
+      # vcpkg names archives by ABI hash, so a rebuilt package replaces its
+      # archive under the same name.
+      - name: Fingerprint restored vcpkg binaries
+        id: vcpkg-before
         shell: pwsh
         run: |
-          $count = @(Get-ChildItem -LiteralPath $env:VCPKG_DEFAULT_BINARY_CACHE -Recurse -File).Count
-          "VCPKG_RESTORED_BINARIES=$count" >> $env:GITHUB_ENV
+          $files = @(Get-ChildItem -LiteralPath $env:VCPKG_DEFAULT_BINARY_CACHE -Recurse -File | Sort-Object FullName)
+          $listing = ($files | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
+          $hash = (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($listing)))).Hash
+          Write-Host "vcpkg binary cache: $($files.Count) file(s) restored."
+          "VCPKG_CACHE_FINGERPRINT=$hash" >> $env:GITHUB_ENV
 
       - name: Install VS2010 Redistributable for VSYASM
         shell: pwsh
@@ -102,22 +113,26 @@ jobs:
             -Platform '${{ matrix.platform }}' `
             -ResultsDirectory '.ci-results\${{ matrix.name }}'
 
-      # Save even when the regression tests fail: the dependencies built fine.
-      - name: Check for new vcpkg binaries
+      # Runs even when the build or regression tests fail, since the
+      # dependencies may have built fine, but only if the cache was set up.
+      - name: Check for changed vcpkg binaries
         id: vcpkg-binaries
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.vcpkg-before.outcome == 'success' }}
         shell: pwsh
         run: |
-          $count = @(Get-ChildItem -LiteralPath $env:VCPKG_DEFAULT_BINARY_CACHE -Recurse -File).Count
-          Write-Host "vcpkg binary cache: $env:VCPKG_RESTORED_BINARIES restored, $count now."
-          "changed=$($count -ne [int]$env:VCPKG_RESTORED_BINARIES)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          $files = @(Get-ChildItem -LiteralPath $env:VCPKG_DEFAULT_BINARY_CACHE -Recurse -File | Sort-Object FullName)
+          $listing = ($files | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
+          $hash = (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($listing)))).Hash
+          $changed = $hash -ne $env:VCPKG_CACHE_FINGERPRINT
+          Write-Host "vcpkg binary cache: $($files.Count) file(s) now, changed: $changed."
+          "changed=$($changed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Save vcpkg binary cache
         if: ${{ !cancelled() && steps.vcpkg-binaries.outputs.changed == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: vcpkg-${{ matrix.name }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
 
       - name: Upload test reports
         if: always()
