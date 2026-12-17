@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
+#include "moreuuids.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 #include "../../../subtitles/TextRendererMode.h"
 #include "../../../subtitles/VsFilterCompatibility.h"
@@ -808,6 +809,97 @@ void DirectVobSubImpl::SaveKnownSourceFilters( const CAtlArray<CStringW>& filter
         tmp.Format(ResStr(IDS_RK_FRIENDLY_NAME), i+1);
         theApp.WriteProfileString(ResStr(IDS_R_KNOWN_SOURCE_FILTER), tmp, filter_name[i]);
     }
+}
+
+bool DirectVobSubImpl::IsPotPlayerProcess()
+{
+    // theApp.m_AppName comes from STARTUPINFO::lpTitle, which is the shortcut name when the player
+    // is started from a shortcut, so use the executable path instead.
+    WCHAR path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len == MAX_PATH) {
+        return false;
+    }
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
+}
+
+static bool IsSubtitleOutputPin(IPin* pPin)
+{
+    PIN_DIRECTION dir;
+    if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT) {
+        return false;
+    }
+    bool is_subtitle = false;
+    BeginEnumMediaTypes(pPin, pEM, pmt)
+    {
+        if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
+            is_subtitle = true;
+            break;
+        }
+    }
+    EndEnumMediaTypes(pmt)
+    return is_subtitle;
+}
+
+bool DirectVobSubImpl::HasSubtitleOutputPin(IFilterGraph* pGraph)
+{
+    BeginEnumFilters(pGraph, pEF, pBF)
+    {
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            if (IsSubtitleOutputPin(pPin)) {
+                return true;
+            }
+        }
+        EndEnumPins
+    }
+    EndEnumFilters
+    return false;
+}
+
+void DirectVobSubImpl::ConnectSubtitlePins(IFilterGraph* pGraph, IBaseFilter* pSelf, const std::function<IPin*()>& get_free_input)
+{
+    BeginEnumFilters(pGraph, pEF, pBF)
+    {
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            if (!IsSubtitleOutputPin(pPin)) {
+                continue;
+            }
+            CComPtr<IPin> pPinTo;
+            if (SUCCEEDED(pPin->ConnectedTo(&pPinTo))) {
+                if (GetFilterFromPin(pPinTo) == pSelf) {
+                    continue;
+                }
+                HRESULT hr = pGraph->Disconnect(pPinTo);
+                if (SUCCEEDED(hr)) {
+                    hr = pGraph->Disconnect(pPin);
+                }
+                if (FAILED(hr)) {
+                    XY_LOG_WARN("Failed to disconnect subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
+                    continue;
+                }
+            }
+            // The filters always keep a subtitle input pin free for the next stream, though after a
+            // disconnect it is not necessarily the last one.
+            IPin* pFreeInput = get_free_input();
+            ASSERT(pFreeInput);
+            HRESULT hr = pGraph->ConnectDirect(pPin, pFreeInput, NULL);
+            XY_LOG_INFO("Connect subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
+        }
+        EndEnumPins
+    }
+    EndEnumFilters
+}
+
+bool DirectVobSubImpl::IsEmbeddedLoadEnabled()
+{
+    int level;
+    bool external_load, web_load, embedded_load;
+    get_LoadSettings(&level, &external_load, &web_load, &embedded_load);
+    return level == LOADLEVEL_ALWAYS || (level == LOADLEVEL_WHEN_NEEDED && embedded_load);
 }
 
 // XyOptionsImpl

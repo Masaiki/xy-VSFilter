@@ -491,6 +491,7 @@ STDMETHODIMP XySubFilter::Pause()
     if (!m_not_first_pause)
     {
         m_not_first_pause = true;
+        ConnectPotPlayerSubtitlePins();
         if (m_pSubStreams.GetCount()>0 || m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL]==LOADLEVEL_ALWAYS)
         {
             hr = FindAndConnectConsumer(m_pGraph);
@@ -2916,6 +2917,25 @@ HRESULT XySubFilter::GetRidOfVSFilter()
         }
     }
     return hr;
+}
+
+// PotPlayer workaround, see DirectVobSubImpl::IsPotPlayerProcess. XySubFilter has no video pins, so the
+// first Pause is the first point where PotPlayer has finished building the graph and connected the
+// subtitle pins to its decoder. XySubFilter has no output pins and is paused before the decoder and the
+// splitter, which are still stopped then, so the pins can be reconnected.
+void XySubFilter::ConnectPotPlayerSubtitlePins()
+{
+    if (!IsEmbeddedLoadEnabled() || !IsPotPlayerProcess()) {
+        return;
+    }
+    ConnectSubtitlePins(m_pGraph, this, [this]() -> IPin* {
+        for (size_t i = 0; i < m_pSubtitleInputPin.GetCount(); i++) {
+            if (!m_pSubtitleInputPin[i]->IsConnected()) {
+                return m_pSubtitleInputPin[i];
+            }
+        }
+        return NULL;
+    });
 }
 
 HRESULT XySubFilter::StartStreaming()
