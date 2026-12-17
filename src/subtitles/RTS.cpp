@@ -6044,11 +6044,12 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         return E_NOTIMPL;
     }
 
-    if (cvideo_rect.left!=0 || cvideo_rect.top!=0)
-    {
-        XY_LOG_WARN("FIXME: supported with hack");
-        cvideo_rect.MoveToXY(0,0);
-    }
+    // Consumers may report rects in window coordinates. Every backend renders
+    // relative to the video's top-left. Frames report consumer rects, and
+    // XySubRenderFrame::GetBitmap adds the output rect's top-left back.
+    const CPoint video_origin = cvideo_rect.TopLeft();
+    const CRect render_video_rect = cvideo_rect - video_origin;
+    const CRect render_target_rect = CRect(subtitle_target_rect) - video_origin;
 
     XyColorSpace color_space = XY_CS_ARGB;
     switch(spd_type)
@@ -6073,38 +6074,38 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
     render_frame_creater->SetColorSpace(color_space);
 
-    if( m_video_rect != CRect(cvideo_rect.left*MAX_SUB_PIXEL,
-                              cvideo_rect.top*MAX_SUB_PIXEL,
-                              cvideo_rect.right*MAX_SUB_PIXEL,
-                              cvideo_rect.bottom*MAX_SUB_PIXEL)
-        || m_subtitle_target_rect != CRect(subtitle_target_rect.left*MAX_SUB_PIXEL,
-                                           subtitle_target_rect.top*MAX_SUB_PIXEL,
-                                           subtitle_target_rect.right*MAX_SUB_PIXEL,
-                                           subtitle_target_rect.bottom*MAX_SUB_PIXEL)
+    if( m_video_rect != CRect(render_video_rect.left*MAX_SUB_PIXEL,
+                              render_video_rect.top*MAX_SUB_PIXEL,
+                              render_video_rect.right*MAX_SUB_PIXEL,
+                              render_video_rect.bottom*MAX_SUB_PIXEL)
+        || m_subtitle_target_rect != CRect(render_target_rect.left*MAX_SUB_PIXEL,
+                                           render_target_rect.top*MAX_SUB_PIXEL,
+                                           render_target_rect.right*MAX_SUB_PIXEL,
+                                           render_target_rect.bottom*MAX_SUB_PIXEL)
         || m_size != CSize(original_video_size.cx*MAX_SUB_PIXEL, original_video_size.cy*MAX_SUB_PIXEL) )
     {
-        if (!Init(cvideo_rect, subtitle_target_rect, original_video_size))
+        if (!Init(render_video_rect, render_target_rect, original_video_size))
         {
             XY_LOG_FATAL("Failed to Init.");
             return E_FAIL;
         }
-
-        render_frame_creater->SetOutputRect(cvideo_rect);
-        render_frame_creater->SetClipRect(subtitle_target_rect);
     }
 
 	if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded && (color_space == XY_CS_ARGB || color_space == XY_CS_ARGB_F)) {
 		csri_fmt fmt = {
 			CSRI_F_BGRA,
-			subtitle_target_rect.right - subtitle_target_rect.left,
-			subtitle_target_rect.bottom - subtitle_target_rect.top,
+			render_video_rect.Width(),
+			render_video_rect.Height(),
 		};
 		if (m_csri_context.m_loader->csri_request_fmt(m_csri_context.m_inst.get(), &fmt) != 0) {
 			XY_LOG_ERROR("CSRI renderer rejected BGRA format " << fmt.width << "x" << fmt.height);
 			return E_FAIL;
 		}
-		auto xy_sub_render_frame = XySubRenderFrameCreater::GetDefaultCreater()->NewXySubRenderFrame(1);
-		XyBitmap *tmp = XySubRenderFrameCreater::GetDefaultCreater()->CreateBitmap(subtitle_target_rect);
+		// CSRI and libass lay out the script over the whole video and do not
+		// move subtitles into the target's black bars, so they clip to the video.
+		auto xy_sub_render_frame = XySubRenderFrameCreater::NewXySubRenderFrame(
+			render_frame_creater->SnapshotConfig(color_space, video_rect, video_rect), 1);
+		XyBitmap *tmp = render_frame_creater->CreateBitmap(render_video_rect);
 		xy_sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
 		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
 		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
@@ -6138,9 +6139,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         }
 
         const XySubRenderFrameConfig cfg = render_frame_creater->SnapshotConfig(
-            color_space, cvideo_rect, subtitle_target_rect);
+            color_space, video_rect, video_rect);
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);
-        ass_set_frame_size(m_ass_context.m_renderer.get(), subtitle_target_rect.right-subtitle_target_rect.left, subtitle_target_rect.bottom-subtitle_target_rect.top);
+        ass_set_frame_size(m_ass_context.m_renderer.get(), render_video_rect.Width(), render_video_rect.Height());
 
         int changed = 0;
         ASS_Image *img = m_ass_context.RenderFrame(rt / 10000, &changed);
@@ -6223,7 +6224,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         CompositeDrawItem::Draw(&sub_render_frame, compDrawItemListList, !mod && color_space != XY_CS_AYUV_PLANAR);
     }
     ClearUnCachedSubtitle(sub2List);
-    sub_render_frame->MoveTo(video_rect.left, video_rect.top);
+    // Legacy rendering can move unpositioned lines into the target's black bars.
+    sub_render_frame->m_output_rect = config.output_rect;
+    sub_render_frame->m_clip_rect = config.clip_rect;
     (*subRenderFrame = sub_render_frame)->AddRef();
     if (m_active.until > ms) {
         m_active.config = config;
@@ -6295,23 +6298,26 @@ void CRenderedTextSubtitle::RenderOneSubtitle( const SIZECoor2& output_size,
     }
     else
     {
-        //set margin to move subtitles to black bars
+        //set margin to move subtitles to black bars (numpad alignment: 1-3 is the bottom row)
         switch(s->m_scrAlignment%3)
         {
         case 1: margin.x = video_org.x - margin_rect.left;  break; //move to left
         case 2: margin.x = video_org.x;                     break; //do not move so that it aligns with the middle of the video
-        case 3: margin.x = video_org.x + margin_rect.right; break; //move to right
+        case 0: margin.x = video_org.x + margin_rect.right; break; //move to right
         }
         switch((s->m_scrAlignment-1)/3)
         {
-        case 0: margin.y = video_org.y - margin_rect.top;    break; //move to top
+        case 0: margin.y = video_org.y + margin_rect.bottom; break; //move to bottom
         case 1: margin.y = video_org.y;                      break; //do not move so that it aligns with the middle of the video
-        case 2: margin.y = video_org.y + margin_rect.bottom; break;//move to bottom
+        case 2: margin.y = video_org.y - margin_rect.top;    break; //move to top
         }
         ASSERT(clipRect.Width()*MAX_SUB_PIXEL==output_size.cx && clipRect.Height()*MAX_SUB_PIXEL==output_size.cy);
-        clipRect.SetRect(0,0, 
-            (output_size.cx + video_org.x+margin_rect.left+margin_rect.right)>>3,
-            (output_size.cy + video_org.y+margin_rect.top +margin_rect.bottom)>>3);
+        // The whole target, which starts left of and above the video when it has bars there.
+        clipRect.SetRect(
+            (video_org.x - margin_rect.left)>>3,
+            (video_org.y - margin_rect.top)>>3,
+            (video_org.x + output_size.cx + margin_rect.right)>>3,
+            (video_org.y + output_size.cy + margin_rect.bottom)>>3);
     }
 
     CPoint clipper_offset(0, 0);

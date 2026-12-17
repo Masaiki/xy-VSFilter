@@ -444,6 +444,56 @@ namespace
         return snapshot;
     }
 
+    struct BitmapCopy
+    {
+        POINT position;
+        SIZE size;
+        std::vector<BYTE> pixels;
+    };
+
+    // Packed 32-bit formats only.
+    std::vector<BitmapCopy> CopyBitmaps(IXySubRenderFrame *frame)
+    {
+        std::vector<BitmapCopy> bitmaps;
+        int count = 0;
+        EXPECT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
+        for (int i = 0; i < count; ++i) {
+            BitmapCopy copy = {};
+            LPCVOID pixels = NULL;
+            int pitch = 0;
+            EXPECT_HRESULT_SUCCEEDED(frame->GetBitmap(
+                i, NULL, &copy.position, &copy.size, &pixels, &pitch));
+            const BYTE *row = static_cast<const BYTE *>(pixels);
+            for (int y = 0; y < copy.size.cy; ++y, row += pitch)
+                copy.pixels.insert(copy.pixels.end(), row, row + copy.size.cx * 4);
+            bitmaps.push_back(copy);
+        }
+        return bitmaps;
+    }
+
+    void ExpectFrameRects(IXySubRenderFrame *frame, const RECT &output, const RECT &clip)
+    {
+        RECT actual_output = {}, actual_clip = {};
+        ASSERT_HRESULT_SUCCEEDED(frame->GetOutputRect(&actual_output));
+        ASSERT_HRESULT_SUCCEEDED(frame->GetClipRect(&actual_clip));
+        EXPECT_TRUE(EqualRect(&output, &actual_output));
+        EXPECT_TRUE(EqualRect(&clip, &actual_clip));
+    }
+
+    void ExpectTranslated(const std::vector<BitmapCopy> &expected,
+                          const std::vector<BitmapCopy> &actual, int dx, int dy)
+    {
+        ASSERT_EQ(expected.size(), actual.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(expected[i].position.x + dx, actual[i].position.x);
+            EXPECT_EQ(expected[i].position.y + dy, actual[i].position.y);
+            EXPECT_EQ(expected[i].size.cx, actual[i].size.cx);
+            EXPECT_EQ(expected[i].size.cy, actual[i].size.cy);
+            EXPECT_TRUE(expected[i].pixels == actual[i].pixels);
+        }
+    }
+
     std::string OutputRegion(const FrameSnapshot &snapshot, int x, int y)
     {
         for (size_t i = 0; i < snapshot.bitmaps.size(); ++i) {
@@ -939,6 +989,254 @@ TEST_F(LibassRegressionTest, EmptyFrameResizeUpdatesOutputAndClipRects)
         ASSERT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
         EXPECT_EQ(0, count);
     }
+}
+
+// Consumers such as FrankyRenderer report rects in window coordinates, e.g. a
+// pillarboxed 4:3 video. A zoomed video can start left of or above the window.
+namespace
+{
+    const POINT kVideoOffsets[] = { { 480, 40 }, { 481, 41 }, { -37, -23 } };
+
+    CRect OffsetVideo(SIZE size, POINT offset)
+    {
+        return CRect(CPoint(0, 0), size) + offset;
+    }
+
+    CRect WithBars(CRect video)
+    {
+        video.InflateRect(40, 30, 50, 20);
+        return video;
+    }
+}
+
+// The frame for an offset video must be the origin-based frame translated.
+TEST_F(LibassRegressionTest, VideoOffsetTranslatesFrameAndRects)
+{
+    const RenderCase render_case = { 640, 360, 3500 };
+    const SIZE size = { render_case.width, render_case.height };
+    for (const int limit : { 1, 16 }) {
+        SCOPED_TRACE(limit);
+        const std::vector<BitmapCopy> expected =
+            CopyBitmaps(Render(render_case, kFormats[0], limit));
+        ASSERT_FALSE(expected.empty());
+        for (const POINT offset : kVideoOffsets) {
+            SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
+            const CRect video = OffsetVideo(size, offset);
+            // libass does not move lines into black bars, so a larger target is unused.
+            for (const CRect &target : { video, WithBars(video) }) {
+                CComPtr<IXySubRenderFrame> frame;
+                ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                    &frame, MSP_RGBA, video, target, size,
+                    static_cast<REFERENCE_TIME>(render_case.time_ms) * 10000, kFps));
+                ASSERT_TRUE(frame != NULL);
+                ExpectFrameRects(frame, video, video);
+                ExpectTranslated(expected, CopyBitmaps(frame), offset.x, offset.y);
+            }
+        }
+    }
+}
+
+// libass reports no change for another render at the same time, so only the
+// frame config tells an offset-only change apart.
+TEST_F(LibassRegressionTest, EmptyFrameOffsetChangeUpdatesOutputAndClipRects)
+{
+    const RenderCase render_case = { 640, 360, 500 };
+    const SIZE size = { render_case.width, render_case.height };
+    const CRect origin(CPoint(0, 0), size);
+    for (const FormatCase &format : { kFormats[0], kFormats[1] }) {
+        SCOPED_TRACE(format.name);
+        CComPtr<IXySubRenderFrame> origin_frame = Render(render_case, format, 1);
+        ASSERT_TRUE(origin_frame != NULL);
+        for (const POINT offset : kVideoOffsets) {
+            SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
+            const CRect video = OffsetVideo(size, offset);
+            CComPtr<IXySubRenderFrame> frame;
+            ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                &frame, format.spd_type, video, video, size,
+                static_cast<REFERENCE_TIME>(render_case.time_ms) * 10000, kFps));
+            ASSERT_TRUE(frame != NULL);
+            ExpectFrameRects(frame, video, video);
+            EXPECT_TRUE(CopyBitmaps(frame).empty());
+        }
+        ExpectFrameRects(origin_frame, origin, origin);
+        EXPECT_TRUE(CopyBitmaps(origin_frame).empty());
+    }
+}
+
+// XySubFilter requests CSRI_F_BGRA, which VSFilterMod supports but the built
+// VSFilter.dll does not, so a stub renderer stands in for it. It draws a fixed
+// box in the frame it is given.
+namespace
+{
+    const DWORD kStubCsriBox = 0x00102030; // opaque in XyBitmap's inverted alpha
+    csri_fmt g_stub_csri_fmt;
+
+    csri_rend *StubCsriRenderer() { static int renderer; return &renderer; }
+    csri_inst *StubCsriOpenMem(csri_rend *, const void *, size_t, csri_openflag *) { static int inst; return &inst; }
+    void StubCsriClose(csri_inst *) {}
+    void *StubCsriQueryExt(csri_rend *, csri_ext_id) { return NULL; }
+    int StubCsriRequestFmt(csri_inst *, const csri_fmt *fmt)
+    {
+        g_stub_csri_fmt = *fmt;
+        return fmt->pixfmt == CSRI_F_BGRA ? 0 : -1;
+    }
+    void StubCsriRender(csri_inst *, csri_frame *frame, double)
+    {
+        for (int y = 200; y < 220 && y < static_cast<int>(g_stub_csri_fmt.height); ++y) {
+            DWORD *row = reinterpret_cast<DWORD *>(frame->planes[0] + y * frame->strides[0]);
+            for (int x = 100; x < 140 && x < static_cast<int>(g_stub_csri_fmt.width); ++x)
+                row[x] = kStubCsriBox;
+        }
+    }
+}
+
+TEST_F(LibassRegressionTest, CsriVideoOffsetTranslatesFrameAndRects)
+{
+    wchar_t module[MAX_PATH] = {};
+    ASSERT_NE(0u, GetModuleFileNameW(NULL, module, _countof(module)));
+    CStringW csri_path(module);
+    csri_path = csri_path.Left(csri_path.ReverseFind(L'\\') + 1) + L"VSFilter.dll";
+    // Loading a real module keeps CSRI_Loader::is_loaded() true.
+    auto loader = std::make_shared<CSRI_Loader>();
+    ASSERT_TRUE(loader->load(csri_path)) << CW2A(csri_path);
+    loader->csri_renderer_default = StubCsriRenderer;
+    loader->csri_open_mem = StubCsriOpenMem;
+    loader->csri_close = StubCsriClose;
+    loader->csri_query_ext = StubCsriQueryExt;
+    loader->csri_request_fmt = StubCsriRequestFmt;
+    loader->csri_render = StubCsriRender;
+    subtitle_->m_csri_context.m_loader = loader;
+    ASSERT_TRUE(subtitle_->m_csri_context.csri_load_memory(
+        fixture_bytes_.data(), fixture_bytes_.size()));
+    subtitle_->m_render_backend = SUBTITLE_RENDER_BACKEND_CSRI;
+
+    const SIZE size = { 640, 360 };
+    const REFERENCE_TIME time = 35000000;
+    for (const int format : { MSP_RGBA, MSP_RGBA_F }) {
+        SCOPED_TRACE(format);
+        const CRect origin(CPoint(0, 0), size);
+        CComPtr<IXySubRenderFrame> base;
+        ASSERT_EQ(S_OK, subtitle_->RenderEx(&base, format, origin, origin, size, time, kFps));
+        ASSERT_TRUE(base != NULL);
+        const std::vector<BitmapCopy> expected = CopyBitmaps(base);
+        ASSERT_EQ(1u, expected.size());
+        EXPECT_EQ(0, expected[0].position.x);
+        EXPECT_EQ(0, expected[0].position.y);
+        ASSERT_EQ(size.cx, expected[0].size.cx);
+        ASSERT_EQ(size.cy, expected[0].size.cy);
+        ASSERT_EQ(static_cast<size_t>(size.cx) * size.cy * 4, expected[0].pixels.size());
+        auto pixel = [&](int x, int y) {
+            DWORD value;
+            memcpy(&value, &expected[0].pixels[(y * size.cx + x) * 4], sizeof(value));
+            return value;
+        };
+        // RGBA_F flips the canvas's inverted alpha.
+        const DWORD alpha_flip = format == MSP_RGBA_F ? 0xFF000000 : 0;
+        EXPECT_EQ(0xFF000000 ^ alpha_flip, pixel(0, 0));
+        EXPECT_EQ(kStubCsriBox ^ alpha_flip, pixel(100, 200));
+        for (const POINT offset : kVideoOffsets) {
+            SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
+            const CRect video = OffsetVideo(size, offset);
+            // CSRI lays the script out over the video only, even for a larger target.
+            for (const CRect &target : { video, WithBars(video) }) {
+                g_stub_csri_fmt = csri_fmt();
+                CComPtr<IXySubRenderFrame> frame;
+                ASSERT_EQ(S_OK, subtitle_->RenderEx(&frame, format, video, target, size, time, kFps));
+                ASSERT_TRUE(frame != NULL);
+                EXPECT_EQ(static_cast<unsigned>(size.cx), g_stub_csri_fmt.width);
+                EXPECT_EQ(static_cast<unsigned>(size.cy), g_stub_csri_fmt.height);
+                ExpectFrameRects(frame, video, video);
+                ExpectTranslated(expected, CopyBitmaps(frame), offset.x, offset.y);
+            }
+        }
+    }
+    subtitle_->m_csri_context.csri_unload();
+}
+
+TEST(LegacyRendererRectTest, VideoOffsetTranslatesFrameAndMovesLinesIntoBars)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an1}Left", true, 0, 1000);
+    renderer.Add(L"{\\an3}Right", true, 0, 1000);
+    renderer.Add(L"{\\an8}Top", true, 0, 1000);
+    renderer.Add(L"{\\an1}BottomLeft", true, 1000, 2000);
+    renderer.Add(L"{\\an9}TopRight", true, 2000, 3000);
+    renderer.Add(L"{\\an5}Middle", true, 3000, 4000);
+    // Positioned and clipped lines stay in the video, even with bars.
+    renderer.Add(L"{\\pos(100,100)}Pos", true, 4000, 5000);
+    renderer.Add(L"{\\move(50,200,150,220)}Move", true, 4000, 5000);
+    renderer.Add(L"{\\an1\\clip(0,0,330,360)}Clipped", true, 4000, 5000);
+    renderer.Add(L"{\\an9\\iclip(0,0,10,10)}Inverse", true, 4000, 5000);
+    renderer.Sort();
+    auto render = [&](const CRect &video, const CRect &target, int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, video, target, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+    const CRect origin(CPoint(0, 0), size);
+    // The video's bars are 40 left, 30 above, 50 right and 20 below. Lines at
+    // 500 ms move in different directions, so only their offset is checked.
+    const struct { int ms; bool bars; int dx, dy; } cases[] = {
+        { 500, false, 0, 0 }, { 1500, true, -40, 20 }, { 2500, true, 50, -30 },
+        { 3500, true, 0, 0 }, { 4500, true, 0, 0 },
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.ms);
+        const std::vector<BitmapCopy> expected = CopyBitmaps(render(origin, origin, c.ms));
+        ASSERT_FALSE(expected.empty());
+        for (const POINT offset : kVideoOffsets) {
+            SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
+            const CRect video = OffsetVideo(size, offset);
+            CComPtr<IXySubRenderFrame> frame = render(video, video, c.ms);
+            ASSERT_TRUE(frame != NULL);
+            ExpectFrameRects(frame, video, video);
+            ExpectTranslated(expected, CopyBitmaps(frame), offset.x, offset.y);
+            if (!c.bars)
+                continue;
+
+            const CRect target = WithBars(video);
+            frame = render(video, target, c.ms);
+            ASSERT_TRUE(frame != NULL);
+            ExpectFrameRects(frame, video, target);
+            ExpectTranslated(expected, CopyBitmaps(frame), offset.x + c.dx, offset.y + c.dy);
+        }
+    }
+}
+
+// Frame rects used to live in a creator shared by all renderers and were only
+// refreshed when a renderer re-initialized.
+TEST(LegacyRendererRectTest, FrameRectsDoNotLeakBetweenRenderers)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle first(&lock), second(&lock);
+    for (CRenderedTextSubtitle *renderer : { &first, &second }) {
+        renderer->m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer->m_dstScreenSize = CSize(640, 360);
+        renderer->CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer->Add(L"One", true, 0, 500);
+        renderer->Add(L"Two", true, 500, 1000);
+        renderer->Sort();
+    }
+    const SIZE size = { 640, 360 };
+    const CRect first_video(480, 40, 1120, 400);
+    const CRect second_video(0, 0, 1280, 720);
+    auto render = [&](CRenderedTextSubtitle &renderer, const CRect &video, int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, video, video, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+    render(first, first_video, 100);
+    render(second, second_video, 100);
+    CComPtr<IXySubRenderFrame> frame = render(first, first_video, 600);
+    ASSERT_TRUE(frame != NULL);
+    ExpectFrameRects(frame, first_video, first_video);
 }
 
 TEST_F(LibassRegressionTest, BitmapIdsChangeAfterSameTimestampResize)
