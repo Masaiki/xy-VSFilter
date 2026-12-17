@@ -924,16 +924,35 @@ TEST_F(LibassRegressionTest, VideoOffsetTranslatesFrameAndRects)
                 ASSERT_TRUE(frame != NULL);
                 ExpectFrameRects(frame, video, video);
                 ExpectTranslated(expected, CopyBitmaps(frame), offset.x, offset.y);
-
-                // An empty frame after an offset-only change reports the new rects.
-                CComPtr<IXySubRenderFrame> empty;
-                ASSERT_EQ(S_OK, subtitle_->RenderEx(
-                    &empty, MSP_RGBA, video, target, size, 5000000, kFps));
-                ASSERT_TRUE(empty != NULL);
-                ExpectFrameRects(empty, video, video);
-                EXPECT_TRUE(CopyBitmaps(empty).empty());
             }
         }
+    }
+}
+
+// libass reports no change for another render at the same time, so only the
+// frame config tells an offset-only change apart.
+TEST_F(LibassRegressionTest, EmptyFrameOffsetChangeUpdatesOutputAndClipRects)
+{
+    const RenderCase render_case = { 640, 360, 500 };
+    const SIZE size = { render_case.width, render_case.height };
+    const CRect origin(CPoint(0, 0), size);
+    for (const FormatCase &format : { kFormats[0], kFormats[1] }) {
+        SCOPED_TRACE(format.name);
+        CComPtr<IXySubRenderFrame> origin_frame = Render(render_case, format, 1);
+        ASSERT_TRUE(origin_frame != NULL);
+        for (const POINT offset : kVideoOffsets) {
+            SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
+            const CRect video = OffsetVideo(size, offset);
+            CComPtr<IXySubRenderFrame> frame;
+            ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                &frame, format.spd_type, video, video, size,
+                static_cast<REFERENCE_TIME>(render_case.time_ms) * 10000, kFps));
+            ASSERT_TRUE(frame != NULL);
+            ExpectFrameRects(frame, video, video);
+            EXPECT_TRUE(CopyBitmaps(frame).empty());
+        }
+        ExpectFrameRects(origin_frame, origin, origin);
+        EXPECT_TRUE(CopyBitmaps(origin_frame).empty());
     }
 }
 
@@ -942,6 +961,7 @@ TEST_F(LibassRegressionTest, VideoOffsetTranslatesFrameAndRects)
 // box in the frame it is given.
 namespace
 {
+    const DWORD kStubCsriBox = 0x00102030; // opaque in XyBitmap's inverted alpha
     csri_fmt g_stub_csri_fmt;
 
     csri_rend *StubCsriRenderer() { static int renderer; return &renderer; }
@@ -958,7 +978,7 @@ namespace
         for (int y = 200; y < 220 && y < static_cast<int>(g_stub_csri_fmt.height); ++y) {
             DWORD *row = reinterpret_cast<DWORD *>(frame->planes[0] + y * frame->strides[0]);
             for (int x = 100; x < 140 && x < static_cast<int>(g_stub_csri_fmt.width); ++x)
-                row[x] = 0x00102030; // opaque in XyBitmap's inverted alpha
+                row[x] = kStubCsriBox;
         }
     }
 }
@@ -995,8 +1015,18 @@ TEST_F(LibassRegressionTest, CsriVideoOffsetTranslatesFrameAndRects)
         ASSERT_EQ(1u, expected.size());
         EXPECT_EQ(0, expected[0].position.x);
         EXPECT_EQ(0, expected[0].position.y);
-        const BYTE *pixels = expected[0].pixels.data();
-        EXPECT_NE(0, memcmp(pixels, pixels + (200 * size.cx + 100) * 4, 4)); // the stub's box
+        ASSERT_EQ(size.cx, expected[0].size.cx);
+        ASSERT_EQ(size.cy, expected[0].size.cy);
+        ASSERT_EQ(static_cast<size_t>(size.cx) * size.cy * 4, expected[0].pixels.size());
+        auto pixel = [&](int x, int y) {
+            DWORD value;
+            memcpy(&value, &expected[0].pixels[(y * size.cx + x) * 4], sizeof(value));
+            return value;
+        };
+        // RGBA_F flips the canvas's inverted alpha.
+        const DWORD alpha_flip = format == MSP_RGBA_F ? 0xFF000000 : 0;
+        EXPECT_EQ(0xFF000000 ^ alpha_flip, pixel(0, 0));
+        EXPECT_EQ(kStubCsriBox ^ alpha_flip, pixel(100, 200));
         for (const POINT offset : kVideoOffsets) {
             SCOPED_TRACE(testing::Message() << offset.x << ',' << offset.y);
             const CRect video = OffsetVideo(size, offset);
@@ -1033,8 +1063,8 @@ TEST(LegacyRendererRectTest, VideoOffsetTranslatesFrameAndMovesLinesIntoBars)
     // Positioned and clipped lines stay in the video, even with bars.
     renderer.Add(L"{\\pos(100,100)}Pos", true, 4000, 5000);
     renderer.Add(L"{\\move(50,200,150,220)}Move", true, 4000, 5000);
-    renderer.Add(L"{\\an5\\pos(320,180)\\clip(0,0,330,360)}Clipped", true, 4000, 5000);
-    renderer.Add(L"{\\an5\\pos(320,300)\\iclip(310,0,330,360)}Inverse", true, 4000, 5000);
+    renderer.Add(L"{\\an1\\clip(0,0,330,360)}Clipped", true, 4000, 5000);
+    renderer.Add(L"{\\an9\\iclip(0,0,10,10)}Inverse", true, 4000, 5000);
     renderer.Sort();
     auto render = [&](const CRect &video, const CRect &target, int ms) {
         CComPtr<IXySubRenderFrame> frame;
