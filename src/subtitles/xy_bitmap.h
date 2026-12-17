@@ -58,16 +58,12 @@ public:
     ~XySubRenderFrame();
 
     typedef ::boost::shared_ptr<XyBitmap> SharedBitmap;
-
-    void MoveTo(int x, int y);
 public:
     CAtlArray<SharedBitmap> m_bitmaps;
     CAtlArray<ULONGLONG> m_bitmap_ids;
     CRect m_output_rect;
     CRect m_clip_rect;
     XyColorSpace m_xy_color_space;
-
-    int m_left, m_top;
 };
 
 typedef ::boost::shared_ptr<XySubRenderFrame> SharedPtrXySubRenderFrame;
@@ -96,14 +92,10 @@ class XySubRenderFrameCreater
 public:
     static XySubRenderFrameCreater* GetDefaultCreater();
 
-    HRESULT SetOutputRect(const RECT& output_rect);
-    HRESULT SetClipRect(const RECT& clip_rect);
     HRESULT SetColorSpace(XyColorSpace color_space);
     HRESULT SetVsfilterCompactRgbCorrection(bool value);
     HRESULT SetRgbOutputTvLevel(bool value);
 
-    HRESULT GetOutputRect(RECT *output_rect);
-    HRESULT GetClipRect(RECT *clip_rect);
     HRESULT GetColorSpace(XyColorSpace *color_space);
     bool GetVsfilterCompactRgbCorrection();
     bool GetRgbOutputTvLevel();
@@ -120,8 +112,6 @@ public:
     XySubRenderFrameCreater():m_xy_color_space(XY_CS_ARGB), m_bitmap_layout(XyBitmap::PACK)
         , m_vsfilter_compact_rgb_correction(false), m_rgb_output_tv_level(false){}
 private:
-    CRect m_output_rect;
-    CRect m_clip_rect;
     XyColorSpace m_xy_color_space;
     bool m_vsfilter_compact_rgb_correction;
     bool m_rgb_output_tv_level;

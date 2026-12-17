@@ -370,14 +370,6 @@ STDMETHODIMP XySubRenderFrame::GetBitmapExtra( int index, LPVOID extra_info )
     return S_OK;
 }
 
-void XySubRenderFrame::MoveTo( int x, int y )
-{
-    m_left = x;
-    m_top  = y;
-    m_output_rect.MoveToXY(x, y);
-    m_clip_rect.MoveToXY(x, y);
-}
-
 //////////////////////////////////////////////////////////////////////////
 //
 // XySubRenderFrameCreater
@@ -387,18 +379,6 @@ XySubRenderFrameCreater* XySubRenderFrameCreater::GetDefaultCreater()
 {
     static XySubRenderFrameCreater s_default_creater;
     return &s_default_creater;
-}
-
-HRESULT XySubRenderFrameCreater::SetOutputRect( const RECT& output_rect )
-{
-    m_output_rect = output_rect;
-    return S_OK;
-}
-
-HRESULT XySubRenderFrameCreater::SetClipRect( const RECT& clip_rect )
-{
-    m_clip_rect = clip_rect;
-    return S_OK;
 }
 
 HRESULT XySubRenderFrameCreater::SetColorSpace( XyColorSpace color_space )
@@ -433,26 +413,6 @@ HRESULT XySubRenderFrameCreater::SetRgbOutputTvLevel( bool value )
         return S_OK;
     }
     return S_FALSE;
-}
-
-HRESULT XySubRenderFrameCreater::GetOutputRect( RECT *output_rect )
-{
-    if (!output_rect)
-    {
-        return S_FALSE;
-    }
-    *output_rect = m_output_rect;
-    return S_OK;
-}
-
-HRESULT XySubRenderFrameCreater::GetClipRect( RECT *clip_rect )
-{
-    if (!clip_rect)
-    {
-        return S_FALSE;
-    }
-    *clip_rect = m_clip_rect;
-    return S_OK;
 }
 
 HRESULT XySubRenderFrameCreater::GetColorSpace( XyColorSpace *color_space )
@@ -532,8 +492,6 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( UINT bitmap_coun
 {
     XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
     ASSERT(result);
-    result->m_output_rect = m_output_rect;
-    result->m_clip_rect = m_clip_rect;
     result->m_xy_color_space = m_xy_color_space;
     result->m_bitmap_ids.SetCount(bitmap_count);
     result->m_bitmaps.SetCount(bitmap_count);

@@ -444,6 +444,56 @@ namespace
         return snapshot;
     }
 
+    struct BitmapCopy
+    {
+        POINT position;
+        SIZE size;
+        std::vector<BYTE> pixels;
+    };
+
+    // Packed 32-bit formats only.
+    std::vector<BitmapCopy> CopyBitmaps(IXySubRenderFrame *frame)
+    {
+        std::vector<BitmapCopy> bitmaps;
+        int count = 0;
+        EXPECT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
+        for (int i = 0; i < count; ++i) {
+            BitmapCopy copy = {};
+            LPCVOID pixels = NULL;
+            int pitch = 0;
+            EXPECT_HRESULT_SUCCEEDED(frame->GetBitmap(
+                i, NULL, &copy.position, &copy.size, &pixels, &pitch));
+            const BYTE *row = static_cast<const BYTE *>(pixels);
+            for (int y = 0; y < copy.size.cy; ++y, row += pitch)
+                copy.pixels.insert(copy.pixels.end(), row, row + copy.size.cx * 4);
+            bitmaps.push_back(copy);
+        }
+        return bitmaps;
+    }
+
+    void ExpectFrameRects(IXySubRenderFrame *frame, const RECT &output, const RECT &clip)
+    {
+        RECT actual_output = {}, actual_clip = {};
+        ASSERT_HRESULT_SUCCEEDED(frame->GetOutputRect(&actual_output));
+        ASSERT_HRESULT_SUCCEEDED(frame->GetClipRect(&actual_clip));
+        EXPECT_TRUE(EqualRect(&output, &actual_output));
+        EXPECT_TRUE(EqualRect(&clip, &actual_clip));
+    }
+
+    void ExpectTranslated(const std::vector<BitmapCopy> &expected,
+                          const std::vector<BitmapCopy> &actual, int dx, int dy)
+    {
+        ASSERT_EQ(expected.size(), actual.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(expected[i].position.x + dx, actual[i].position.x);
+            EXPECT_EQ(expected[i].position.y + dy, actual[i].position.y);
+            EXPECT_EQ(expected[i].size.cx, actual[i].size.cx);
+            EXPECT_EQ(expected[i].size.cy, actual[i].size.cy);
+            EXPECT_TRUE(expected[i].pixels == actual[i].pixels);
+        }
+    }
+
     std::string OutputRegion(const FrameSnapshot &snapshot, int x, int y)
     {
         for (size_t i = 0; i < snapshot.bitmaps.size(); ++i) {
@@ -831,6 +881,78 @@ TEST_F(LibassRegressionTest, EmptyFrameResizeUpdatesOutputAndClipRects)
         int count = -1;
         ASSERT_HRESULT_SUCCEEDED(frame->GetBitmapCount(&count));
         EXPECT_EQ(0, count);
+    }
+}
+
+// Consumers such as FrankyRenderer report rects in window coordinates, e.g. a
+// pillarboxed 4:3 video. The frame must be the origin-based frame translated.
+TEST_F(LibassRegressionTest, VideoOffsetTranslatesFrameAndRects)
+{
+    const RenderCase render_case = { 640, 360, 3500 };
+    const SIZE size = { render_case.width, render_case.height };
+    const CRect video = CRect(0, 0, size.cx, size.cy) + CPoint(480, 40);
+    for (const int limit : { 1, 16 }) {
+        SCOPED_TRACE(limit);
+        const std::vector<BitmapCopy> expected =
+            CopyBitmaps(Render(render_case, kFormats[0], limit));
+        ASSERT_FALSE(expected.empty());
+        // libass does not move lines into black bars, so a larger target is unused.
+        for (const CRect &target : { video, CRect(0, 0, 1600, 440) }) {
+            CComPtr<IXySubRenderFrame> frame;
+            ASSERT_EQ(S_OK, subtitle_->RenderEx(
+                &frame, MSP_RGBA, video, target, size,
+                static_cast<REFERENCE_TIME>(render_case.time_ms) * 10000, kFps));
+            ASSERT_TRUE(frame != NULL);
+            ExpectFrameRects(frame, video, video);
+            ExpectTranslated(expected, CopyBitmaps(frame), video.left, video.top);
+        }
+    }
+}
+
+TEST(LegacyRendererRectTest, VideoOffsetTranslatesFrameAndMovesLinesIntoBars)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    const CSize size(640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an1}Left", true, 0, 1000);
+    renderer.Add(L"{\\an3}Right", true, 0, 1000);
+    renderer.Add(L"{\\an8}Top", true, 0, 1000);
+    renderer.Add(L"{\\an1}BottomLeft", true, 1000, 2000);
+    renderer.Add(L"{\\an9}TopRight", true, 2000, 3000);
+    renderer.Add(L"{\\an5}Middle", true, 3000, 4000);
+    renderer.Sort();
+    auto render = [&](const CRect &video, const CRect &target, int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, video, target, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != NULL);
+        return frame;
+    };
+    const CRect origin(CPoint(0, 0), size);
+    const CRect video = origin + CPoint(480, 40);
+
+    const std::vector<BitmapCopy> expected = CopyBitmaps(render(origin, origin, 500));
+    ASSERT_FALSE(expected.empty());
+    CComPtr<IXySubRenderFrame> frame = render(video, video, 500);
+    ASSERT_TRUE(frame != NULL);
+    ExpectFrameRects(frame, video, video);
+    ExpectTranslated(expected, CopyBitmaps(frame), video.left, video.top);
+
+    // Unpositioned lines move into the target's bars at their alignment edges.
+    const CRect target(video.left - 40, video.top - 30, video.right + 50, video.bottom + 20);
+    const struct { int ms, dx, dy; } moves[] = {
+        { 1500, -40, 20 }, { 2500, 50, -30 }, { 3500, 0, 0 },
+    };
+    for (const auto &move : moves) {
+        SCOPED_TRACE(move.ms);
+        const std::vector<BitmapCopy> line = CopyBitmaps(render(origin, origin, move.ms));
+        ASSERT_FALSE(line.empty());
+        frame = render(video, target, move.ms);
+        ASSERT_TRUE(frame != NULL);
+        ExpectFrameRects(frame, video, target);
+        ExpectTranslated(line, CopyBitmaps(frame), video.left + move.dx, video.top + move.dy);
     }
 }
 

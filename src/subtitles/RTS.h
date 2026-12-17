@@ -537,8 +537,9 @@ private:
 
     CScreenLayoutAllocator   m_sla;
 
+    // Both rects are relative to the video's top-left, so m_video_rect starts at (0,0).
     CRectCoor2               m_video_rect;//scaled video rect
-    CRectCoor2               m_subtitle_target_rect;//NOT really supported yet
+    CRectCoor2               m_subtitle_target_rect;
 
     CSize                    m_size;
 

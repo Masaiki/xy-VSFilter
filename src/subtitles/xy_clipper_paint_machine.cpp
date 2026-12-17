@@ -81,7 +81,9 @@ void CClipperPaintMachine::ShiftMask()
 
 CRect CClipperPaintMachine::CalcDirtyRect()
 {
-    return CRect(0,0,INT_MAX, INT_MAX);//fix me: not a decent state machine yet
+    // Unbounded: legacy lines moved into a target's left or top bar have negative
+    // coordinates. Masked clips are bounded by their alpha mask when drawn.
+    return CRect(INT_MIN, INT_MIN, INT_MAX, INT_MAX);//fix me: not a decent state machine yet
 }
 
 const ClipperAlphaMaskCacheKey& CClipperPaintMachine::GetHashKey()
