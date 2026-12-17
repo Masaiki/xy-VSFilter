@@ -812,6 +812,11 @@ TEST(LibassFileEncodingTest, DecodesBomMarkedUnicode)
 TEST(LibassFileEncodingTest, RejectsInvalidText)
 {
     const std::u32string lone_surrogate = EncodingScript(U"a") + char32_t(0xd800);
+    // UTF-32 must not contain surrogates at all, even a pair that would form
+    // a valid UTF-16 sequence.
+    const std::u32string paired_surrogates =
+        EncodingScript(U"a") + char32_t(0xd83d) + char32_t(0xde00);
+    const std::u32string above_unicode = EncodingScript(U"a") + char32_t(0x110000);
     const struct
     {
         const char *name;
@@ -820,7 +825,11 @@ TEST(LibassFileEncodingTest, RejectsInvalidText)
         { "GBK without BOM", std::string(kEncodingScriptHeader) + "\xd6\xd0\xce\xc4\n" },
         { "UTF-16LE lone surrogate", EncodeWithBom(lone_surrogate, 2, false) },
         { "UTF-32BE lone surrogate", EncodeWithBom(lone_surrogate, 4, true) },
+        { "UTF-32LE paired surrogates", EncodeWithBom(paired_surrogates, 4, false) },
+        { "UTF-32BE paired surrogates", EncodeWithBom(paired_surrogates, 4, true) },
+        { "UTF-32LE above U+10FFFF", EncodeWithBom(above_unicode, 4, false) },
         { "UTF-16LE odd length", EncodeWithBom(EncodingScript(U"a"), 2, false) + "x" },
+        { "UTF-32LE truncated unit", EncodeWithBom(EncodingScript(U"a"), 4, false) + "xy" },
     };
     for (const auto &c : cases) {
         SCOPED_TRACE(c.name);

@@ -92,12 +92,11 @@ static bool DecodeSubtitleText(const char* data, size_t size, std::string* utf8)
             const uint32_t c = utf32_be
                 ? (uint32_t(bytes[i]) << 24) | (uint32_t(bytes[i + 1]) << 16) | (uint32_t(bytes[i + 2]) << 8) | bytes[i + 3]
                 : (uint32_t(bytes[i + 3]) << 24) | (uint32_t(bytes[i + 2]) << 16) | (uint32_t(bytes[i + 1]) << 8) | bytes[i];
-            if (c > 0x10FFFF) return false;
+            if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return false;
             if (c >= 0x10000) {
                 utf16.push_back(wchar_t(0xD800 + ((c - 0x10000) >> 10)));
                 utf16.push_back(wchar_t(0xDC00 + ((c - 0x10000) & 0x3FF)));
             } else {
-                // Lone surrogates are rejected by Utf16ToUtf8.
                 utf16.push_back(wchar_t(c));
             }
         }
