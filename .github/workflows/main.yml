@@ -35,17 +35,37 @@ jobs:
             publish: false
 
     steps:
-      - name: Check out pinned sources and submodules
+      - name: Check out sources
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
 
-      - name: Install VSNASM
-        shell: cmd
+      # Check out vcpkg at the builtin-baseline commit from vcpkg.json so the
+      # port versions, vcpkg tool, triplets, and MSBuild integration all come
+      # from one pinned revision. The runner image's copy can be older than
+      # the baseline.
+      - name: Set up vcpkg
+        shell: pwsh
         run: |
-          git clone https://github.com/ShiftMediaProject/VSNASM.git
-          .\VSNASM\install_script.bat
+          $root = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          $baseline = (Get-Content -LiteralPath vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git clone --quiet https://github.com/microsoft/vcpkg.git $root
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg clone failed.' }
+          git -C $root checkout --quiet --detach $baseline
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout of $baseline failed." }
+          & "$root\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed.' }
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          $null = New-Item -ItemType Directory -Path $cache -Force
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ matrix.platform }}-
 
       - name: Install VS2010 Redistributable for VSYASM
         shell: pwsh

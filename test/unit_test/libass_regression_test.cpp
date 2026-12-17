@@ -22,7 +22,7 @@ namespace
     const wchar_t kFixturePath[] =
         L"test\\unit_test\\fixtures\\libass_regression.ass";
     const wchar_t kFontPath[] =
-        L"SMP\\libass\\compare\\test\\font1.ttf";
+        L"test\\unit_test\\fixtures\\font1.ttf";
     const wchar_t kGoldenPath[] =
         L"test\\unit_test\\fixtures\\libass_regression.golden.tsv";
     const double kFps = 24000.0 / 1001.0;
@@ -623,7 +623,7 @@ namespace
             ASSERT_TRUE(ReadBinaryFile(kFixturePath, &fixture_bytes_))
                 << "Run unit_test.exe from the repository root";
             ASSERT_TRUE(ReadBinaryFile(kFontPath, &font_bytes_))
-                << "Pinned libass submodules are not initialized";
+                << "Missing font fixture test/unit_test/fixtures/font1.ttf";
 
             subtitle_ = DEBUG_NEW CRenderedTextSubtitle(&lock_);
             ASSERT_TRUE(subtitle_ != NULL);
@@ -730,6 +730,113 @@ TEST(LibassRegressionUtilityTest, MemorySourcePreservesBomOffsetsAndEncodingFall
     ASSERT_TRUE(input.ReadString(line));
     EXPECT_EQ(CTextFile::DEFAULT_ENCODING, input.GetEncoding());
     EXPECT_TRUE(line == L"abc\x00ff");
+}
+
+namespace
+{
+    const char kEncodingScriptHeader[] =
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,";
+
+    // Prepends a BOM and writes UTF-16 (unit_size 2) or UTF-32 (unit_size 4).
+    std::string EncodeWithBom(const std::u32string &text, int unit_size, bool big_endian)
+    {
+        std::string bytes;
+        const auto put = [&](uint32_t unit) {
+            for (int i = 0; i < unit_size; ++i) {
+                const int shift = 8 * (big_endian ? unit_size - 1 - i : i);
+                bytes.push_back(char((unit >> shift) & 0xff));
+            }
+        };
+        for (const char32_t c : U"\xfeff" + text) {
+            if (unit_size == 2 && c >= 0x10000) {
+                put(0xd800 + ((c - 0x10000) >> 10));
+                put(0xdc00 + ((c - 0x10000) & 0x3ff));
+            } else {
+                put(c);
+            }
+        }
+        return bytes;
+    }
+
+    std::u32string EncodingScript(const std::u32string &dialogue)
+    {
+        const std::string header(kEncodingScriptHeader);
+        return std::u32string(header.begin(), header.end()) + dialogue + U"\n";
+    }
+
+    bool LoadAssFileBytes(ASS_Context &context, const std::string &bytes)
+    {
+        wchar_t folder[MAX_PATH], path[MAX_PATH];
+        if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"xye", 0, path)) {
+            ADD_FAILURE() << "Cannot create a temporary subtitle";
+            return false;
+        }
+        FILE *file = _wfopen(path, L"wb");
+        const bool written = file && fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+        if (file) fclose(file);
+        const bool loaded = written && context.LoadASSFile(CString(path));
+        DeleteFileW(path);
+        EXPECT_TRUE(written) << "Cannot write a temporary subtitle";
+        return loaded;
+    }
+}
+
+TEST(LibassFileEncodingTest, DecodesBomMarkedUnicode)
+{
+    const char expected[] = "\xc3\xa9\xf0\x9f\x98\x80";
+    const std::u32string script = EncodingScript(U"\u00e9\U0001f600");
+    const struct
+    {
+        const char *name;
+        std::string bytes;
+    } cases[] = {
+        { "UTF-8", std::string("\xef\xbb\xbf") + kEncodingScriptHeader + expected + "\n" },
+        { "UTF-16LE", EncodeWithBom(script, 2, false) },
+        { "UTF-16BE", EncodeWithBom(script, 2, true) },
+        { "UTF-32LE", EncodeWithBom(script, 4, false) },
+        { "UTF-32BE", EncodeWithBom(script, 4, true) },
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.name);
+        STSStyle style;
+        ASS_Context context(style);
+        ASSERT_TRUE(LoadAssFileBytes(context, c.bytes));
+        ASSERT_EQ(1, context.m_track->n_events);
+        EXPECT_STREQ(expected, context.m_track->events[0].Text);
+    }
+}
+
+// Invalid text fails to load in libass, so the legacy parser handles it.
+TEST(LibassFileEncodingTest, RejectsInvalidText)
+{
+    const std::u32string lone_surrogate = EncodingScript(U"a") + char32_t(0xd800);
+    // UTF-32 must not contain surrogates at all, even a pair that would form
+    // a valid UTF-16 sequence.
+    const std::u32string paired_surrogates =
+        EncodingScript(U"a") + char32_t(0xd83d) + char32_t(0xde00);
+    const std::u32string above_unicode = EncodingScript(U"a") + char32_t(0x110000);
+    const struct
+    {
+        const char *name;
+        std::string bytes;
+    } cases[] = {
+        { "GBK without BOM", std::string(kEncodingScriptHeader) + "\xd6\xd0\xce\xc4\n" },
+        { "UTF-16LE lone surrogate", EncodeWithBom(lone_surrogate, 2, false) },
+        { "UTF-32BE lone surrogate", EncodeWithBom(lone_surrogate, 4, true) },
+        { "UTF-32LE paired surrogates", EncodeWithBom(paired_surrogates, 4, false) },
+        { "UTF-32BE paired surrogates", EncodeWithBom(paired_surrogates, 4, true) },
+        { "UTF-32LE above U+10FFFF", EncodeWithBom(above_unicode, 4, false) },
+        { "UTF-16LE odd length", EncodeWithBom(EncodingScript(U"a"), 2, false) + "x" },
+        { "UTF-32LE truncated unit", EncodeWithBom(EncodingScript(U"a"), 4, false) + "xy" },
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.name);
+        STSStyle style;
+        ASS_Context context(style);
+        EXPECT_FALSE(LoadAssFileBytes(context, c.bytes));
+    }
 }
 
 TEST_F(LibassRegressionTest, DeferredEventsUseOriginalSourceAfterFileRemoval)
