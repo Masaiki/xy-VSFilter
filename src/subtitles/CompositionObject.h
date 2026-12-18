@@ -70,15 +70,16 @@ public:
     CompositionObject();
     ~CompositionObject();
 
+    void  ClearRLEData();
     void  SetRLEData(const BYTE* pBuffer, int nSize, int nTotalSize);
     void  AppendRLEData(const BYTE* pBuffer, int nSize);
     const BYTE* GetRLEData() { return m_pRLEData; };
     int   GetRLEDataSize() { return m_nRLEDataSize; };
-    bool  IsRLEComplete() { return m_nRLEPos >= m_nRLEDataSize; };
+    bool  IsRLEComplete() const { return m_nRLEDataSize > 0 && m_nRLEPos == m_nRLEDataSize; }
     void  RenderHdmv(SubPicDesc& spd);
-    void  RenderDvb(SubPicDesc& spd, int nX, int nY, RECT *dirtyRect = NULL /* in-out */);
+    void  RenderDvb(SubPicDesc& spd, int nX, int nY, BYTE depth, RECT *dirtyRect = NULL /* in-out */);
     void  WriteSeg(SubPicDesc& spd, short nX, short nY, short nCount, short nPaletteIndex);
-    void  InitColor(const SubPicDesc& spd);
+    void  InitColor(const SubPicDesc& spd, BYTE dvbDepth = 0);
     void  SetPalette(int nNbEntry, HDMV_PALETTE* pPalette, ColorType color_type, YuvRangeType yuv_range);
     void  SetPalette(int nNbEntry, DWORD* dwColors);
     bool  HavePalette() {
@@ -88,18 +89,8 @@ public:
     CompositionObject* Copy() {
         CompositionObject* pCompositionObject = DEBUG_NEW CompositionObject();
 
-        pCompositionObject->m_Palette.SetCount(m_Palette.GetCount());
-        for (int i=0,n=m_Palette.GetCount();i<n;i++)
-        {
-            pCompositionObject->m_Palette[i] = m_Palette[i];
-        }
-        pCompositionObject->m_OriginalColorType = m_OriginalColorType;
-        pCompositionObject->m_OriginalYuvRangeType = m_OriginalYuvRangeType;
-
-        memcpy(pCompositionObject->m_Colors, m_Colors, sizeof(m_Colors));
-        pCompositionObject->m_colorType = m_colorType;
-
-        pCompositionObject->m_pRLEData = NULL;
+        pCompositionObject->m_object_id_ref = m_object_id_ref;
+        pCompositionObject->m_version_number = m_version_number;
         pCompositionObject->SetRLEData(m_pRLEData, m_nRLEDataSize, m_nRLEDataSize);
 
         return pCompositionObject;
@@ -118,8 +109,8 @@ private:
     DWORD       m_Colors[256];
     int         m_colorType;
 
-    void  DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, int nXStart, int nYStart, int nYEnd, short nLength, RECT *dirtyRect = NULL);
-    void  Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect = NULL);
-    void  Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect = NULL);
+    void  DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, int nXStart, int nYStart, int nYEnd, BYTE depth, RECT *dirtyRect = NULL);
+    void  Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, const BYTE* map, RECT *dirtyRect = NULL);
+    void  Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, const BYTE* map, RECT *dirtyRect = NULL);
     void  Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect = NULL);
 };

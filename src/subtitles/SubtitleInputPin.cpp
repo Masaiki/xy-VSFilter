@@ -588,8 +588,10 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
         else if(mt.subtype == MEDIASUBTYPE_VOBSUB)
         {
             XY_LOG_INFO("Create CVobsubInputPinHepler");
+            if ((!mt.pbFormat && mt.cbFormat) || dwOffset > mt.cbFormat || mt.cbFormat - dwOffset > INT_MAX)
+                return nullptr;
             CVobSubStream* pVSS = DEBUG_NEW CVobSubStream(m_pSubLock);
-            pVSS->Open(name, mt.pbFormat + dwOffset, mt.cbFormat - dwOffset);
+            pVSS->Open(name, mt.pbFormat ? mt.pbFormat + dwOffset : nullptr, mt.cbFormat - dwOffset);
             ret = DEBUG_NEW CVobsubInputPinHepler(pVSS, m_mt);
         }
         else if (IsHdmvSub(&mt)) 
@@ -658,24 +660,30 @@ public IUnknown {
 STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
 {
     TRACE_SAMPLE_TIMING(__FUNCTIONW__);
-    HRESULT hr;
-    REFERENCE_TIME tStart, tStop;
-    hr = pSample->GetTime(&tStart, &tStop);
-    ASSERT(SUCCEEDED(hr));
-    tStart += m_tStart; 
+    HRESULT hr = __super::Receive(pSample);
+    if (hr != S_OK) {
+        return hr;
+    }
 
-    hr = __super::Receive(pSample);
+    REFERENCE_TIME tStart, tStop;
+    if (SUCCEEDED(pSample->GetTime(&tStart, &tStop))) {
+        tStart += m_tStart;
+    } else if (IsHdmvSub(&m_mt)) {
+        // PGS and DVB continuation samples can carry no timestamp.
+        tStart = -1;
+    } else {
+        return S_OK;
+    }
 
     CAutoLock cAutoLock(m_pSubLock);
     if (m_helper)
     {
-        hr = m_helper->Receive(pSample);
+        m_helper->Receive(pSample);
         TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(tStart));
         InvalidateSubtitle(tStart, m_helper->GetSubStream());
     }
 
-    hr = S_OK;
-    return hr;
+    return S_OK;
 }
 
 STDMETHODIMP CSubtitleInputPin::EndOfStream(void)

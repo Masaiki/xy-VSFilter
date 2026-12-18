@@ -1004,9 +1004,9 @@ static CStringW SMI2SSA(CStringW str, int CharSet)
 
         int chars_inserted = 0;
 
-        int l = 1;
-        for(; k+l < j && lstr[k+l] != '>'; l++);
-        l++;
+        const int end = lstr.Find('>', k + 1);
+        if (end < 0) break;
+        const int l = end - k + 1;
 
 // Modified by Cookie Monster
         if (lstr.Find(L"<font ", k) == k)
@@ -1106,85 +1106,183 @@ static CStringW SMI2SSA(CStringW str, int CharSet)
     return(str);
 }
 
-static bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+// The caller passes an upper-case tag. Match whole attribute names and skip
+// quoted values so an unrelated ID or title cannot supply the time or class.
+static CStringW SamiAttribute(const CStringW& tag, const wchar_t* name)
+{
+    const wchar_t* p = tag.GetString() + 1;
+    while (*p && !iswspace(*p)) ++p;
+    while (*p && *p != '>') {
+        while (iswspace(*p)) ++p;
+        const wchar_t* key = p;
+        while (*p && !iswspace(*p) && *p != '=' && *p != '>') ++p;
+        const bool match = size_t(p - key) == wcslen(name) && !wcsncmp(key, name, p - key);
+        while (iswspace(*p)) ++p;
+        if (*p != '=') continue;
+        ++p;
+        while (iswspace(*p)) ++p;
+        const wchar_t quote = (*p == '"' || *p == '\'') ? *p++ : 0;
+        const wchar_t* value = p;
+        while (*p && (quote ? *p != quote : !iswspace(*p) && *p != '>')) ++p;
+        if (quote && !*p) return CStringW();
+        if (match) return CStringW(value, int(p - value)).Trim();
+        if (quote) ++p;
+    }
+    return CStringW();
+}
+
+static bool ParseSamiStart(const CStringW& tag, int& time)
+{
+    CStringW value = SamiAttribute(tag, L"START");
+    if (value.Right(2) == L"MS") value.Truncate(value.GetLength() - 2);
+    if (value.IsEmpty() || value[0] < '0' || value[0] > '9') return false;
+
+    wchar_t* end;
+    const unsigned long start = wcstoul(value, &end, 10);
+    if (*end || start > INT_MAX) return false;
+    time = (int)start;
+    return true;
+}
+
+bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
     CStringW buff, caption;
-
     ULONGLONG pos = file->GetPosition();
-
-    bool fSAMI = false;
-
-    while(file->ReadString(buff) && !fSAMI)
-    {
-        if(buff.MakeUpper().Find(L"<SAMI>") >= 0) fSAMI = true;
+    while (file->ReadString(buff)) {
+        if (buff.MakeUpper().Find(L"<SAMI>") >= 0) break;
     }
-
-    if(!fSAMI) return(false);
-
+    if (buff.Find(L"<SAMI>") < 0) return false;
     file->Seek(pos, CFile::begin);
 
-    bool fComment = false;
+    CStringW skipUntil, pendingTag;
+    int start = -1;
+    bool collecting = false;
+    CStringW currentClass;
+    bool hasParagraph = false;
+    bool cueHasContent = false;
+    // Some files group whole languages separately, restarting the timestamps.
+    // Collect by start time so identical SYNC times form one multilingual cue.
+    using Paragraphs = std::map<CStringW, CStringW>;
+    std::map<int, Paragraphs> timeline;
+    auto finishParagraph = [&]() {
+        CStringW text = SMI2SSA(caption, CharSet);
+        caption.Empty();
+        FastTrim(text);
+        if (!hasParagraph && text.IsEmpty()) return;
 
-    int start_time = 0;
-    bool fSync = false; // anything before the first SYNC is header, not a caption
-
-    while(file->ReadString(buff))
-    {
+        // An empty paragraph clears its own language without introducing a new track.
+        auto& classes = ret.m_samiClasses;
+        if (!currentClass.IsEmpty() && !text.IsEmpty()
+                && std::find(classes.begin(), classes.end(), currentClass) == classes.end()) {
+            classes.push_back(currentClass);
+        }
+        cueHasContent = true;
+        CStringW& lines = timeline[start][currentClass];
+        if (!lines.IsEmpty() && !text.IsEmpty()) lines += L"\\N";
+        lines += text;
+        currentClass.Empty();
+        hasParagraph = false;
+    };
+    auto finishSync = [&]() {
+        if (start < 0) return;
+        finishParagraph();
+        // Preserve a global clear even if another language starts at this timestamp.
+        if (!cueHasContent) timeline[start].emplace(CStringW(), CStringW());
+        cueHasContent = false;
+    };
+    while (file->ReadString(buff)) {
         FastTrim(buff);
-        if(buff.IsEmpty()) continue;
-
-        CStringW ubuff = buff;
-        ubuff.MakeUpper();
-
-        if(ubuff.Find(L"<!--") >= 0 || ubuff.Find(L"<TITLE>") >= 0)
-            fComment = true;
-
-        if(!fComment)
-        {
-            int i;
-
-            if((i = ubuff.Find(L"<SYNC START=")) >= 0)
-            {
-                int time = 0;
-
-                for(i += 12; i < ubuff.GetLength(); i++)
-                {
-                    if(ubuff[i] != '>' && ubuff[i] != 'M')
-                    {
-                        if(iswdigit(ubuff[i]))
-                        {
-                            time *= 10;
-                            time += ubuff[i] - 0x30;
-                        }
-                    }
-                    else break;
-                }
-
-                if(fSync)
-                    ret.Add(
-                        SMI2SSA(caption, CharSet),
-                        file->IsUnicode(),
-                        start_time, time);
-
-                fSync = true;
-                start_time = time;
-                caption.Empty();
+        if (collecting && !caption.IsEmpty() && pendingTag.IsEmpty() && skipUntil.IsEmpty()
+                && !buff.IsEmpty() && caption.Right(1) != L" " && caption.Right(4).CompareNoCase(L"<br>")) {
+            caption += L' ';
+        }
+        if (!pendingTag.IsEmpty()) {
+            buff = pendingTag + L" " + buff;
+            pendingTag.Empty();
+        }
+        CStringW upper = buff;
+        upper.MakeUpper();
+        int cursor = 0;
+        while (cursor < buff.GetLength()) {
+            if (!skipUntil.IsEmpty()) {
+                int close = upper.Find(skipUntil, cursor);
+                if (close < 0) break;
+                cursor = close + skipUntil.GetLength();
+                skipUntil.Empty();
+                continue;
             }
 
-            caption += buff;
-        }
+            int begin = upper.Find('<', cursor);
+            if (begin < 0) {
+                if (collecting) caption += buff.Mid(cursor);
+                break;
+            }
+            if (collecting) caption += buff.Mid(cursor, begin - cursor);
+            if (upper.Mid(begin, 4) == L"<!--") {
+                skipUntil = L"-->";
+                cursor = begin + 4;
+                continue;
+            }
 
-        if(ubuff.Find(L"-->") >= 0 || ubuff.Find(L"</TITLE>") >= 0)
-            fComment = false;
+            const wchar_t* end = wcspbrk(upper.GetString() + begin + 1, L"<>");
+            if (!end) {
+                // Carry a split tag across lines without buffering an unclosed tag indefinitely.
+                if (buff.GetLength() - begin <= 4096) pendingTag = buff.Mid(begin);
+                break;
+            }
+            cursor = int(end - upper.GetString());
+            if (*end == '<') continue;
+            cursor++;
+            CStringW tag = upper.Mid(begin, cursor - begin);
+            if (tag == L"<TITLE>") {
+                skipUntil = L"</TITLE>";
+            } else if (tag.Left(5) == L"<SYNC" && iswspace(tag[5])) {
+                int time;
+                collecting = ParseSamiStart(tag, time);
+                if (!collecting) continue;
+                finishSync();
+                start = time;
+            } else if (collecting && (tag == L"<P>" || (tag.Left(2) == L"<P" && iswspace(tag[2])))) {
+                finishParagraph();
+                currentClass = SamiAttribute(tag, L"CLASS");
+                hasParagraph = true;
+            } else if (collecting && tag == L"</P>") {
+                finishParagraph();
+            } else if (collecting) {
+                caption += buff.Mid(begin, cursor - begin);
+            }
+        }
     }
 
-    if(fSync)
-        ret.Add(
-            SMI2SSA(caption, CharSet),
-            file->IsUnicode(),
-            start_time, MAXLONG);
+    finishSync();
 
-    return(true);
+    std::map<CStringW, size_t> active;
+    for (const auto& cue : timeline) {
+        const int time = cue.first;
+        const auto& paragraphs = cue.second;
+        // Languages can have interleaved SYNC times. Only a shared paragraph
+        // or an empty SYNC ends every language at once.
+        const bool clearAll = paragraphs.count(CStringW()) != 0;
+        for (auto it = active.begin(); it != active.end();) {
+            if (clearAll || it->first.IsEmpty() || paragraphs.count(it->first)) {
+                ret.m_entries[it->second].end = time;
+                it = active.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const auto& item : paragraphs) {
+            if (item.second.IsEmpty()) continue;
+            const size_t index = ret.m_entries.GetCount();
+            ret.AddSTSEntryOnly(item.second, file->IsUnicode(), time, MAXLONG);
+            if (!item.first.IsEmpty()) {
+                const auto& classes = ret.m_samiClasses;
+                ret.m_entries[index].samiClass = int(std::find(classes.begin(), classes.end(), item.first) - classes.begin());
+            }
+            active[item.first] = index;
+        }
+    }
+    return true;
 }
 
 static bool OpenVPlayer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
@@ -2104,6 +2202,8 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_vsfilter_compatibility_mode  = NormalizeVsFilterCompatibilityMode(sts.m_vsfilter_compatibility_mode);
     CopyStyles     (sts.m_styles  );
     m_original_styles = sts.m_original_styles;
+    m_samiClasses = sts.m_samiClasses;
+    m_samiStream = sts.m_samiStream;
     m_segments.Copy(sts.m_segments);
     m_entries.Copy (sts.m_entries );
 }
@@ -2153,6 +2253,8 @@ void CSimpleTextSubtitle::Empty()
     m_styles.Free();
     m_segments.RemoveAll();
     m_entries.RemoveAll();
+    m_samiClasses.clear();
+    m_samiStream = 0;
     m_legacy_events_deferred = false;
     m_deferred_charset = DEFAULT_CHARSET;
 }
@@ -2829,6 +2931,7 @@ void CSimpleTextSubtitle::CreateSegments()
         for(size_t i = 0; i < m_entries.GetCount(); i++)
         {
             STSEntry& stse = m_entries.GetAt(i);
+            if (stse.samiClass >= 0 && stse.samiClass != m_samiStream) continue;
             start = 0;
             end = segmentCount;
             while(start<end)
@@ -3152,6 +3255,7 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
     {
         STSEntry& stse = m_entries.GetAt(i);
 
+        if (stse.samiClass >= 0 && stse.samiClass != m_samiStream) {k++; continue;}
         int t1 = TranslateStart(i, fps);
         if(t1 < 0) {k++; continue;}
 
