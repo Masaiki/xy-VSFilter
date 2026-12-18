@@ -214,7 +214,7 @@ void CompositionObject::RenderHdmv(SubPicDesc& spd)
 }
 
 
-void CompositionObject::RenderDvb(SubPicDesc& spd, short nX, short nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::RenderDvb(SubPicDesc& spd, int nX, int nY, RECT *dirtyRect /*= NULL*/)
 {
     if (!m_pRLEData) {
         return;
@@ -227,31 +227,38 @@ void CompositionObject::RenderDvb(SubPicDesc& spd, short nX, short nY, RECT *dir
     sTopFieldLength    = gb.ReadShort();
     sBottomFieldLength = gb.ReadShort();
 
-    DvbRenderField(spd, gb, nX, nY,     sTopFieldLength,    dirtyRect);
-    DvbRenderField(spd, gb, nX, nY + 1, sBottomFieldLength, dirtyRect);
+    const int nYEnd = nY + m_height;
+    DvbRenderField(spd, gb, nX, nY,     nYEnd, sTopFieldLength,    dirtyRect);
+    DvbRenderField(spd, gb, nX, nY + 1, nYEnd, sBottomFieldLength, dirtyRect);
 }
 
 
-void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short nXStart, short nYStart, short nLength, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, int nXStart, int nYStart, int nYEnd, short nLength, RECT *dirtyRect /*= NULL*/)
 {
     //FillSolidRect(spd, nXStart, nYStart, m_width, m_height, 0xFFFF0000);  // Red opaque
     //FillSolidRect(spd, nXStart, nYStart, m_width, m_height, 0xCC00FF00);  // Green 80%
     //FillSolidRect(spd, nXStart, nYStart, m_width, m_height, 0x100000FF);  // Blue 60%
     //return;
-    short nX = nXStart;
-    short nY = nYStart;
+    int nX = nXStart;
+    int nY = nYStart;
+    const int nXEnd = nXStart + m_width;
     int nEnd = gb.GetPos() + nLength;
     while (gb.GetPos() < nEnd) {
+        if (nY >= nYEnd) {
+            // Lines below the region are not drawn.
+            gb.SkipBytes(nEnd - gb.GetPos());
+            break;
+        }
         BYTE bType = gb.ReadByte();
         switch (bType) {
             case 0x10:
-                Dvb2PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb2PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x11:
-                Dvb4PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb4PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x12:
-                Dvb8PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb8PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x20:
                 gb.SkipBytes(2);
@@ -274,7 +281,7 @@ void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short
 }
 
 
-void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -316,17 +323,16 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if (nX + nCount > m_width) {
-            ASSERT(FALSE);
-            break;
-        }
-
         if (nCount > 0) {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
-            if (dirtyRect)
-            {
-                CRect tmp(nX,nY,nX+nCount,nY+1);
-                ::UnionRect(dirtyRect, dirtyRect, &tmp);
+            // Pixels past the right edge are decoded but not drawn.
+            const int nDraw = min(nCount, nXEnd - nX);
+            if (nDraw > 0) {
+                FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
+                if (dirtyRect)
+                {
+                    CRect tmp(nX,nY,nX+nDraw,nY+1);
+                    ::UnionRect(dirtyRect, dirtyRect, &tmp);
+                }
             }
             nX += nCount;
         }
@@ -335,7 +341,7 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -382,19 +388,16 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-#if 0
-        if (nX + nCount > m_width) {
-            ASSERT(FALSE);
-            break;
-        }
-#endif
-
         if (nCount > 0) {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
-            if (dirtyRect)
-            {
-                CRect tmp(nX,nY,nX+nCount,nY+1);
-                ::UnionRect(dirtyRect, dirtyRect, &tmp);
+            // Pixels past the right edge are decoded but not drawn.
+            const int nDraw = min(nCount, nXEnd - nX);
+            if (nDraw > 0) {
+                FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
+                if (dirtyRect)
+                {
+                    CRect tmp(nX,nY,nX+nDraw,nY+1);
+                    ::UnionRect(dirtyRect, dirtyRect, &tmp);
+                }
             }
             nX += nCount;
         }
@@ -403,7 +406,7 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, int& nX, int nY, int nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -429,17 +432,16 @@ void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if (nX + nCount > m_width) {
-            ASSERT(FALSE);
-            break;
-        }
-
         if (nCount > 0) {
-            FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
-            if (dirtyRect)
-            {
-                CRect tmp(nX,nY,nX+nCount,nY+1);
-                ::UnionRect(dirtyRect, dirtyRect, &tmp);
+            // Pixels past the right edge are decoded but not drawn.
+            const int nDraw = min(nCount, nXEnd - nX);
+            if (nDraw > 0) {
+                FillSolidRect(spd, nX, nY, nDraw, 1, m_Colors[nPaletteIndex]);
+                if (dirtyRect)
+                {
+                    CRect tmp(nX,nY,nX+nDraw,nY+1);
+                    ::UnionRect(dirtyRect, dirtyRect, &tmp);
+                }
             }
             nX += nCount;
         }
