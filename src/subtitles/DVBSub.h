@@ -72,7 +72,7 @@ public:
     struct DVB_CLUT {
         BYTE            id;
         BYTE            version_number;
-        BYTE            size;
+        int             size;   // A CLUT can define all 256 entries.
 
         HDMV_PALETTE    palette[256];
 

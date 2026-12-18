@@ -348,7 +348,8 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
                         short nX, nY;
                         nX = pRegion->horizAddr + pRegion->objects[j].object_horizontal_position;
                         nY = pRegion->vertAddr  + pRegion->objects[j].object_vertical_position;
-                        pObject->m_width  = pRegion->width;
+                        // Width left for the object inside its region, which bounds its pixel lines.
+                        pObject->m_width  = pRegion->width - pRegion->objects[j].object_horizontal_position;
                         pObject->m_height = pRegion->height;
 
                         CompositionObject::ColorType color_type = m_colorTypeSetting;
@@ -565,7 +566,7 @@ HRESULT CDVBSub::ParseClut(CGolombBuffer& gb, WORD wSegLength)
             gb.BitRead(4);  // Reserved
 
             pClut->size = 0;
-            while (gb.GetPos() < nEnd) {
+            while (gb.GetPos() < nEnd && pClut->size < (int)_countof(pClut->palette)) {
                 pClut->palette[pClut->size].entry_id = gb.ReadByte();
                 BYTE _2_bit   = (BYTE)gb.BitRead(1);
                 BYTE _4_bit   = (BYTE)gb.BitRead(1);

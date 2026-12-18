@@ -240,18 +240,19 @@ void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short
     //return;
     short nX = nXStart;
     short nY = nYStart;
+    const short nXEnd = nXStart + m_width;
     int nEnd = gb.GetPos() + nLength;
     while (gb.GetPos() < nEnd) {
         BYTE bType = gb.ReadByte();
         switch (bType) {
             case 0x10:
-                Dvb2PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb2PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x11:
-                Dvb4PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb4PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x12:
-                Dvb8PixelsCodeString(spd, gb, nX, nY, dirtyRect);
+                Dvb8PixelsCodeString(spd, gb, nX, nY, nXEnd, dirtyRect);
                 break;
             case 0x20:
                 gb.SkipBytes(2);
@@ -274,7 +275,7 @@ void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short
 }
 
 
-void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -316,7 +317,7 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if (nX + nCount > m_width) {
+        if (nX + nCount > nXEnd) {
             ASSERT(FALSE);
             break;
         }
@@ -335,7 +336,7 @@ void CompositionObject::Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -383,7 +384,7 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
         }
 
 #if 0
-        if (nX + nCount > m_width) {
+        if (nX + nCount > nXEnd) {
             ASSERT(FALSE);
             break;
         }
@@ -403,7 +404,7 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
     gb.BitByteAlign();
 }
 
-void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect /*= NULL*/)
 {
     BYTE  bTemp;
     BYTE  nPaletteIndex = 0;
@@ -429,7 +430,7 @@ void CompositionObject::Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-        if (nX + nCount > m_width) {
+        if (nX + nCount > nXEnd) {
             ASSERT(FALSE);
             break;
         }
