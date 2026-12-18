@@ -6376,18 +6376,21 @@ STDMETHODIMP CRenderedTextSubtitle::GetClassID(CLSID* pClassID)
 
 STDMETHODIMP_(int) CRenderedTextSubtitle::GetStreamCount()
 {
-    return(1);
+    return m_samiClasses.empty() ? 1 : int(m_samiClasses.size());
 }
 
 STDMETHODIMP CRenderedTextSubtitle::GetStreamInfo(int iStream, WCHAR** ppName, LCID* pLCID)
 {
-    if(iStream != 0) return E_INVALIDARG;
-    if(ppName)
+    if (iStream < 0 || iStream >= GetStreamCount()) return E_INVALIDARG;
+    if (ppName)
     {
-        *ppName = (WCHAR*)CoTaskMemAlloc((m_name.GetLength()+1)*sizeof(WCHAR));
-        if(!(*ppName))
-            return E_OUTOFMEMORY;
-        wcscpy(*ppName, CStringW(m_name));
+        CStringW name(m_name);
+        if (m_samiClasses.size() > 1) {
+            name += L" [" + m_samiClasses[iStream] + L"]";
+        }
+        *ppName = (WCHAR*)CoTaskMemAlloc((name.GetLength() + 1) * sizeof(WCHAR));
+        if (!*ppName) return E_OUTOFMEMORY;
+        wcscpy_s(*ppName, name.GetLength() + 1, name);
     }
     if(pLCID)
     {
@@ -6398,19 +6401,29 @@ STDMETHODIMP CRenderedTextSubtitle::GetStreamInfo(int iStream, WCHAR** ppName, L
 
 STDMETHODIMP_(int) CRenderedTextSubtitle::GetStream()
 {
-    return(0);
+    return m_samiStream;
 }
 
 STDMETHODIMP CRenderedTextSubtitle::SetStream(int iStream)
 {
-    return iStream == 0 ? S_OK : E_FAIL;
+    if (iStream < 0 || iStream >= GetStreamCount()) return E_INVALIDARG;
+    if (iStream != m_samiStream) {
+        CAutoLock lock(m_pLock);
+        m_samiStream = iStream;
+        m_last_frame.Release();
+        CreateSegments();
+    }
+    return S_OK;
 }
 
 STDMETHODIMP CRenderedTextSubtitle::Reload()
 {
     CFileStatus s;
-    if(!CFile::GetStatus(m_path, s)) return E_FAIL;
-    return !m_path.IsEmpty() && Open(m_path, DEFAULT_CHARSET) ? S_OK : E_FAIL;
+    if (!CFile::GetStatus(m_path, s)) return E_FAIL;
+    const CStringW selected = m_samiClasses.empty() ? CStringW() : m_samiClasses[m_samiStream];
+    if (m_path.IsEmpty() || !Open(m_path, DEFAULT_CHARSET)) return E_FAIL;
+    const auto it = std::find(m_samiClasses.begin(), m_samiClasses.end(), selected);
+    return it == m_samiClasses.end() ? S_OK : SetStream(int(it - m_samiClasses.begin()));
 }
 
 STDMETHODIMP_(bool) CRenderedTextSubtitle::IsColorTypeSupported( int type )

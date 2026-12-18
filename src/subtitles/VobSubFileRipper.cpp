@@ -787,8 +787,7 @@ bool CVobSubFileRipper::Create()
                 sp[j].fValid = false;
                 size_t packetSize = 0, dataSize = 0;
                 if (BYTE* buff = GetPacket(j, packetSize, dataSize, i)) {
-                    m_img.GetPacketInfo(buff, packetSize, dataSize);
-                    sp[j].fValid = m_img.fForced;
+                    sp[j].fValid = m_img.GetPacketInfo(buff, packetSize, dataSize) && m_img.fForced;
                     delete [] buff;
                 }
             }

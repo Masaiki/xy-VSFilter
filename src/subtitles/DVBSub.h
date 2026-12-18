@@ -21,6 +21,7 @@
 #pragma once
 
 #include "BaseSub.h"
+#include <map>
 
 #define MAX_REGIONS     10
 #define MAX_OBJECTS     10          // Max number of objects per region
@@ -69,14 +70,15 @@ public:
         DPS_RESERVED        = 0x03
     };
 
+    struct DVB_PALETTE {
+        int size = 0;
+        HDMV_PALETTE entries[256] = {};
+    };
+
     struct DVB_CLUT {
         BYTE            id;
         BYTE            version_number;
-        int             size;   // A CLUT can define all 256 entries.
-
-        HDMV_PALETTE    palette[256];
-
-        DVB_CLUT() { memset(palette, 0, sizeof(palette)); }
+        DVB_PALETTE     palettes[3];
     };
 
     struct DVB_DISPLAY {
@@ -117,10 +119,13 @@ public:
         }
     };
 
+    struct DVB_REGION_POSITION {
+        BYTE id;
+        WORD horizAddr;
+        WORD vertAddr;
+    };
+
     struct DVB_REGION {
-        BYTE        id;
-        WORD        horizAddr;
-        WORD        vertAddr;
         BYTE        version_number;
         BYTE        fill_flag;
         WORD        width;
@@ -135,9 +140,6 @@ public:
         DVB_OBJECT  objects[MAX_OBJECTS];
 
         DVB_REGION() {
-            id                      = 0;
-            horizAddr               = 0;
-            vertAddr                = 0;
             version_number          = 0;
             fill_flag               = 0;
             width                   = 0;
@@ -148,6 +150,7 @@ public:
             _8_bit_pixel_code       = 0;
             _4_bit_pixel_code       = 0;
             _2_bit_pixel_code       = 0;
+            objectCount             = 0;
         }
     };
 
@@ -160,7 +163,8 @@ public:
         BYTE                            pageVersionNumber;
         BYTE                            pageState;
         int                             regionCount;
-        DVB_REGION                      regions[MAX_REGIONS];
+        DVB_REGION_POSITION             positions[MAX_REGIONS];
+        std::map<BYTE, DVB_REGION>       regions;
         CAtlList<CompositionObject*>    objects;
         CAtlList<DVB_CLUT*>             CLUTs;
         bool                            rendered;
@@ -203,7 +207,6 @@ private:
 
     HRESULT             AddToBuffer(BYTE* pData, int nSize);
     DVB_PAGE*           FindPage(REFERENCE_TIME rt);
-    DVB_REGION*         FindRegion(DVB_PAGE* pPage, BYTE bRegionId);
     DVB_CLUT*           FindClut(DVB_PAGE* pPage, BYTE bClutId);
     CompositionObject*  FindObject(DVB_PAGE* pPage, short sObjectId);
 

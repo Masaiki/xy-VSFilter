@@ -29,9 +29,7 @@ CVobSubImage::CVobSubImage()
     : org(CSize(0, 0))
     , lpTemp1(nullptr)
     , lpTemp2(nullptr)
-    , nPlane(0)
     , fCustomPal(false)
-    , fAligned(true)
     , tridx(0)
     , orgpal(nullptr)
     , cuspal(nullptr)
@@ -40,8 +38,6 @@ CVobSubImage::CVobSubImage()
     , fForced(false)
     , fAnimated(false)
     , tCurrent(-1)
-    , start(0)
-    , delay(0)
     , rect(CRect(0, 0, 0, 0))
     , lpPixels(nullptr)
 {
@@ -103,51 +99,46 @@ bool CVobSubImage::Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int 
                           RGBQUAD* orgpal /*[16]*/, RGBQUAD* cuspal /*[4]*/,
                           bool fTrim)
 {
-    GetPacketInfo(lpData, packetSize, dataSize, t);
-
-    if (!Alloc(rect.Width(), rect.Height())) {
+    Invalidate();
+    if (!GetPacketInfo(lpData, packetSize, dataSize, t) || !Alloc(rect.Width(), rect.Height())) {
         return false;
     }
-
-    lpPixels = lpTemp1;
-
-    nPlane = 0;
-    fAligned = true;
 
     this->fCustomPal = fCustomPal;
     this->orgpal = orgpal;
     this->tridx = tridx;
     this->cuspal = cuspal;
 
-    CPoint p = rect.TopLeft();
-
-    size_t end[] = { nOffset[1], dataSize };
-
-    while (nOffset[nPlane] < end[nPlane]) {
-        DWORD code;
-
-        if ((code = GetNibble(lpData)) >= 0x4
-                || (code = (code << 4) | GetNibble(lpData)) >= 0x10
-                || (code = (code << 4) | GetNibble(lpData)) >= 0x40
-                || (code = (code << 4) | GetNibble(lpData)) >= 0x100) {
-            DrawPixels(p, code >> 2, code & 3);
-            if ((p.x += code >> 2) < rect.right) {
-                continue;
+    size_t nibble[] = { nOffset[0] * 2, nOffset[1] * 2 };
+    const size_t end[] = { nOffset[1] * 2, dataSize * 2 };
+    for (int row = 0; row < rect.Height(); row++) {
+        const int plane = row & 1;
+        size_t& offset = nibble[plane];
+        for (int column = rect.left; column < rect.right; ) {
+            unsigned code = 0;
+            for (unsigned threshold = 4; threshold <= 0x100; threshold <<= 2) {
+                if (offset >= end[plane]) {
+                    return false;
+                }
+                BYTE value = lpData[offset / 2];
+                code = (code << 4) | ((offset & 1) ? value & 15 : value >> 4);
+                offset++;
+                if (code >= threshold) {
+                    break;
+                }
+                if (threshold == 0x100) {
+                    code &= 3;
+                }
             }
+            int length = code >> 2;
+            if (!length || length > rect.right - column) {
+                length = rect.right - column;
+            }
+            DrawPixels(CPoint(column, rect.top + row), length, code & 3);
+            column += length;
         }
-
-        DrawPixels(p, rect.right - p.x, code & 3);
-
-        if (!fAligned) {
-            GetNibble(lpData);    // align to byte
-        }
-
-        p.x = rect.left;
-        p.y++;
-        nPlane = 1 - nPlane;
+        offset += offset & 1;
     }
-
-    rect.bottom = min(p.y, rect.bottom);
 
     if (fTrim) {
         TrimSubImage();
@@ -156,77 +147,57 @@ bool CVobSubImage::Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int 
     return true;
 }
 
-void CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t /*= INT_MAX*/)
+bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t /*= INT_MAX*/)
 {
-    //  delay = 0;
+    if (dataSize < 4 || dataSize >= packetSize) {
+        return false;
+    }
 
-    size_t i, nextctrlblk = dataSize;
+    rect.SetRectEmpty();
+    nOffset[0] = nOffset[1] = 0;
+    fForced = false;
+    displayOffset = 0;
+    stopOffset = -1;
+    bool started = false;
     WORD pal = 0, tr = 0;
     WORD nPal = 0, nTr = 0;
 
-    do {
-        i = nextctrlblk;
-
-        tCurrent = 1024 * ((lpData[i] << 8) | lpData[i + 1]) / 90;
-        i += 2;
-        nextctrlblk = (lpData[i] << 8) | lpData[i + 1];
-        i += 2;
-
-        if (nextctrlblk > packetSize || nextctrlblk < dataSize) {
-            ASSERT(0);
-            return;
+    for (size_t block = dataSize; ; ) {
+        if (packetSize - block < 4) {
+            return false;
         }
-
+        tCurrent = 1024 * ((lpData[block] << 8) | lpData[block + 1]) / 90;
         if (tCurrent > t) {
             break;
         }
 
-        bool bBreak = false;
-
-        while (!bBreak) {
-            size_t len = 0;
-
-            switch (lpData[i]) {
-                case 0x00:
-                    len = 0;
-                    break;
-                case 0x01:
-                    len = 0;
-                    break;
-                case 0x02:
-                    len = 0;
-                    break;
-                case 0x03:
-                    len = 2;
-                    break;
-                case 0x04:
-                    len = 2;
-                    break;
-                case 0x05:
-                    len = 6;
-                    break;
-                case 0x06:
-                    len = 4;
-                    break;
-                default:
-                    len = 0;
-                    break;
+        size_t next = (lpData[block + 2] << 8) | lpData[block + 3];
+        if (next < block || next > packetSize) {
+            return false;
+        }
+        const size_t end = next == block ? packetSize : next;
+        size_t i = block + 4;
+        bool finished = false;
+        while (!finished) {
+            if (i >= end) {
+                return false;
             }
-
-            if (i + len >= packetSize) {
-                TRACE(_T("Warning: Wrong subpicture parameter block ending\n"));
-                break;
+            const BYTE command = lpData[i++];
+            static const BYTE lengths[] = { 0, 0, 0, 2, 2, 6, 4 };
+            if (command < _countof(lengths) && lengths[command] > end - i) {
+                return false;
             }
-
-            switch (lpData[i++]) {
+            switch (command) {
                 case 0x00: // forced start displaying
-                    fForced = true;
-                    break;
                 case 0x01: // start displaying
-                    fForced = false;
+                    if (!started) {
+                        displayOffset = tCurrent;
+                        fForced = command == 0x00;
+                        started = true;
+                    }
                     break;
                 case 0x02: // stop displaying
-                    delay = tCurrent;
+                    stopOffset = tCurrent;
                     break;
                 case 0x03:
                     pal = (lpData[i] << 8) | lpData[i + 1];
@@ -237,7 +208,6 @@ void CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     tr = (lpData[i] << 8) | lpData[i + 1];
                     i += 2;
                     nTr++;
-                    //tr &= 0x00f0;
                     break;
                 case 0x05:
                     rect = CRect((lpData[i] << 4) + (lpData[i + 1] >> 4),
@@ -252,37 +222,29 @@ void CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     nOffset[1] = (lpData[i] << 8) + lpData[i + 1];
                     i += 2;
                     break;
-                case 0xff: // end of ctrlblk
-                    bBreak = true;
-                    continue;
-                default: // skip this ctrlblk
-                    bBreak = true;
+                case 0xff:
+                default:
+                    finished = true;
                     break;
             }
         }
-    } while (i <= nextctrlblk && i < packetSize);
+        if (next == block) {
+            break;
+        }
+        block = next;
+    }
 
-    for (i = 0; i < 4; i++) {
+    if (rect.IsRectEmpty() || nOffset[0] < 4 || nOffset[0] >= nOffset[1]
+            || nOffset[1] > dataSize || (rect.Height() > 1 && nOffset[1] == dataSize)) {
+        return false;
+    }
+    for (size_t i = 0; i < 4; i++) {
         this->pal[i].pal = (pal >> (i << 2)) & 0xf;
         this->pal[i].tr = (tr >> (i << 2)) & 0xf;
     }
 
     fAnimated = (nPal > 1 || nTr > 1);
-}
-
-BYTE CVobSubImage::GetNibble(const BYTE* lpData)
-{
-    size_t& off = nOffset[nPlane];
-    BYTE ret = lpData[off];
-    if (fAligned) {
-        ret >>= 4;
-    }
-    ret &= 0x0f;
-    fAligned = !fAligned;
-    if (fAligned) {
-        off++;
-    }
-    return ret;
+    return true;
 }
 
 void CVobSubImage::DrawPixels(CPoint p, int length, size_t colorId)

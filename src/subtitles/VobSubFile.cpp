@@ -29,7 +29,6 @@
 #else
 #include "unrar/dll.hpp"
 #endif
-#include "RTS.h"
 
 //
 
@@ -228,7 +227,8 @@ bool CVobSubFile::Copy(CVobSubFile& vsf)
 {
     Close();
 
-    *(CVobSubSettings*)this = *(CVobSubSettings*)&vsf;
+    // Only the settings are shared by value. The decoded image owns its buffers.
+    static_cast<VobSubOptions&>(*this) = vsf;
     m_title = vsf.m_title;
     m_iLang = vsf.m_iLang;
 
@@ -244,40 +244,19 @@ bool CVobSubFile::Copy(CVobSubFile& vsf)
         dst.alt = src.alt;
 
         for (size_t j = 0; j < src.subpos.GetCount(); j++) {
-            SubPos& sp = src.subpos[j];
+            SubPos sp = src.subpos[j];
             if (!sp.fValid) {
                 continue;
             }
 
-            if (sp.filepos != (__int64)vsf.m_sub.Seek(sp.filepos, CFile::begin)) {
-                continue;
-            }
-
             sp.filepos = m_sub.GetPosition();
-
-            BYTE buff[2048];
-            UINT uRead = vsf.m_sub.Read(buff, 2048);
-            m_sub.Write(buff, uRead);
-
-            WORD packetsize = (buff[buff[0x16] + 0x18] << 8) | buff[buff[0x16] + 0x19];
-
-            for (int k = 0, size, sizeleft = packetsize - 4;
-                    k < packetsize - 4;
-                    k += size, sizeleft -= size) {
-                int hsize = buff[0x16] + 0x18 + ((buff[0x15] & 0x80) ? 4 : 0);
-                size = min(sizeleft, 2048 - hsize);
-
-                if (size != sizeleft) {
-                    while ((uRead = vsf.m_sub.Read(buff, 2048)) > 0) {
-                        if (!(buff[0x15] & 0x80) && buff[buff[0x16] + 0x17] == (i | 0x20)) {
-                            break;
-                        }
-                    }
-
-                    m_sub.Write(buff, uRead);
-                }
+            size_t packetSize, dataSize;
+            CAutoVectorPtr<BYTE> packet;
+            packet.Attach(vsf.GetPacket(j, packetSize, dataSize, i, &m_sub));
+            if (!packet) {
+                Close();
+                return false;
             }
-
             dst.subpos.Add(sp);
         }
     }
@@ -308,8 +287,8 @@ bool CVobSubFile::Open(CString fn)
     do {
         Close();
 
-        int ver;
-        if (!ReadIdx(fn + _T(".idx"), ver)) {
+        int ver = 0;
+        if (!ReadIdx(fn + _T(".idx"), ver) || m_iLang >= m_langs.size()) {
             break;
         }
 
@@ -337,21 +316,26 @@ bool CVobSubFile::Open(CString fn)
                     continue;
                 }
 
-                m_img.delay = j + 1 < sp.GetCount() ? sp[j + 1].start - sp[j].start : 3000;
-                m_img.GetPacketInfo(buff, packetSize, dataSize);
-                if (j + 1 < sp.GetCount()) {
-                    m_img.delay = min(m_img.delay, sp[j + 1].start - sp[j].start);
+                sp[j].fValid = m_img.GetPacketInfo(buff, packetSize, dataSize);
+                delete [] buff;
+                if (!sp[j].fValid) {
+                    continue;
                 }
-
-                sp[j].stop = sp[j].start + m_img.delay;
+                sp[j].displayOffset = m_img.displayOffset;
+                sp[j].stop = m_img.stopOffset >= 0 ? sp[j].start + m_img.stopOffset : _I64_MAX;
                 sp[j].fForced = m_img.fForced;
                 sp[j].fAnimated = m_img.fAnimated;
+            }
 
-                if (j > 0 && sp[j - 1].stop > sp[j].start) {
-                    sp[j - 1].stop = sp[j].start;
-                }
-
-                delete [] buff;
+            // The following packet can arrive before its start-display command.
+            // End the previous image at the visible transition, not at packet arrival.
+            __int64 next = _I64_MAX;
+            for (size_t j = sp.GetCount(); j > 0; --j) {
+                SubPos& current = sp[j - 1];
+                if (!current.fValid) continue;
+                current.stop = min(current.stop, next);
+                if (current.stop == _I64_MAX) current.stop = current.DisplayStart() + 3000;
+                next = min(next, current.DisplayStart());
             }
         }
 
@@ -415,7 +399,8 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
 
     bool fError = false;
 
-    int id = -1, delay = 0, vobid = -1, cellid = -1;
+    int id = -1, vobid = -1, cellid = -1;
+    __int64 delay = 0;
     __int64 celltimestamp = 0;
 
     CString str;
@@ -464,8 +449,8 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
 
         if (entry == _T("size")) {
             int x, y;
-            if (_stscanf_s(str, _T("%dx%d"), &x, &y) != 2) {
-                fError = true;
+            if (_stscanf_s(str, _T("%dx%d"), &x, &y) != 2 || x <= 0 || y <= 0) {
+                return false;
             }
             m_size.cx = x;
             m_size.cy = y;
@@ -572,7 +557,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
                     m_toff = hh * (fNegative ? -1 : 1);
                     break;
                 case 7: // We have read 4 integers + 3 separators, interpret them as hh:mm:ss.ms
-                    m_toff = (hh * 60 * 60 * 1000 + mm * 60 * 1000 + ss * 1000 + ms) * (fNegative ? -1 : 1);
+                    m_toff = (hh * 3600000LL + mm * 60000LL + ss * 1000LL + ms) * (fNegative ? -1 : 1);
                     break;
                 default:
                     fError = true;
@@ -594,7 +579,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
             if (_stscanf_s(str, _T("%d"), &iLang) != 1) {
                 fError = true;
             }
-            m_iLang = (iLang < 0 && size_t(iLang) >= m_langs.size()) ? -1 : size_t(iLang);
+            m_iLang = (size_t(iLang) >= m_langs.size()) ? -1 : size_t(iLang);
         } else if (entry == _T("palette")) {
             if (_stscanf_s(str, _T("%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x"),
                            (unsigned int *)&m_orgpal[0], (unsigned int *)&m_orgpal[1], (unsigned int *)&m_orgpal[2], (unsigned int *)&m_orgpal[3],
@@ -684,7 +669,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
                 continue;
             }
 
-            delay += (hh * 60 * 60 * 1000 + mm * 60 * 1000 + ss * 1000 + ms) * (fNegative ? -1 : 1);
+            delay += (hh * 3600000LL + mm * 60000LL + ss * 1000LL + ms) * (fNegative ? -1 : 1);
         } else if (id >= 0 && entry == _T("timestamp")) {
             SubPos sb;
 
@@ -706,7 +691,7 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
                 continue;
             }
 
-            sb.start = (hh * 60 * 60 * 1000 + mm * 60 * 1000 + ss * 1000 + ms) * (fNegative ? -1 : 1) + delay;
+            sb.start = (hh * 3600000LL + mm * 60000LL + ss * 1000LL + ms) * (fNegative ? -1 : 1) + delay;
 
             i = str.Find(_T("filepos:"));
             if (i < 0) {
@@ -724,11 +709,15 @@ bool CVobSubFile::ReadIdx(CString fn, int& ver)
                 __int64 ts = m_langs[id].subpos[m_langs[id].subpos.GetCount() - 1].start;
 
                 if (sb.start < ts) {
-                    delay += (int)(ts - sb.start);
+                    delay += ts - sb.start;
                     sb.start = ts;
                 }
             }
 
+            const int maxDelay = 1024 * 0xffff / 90;
+            if (sb.start < _I64_MIN / 10000 || sb.start > _I64_MAX / 10000 - maxDelay - 3000) {
+                return false;
+            }
             m_langs[id].subpos.Add(sb);
         } else {
             fError = true;
@@ -747,26 +736,30 @@ bool CVobSubFile::ReadSub(CString fn)
 
     m_sub.SetLength(f.GetLength());
     m_sub.SeekToBegin();
-
-    int len;
     BYTE buff[2048];
-    while ((len = f.Read(buff, sizeof(buff))) > 0 && *(DWORD*)buff == 0xba010000) {
-        m_sub.Write(buff, len);
+    while (f.Read(buff, sizeof(buff)) == sizeof(buff)) {
+        m_sub.Write(buff, sizeof(buff));
     }
 
-    return true;
+    m_sub.SetLength(m_sub.GetPosition());
+    return m_sub.GetLength() != 0;
 }
 
-static unsigned char* RARbuff = nullptr;
-static unsigned int RARpos = 0;
+struct RarSubBuffer {
+    BYTE* data;
+    size_t remaining;
+};
 
 static int CALLBACK MyCallbackProc(UINT msg, LPARAM UserData, LPARAM P1, LPARAM P2)
 {
     if (msg == UCM_PROCESSDATA) {
-        ASSERT(RARbuff);
-
-        memcpy(&RARbuff[RARpos], (char*)P1, (size_t)P2);
-        RARpos += (unsigned int)P2;
+        auto& output = *reinterpret_cast<RarSubBuffer*>(UserData);
+        if (size_t(P2) > output.remaining) {
+            return -1;
+        }
+        memcpy(output.data, reinterpret_cast<const void*>(P1), size_t(P2));
+        output.data += P2;
+        output.remaining -= P2;
     }
 
     return 1;
@@ -814,7 +807,9 @@ bool CVobSubFile::ReadRar(CString fn)
     OpenArchiveData.ArcName = fnA;
     OpenArchiveData.OpenMode = RAR_OM_EXTRACT;
     OpenArchiveData.CmtBuf = 0;
+    RarSubBuffer output = {};
     OpenArchiveData.Callback = MyCallbackProc;
+    OpenArchiveData.UserData = reinterpret_cast<LPARAM>(&output);
     HANDLE hArcData = OpenArchiveEx(&OpenArchiveData);
     if (!hArcData) {
 #ifndef USE_UNRAR_STATIC
@@ -831,7 +826,7 @@ bool CVobSubFile::ReadRar(CString fn)
 
         if (!subfn.Right(4).CompareNoCase(_T(".sub"))) {
             CAutoVectorPtr<BYTE> buff;
-            if (!buff.Allocate(HeaderDataEx.UnpSize)) {
+            if (HeaderDataEx.UnpSizeHigh || !HeaderDataEx.UnpSize || !buff.Allocate(HeaderDataEx.UnpSize)) {
                 CloseArchive(hArcData);
 #ifndef USE_UNRAR_STATIC
                 FreeLibrary(h);
@@ -839,10 +834,10 @@ bool CVobSubFile::ReadRar(CString fn)
                 return false;
             }
 
-            RARbuff = buff;
-            RARpos = 0;
+            output.data = buff;
+            output.remaining = HeaderDataEx.UnpSize;
 
-            if (ProcessFile(hArcData, RAR_TEST, nullptr, nullptr)) {
+            if (ProcessFile(hArcData, RAR_TEST, nullptr, nullptr) || output.remaining) {
                 CloseArchive(hArcData);
 #ifndef USE_UNRAR_STATIC
                 FreeLibrary(h);
@@ -856,13 +851,12 @@ bool CVobSubFile::ReadRar(CString fn)
             m_sub.Write(buff, HeaderDataEx.UnpSize);
             m_sub.SeekToBegin();
 
-            RARbuff = nullptr;
-            RARpos = 0;
-
             break;
         }
 
-        ProcessFile(hArcData, RAR_SKIP, nullptr, nullptr);
+        if (ProcessFile(hArcData, RAR_SKIP, nullptr, nullptr)) {
+            break;
+        }
     }
 
     CloseArchive(hArcData);
@@ -870,7 +864,7 @@ bool CVobSubFile::ReadRar(CString fn)
     FreeLibrary(h);
 #endif
 
-    return true;
+    return m_sub.GetLength() != 0;
 }
 
 bool CVobSubFile::ReadIfo(CString fn)
@@ -882,27 +876,24 @@ bool CVobSubFile::ReadIfo(CString fn)
 
     /* PGC1 */
 
-    f.Seek(0xc0 + 0x0c, SEEK_SET);
+    DWORD pos, offset;
+    f.Seek(0xcc, CFile::begin);
+    if (f.Read(&pos, 4) != 4) {
+        return false;
+    }
+    const __int64 pgc = _byteswap_ulong(pos) * 0x800LL;
+    f.Seek(pgc + 0x0c, CFile::begin);
+    if (f.Read(&offset, 4) != 4) {
+        return false;
+    }
 
-    DWORD pos;
-    ReadBEdw(pos);
-
-    f.Seek(pos * 0x800 + 0x0c, CFile::begin);
-
-    DWORD offset;
-    ReadBEdw(offset);
-
-    /* Subpic palette */
-
-    f.Seek(pos * 0x800 + offset + 0xa4, CFile::begin);
-
+    f.Seek(pgc + _byteswap_ulong(offset) + 0xa4, CFile::begin);
     for (size_t i = 0; i < 16; i++) {
-        BYTE y, u, v, tmp;
-
-        f.Read(&tmp, 1);
-        f.Read(&y, 1);
-        f.Read(&u, 1);
-        f.Read(&v, 1);
+        BYTE entry[4];
+        if (f.Read(entry, sizeof(entry)) != sizeof(entry)) {
+            return false;
+        }
+        BYTE y = entry[1], u = entry[2], v = entry[3];
 
         y = (y - 16) * 255 / 219;
 
@@ -1116,82 +1107,68 @@ bool CVobSubFile::WriteSub(CString fn)
 
 //
 
-BYTE* CVobSubFile::GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t iLang /*= SIZE_T_ERROR*/)
+BYTE* CVobSubFile::GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t iLang, CMemFile* sectorCopy)
 {
-    BYTE* ret = nullptr;
-
     if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
+        return nullptr;
     }
-    CAtlArray<SubPos>& sp = m_langs[iLang].subpos;
+    const auto& positions = m_langs[iLang].subpos;
+    if (idx >= positions.GetCount() || positions[idx].filepos < 0
+            || ULONGLONG(positions[idx].filepos) >= m_sub.GetLength()) {
+        return nullptr;
+    }
+    m_sub.Seek(positions[idx].filepos, CFile::begin);
 
-    do {
-        if (idx >= sp.GetCount()) {
-            break;
+    CAutoVectorPtr<BYTE> packet;
+    size_t copied = 0;
+    BYTE sector[2048];
+    while (m_sub.Read(sector, sizeof(sector)) == sizeof(sector)) {
+        if (memcmp(sector, "\x00\x00\x01\xba", 4) || memcmp(sector + 14, "\x00\x00\x01\xbd", 4)) {
+            return nullptr;
         }
-
-        if ((__int64)m_sub.Seek(sp[idx].filepos, CFile::begin) != sp[idx].filepos) {
-            break;
+        const size_t payload = 0x18 + sector[0x16];
+        const size_t end = 0x14 + (sector[0x12] << 8) + sector[0x13];
+        if (end <= payload || end > sizeof(sector)) {
+            return nullptr;
         }
-
-        BYTE buff[0x800];
-        if (sizeof(buff) != m_sub.Read(buff, sizeof(buff))) {
-            break;
-        }
-
-        ASSERT(iLang < BYTE_MAX);
-
-        // let's check a few things to make sure...
-        if (*(DWORD*)&buff[0x00] != 0xba010000
-                || *(DWORD*)&buff[0x0e] != 0xbd010000
-                || !(buff[0x15] & 0x80)
-                || (buff[0x17] & 0xf0) != 0x20
-                || (buff[buff[0x16] + 0x17] & 0xe0) != 0x20
-                || (buff[buff[0x16] + 0x17] & 0x1f) != (BYTE)iLang) {
-            break;
-        }
-
-        packetSize = (buff[buff[0x16] + 0x18] << 8) + buff[buff[0x16] + 0x19];
-        dataSize = (buff[buff[0x16] + 0x1a] << 8) + buff[buff[0x16] + 0x1b];
-
-        try {
-            ret = DEBUG_NEW BYTE[packetSize];
-        } catch (CMemoryException* e) {
-            ASSERT(FALSE);
-            e->Delete();
-            break;
-        }
-
-        size_t i = 0, sizeLeft = packetSize;
-        for (size_t size; i < packetSize; i += size, sizeLeft -= size) {
-            size_t hsize = 0x18 + buff[0x16];
-            size = min(sizeLeft, 0x800 - hsize);
-            memcpy(&ret[i], &buff[hsize], size);
-
-            if (size != sizeLeft) {
-                while (m_sub.Read(buff, sizeof(buff))) {
-                    if (/*!(buff[0x15] & 0x80) &&*/ buff[buff[0x16] + 0x17] == (iLang | 0x20)) {
-                        break;
-                    }
-                }
+        if (sector[payload - 1] != (iLang | 0x20)) {
+            if (!copied) {
+                return nullptr;
             }
+            continue;
         }
-
-        if (i != packetSize || sizeLeft > 0) {
-            delete [] ret;
-            ret = nullptr;
+        const BYTE* data = sector + payload;
+        if (!copied) {
+            if (!(sector[0x15] & 0x80) || sector[0x16] < 5 || end - payload < 4) {
+                return nullptr;
+            }
+            packetSize = (data[0] << 8) | data[1];
+            dataSize = (data[2] << 8) | data[3];
+            if (packetSize < 4 || !packet.Allocate(packetSize)) {
+                return nullptr;
+            }
+        } else if (sector[0x15] & 0x80) {
+            return nullptr;
         }
-    } while (false);
-
-    return ret;
+        if (sectorCopy) {
+            sectorCopy->Write(sector, sizeof(sector));
+        }
+        const size_t count = min(packetSize - copied, end - payload);
+        memcpy(packet + copied, data, count);
+        copied += count;
+        if (copied == packetSize) {
+            return packet.Detach();
+        }
+    }
+    return nullptr;
 }
 
-const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx, size_t iLang /*= SIZE_T_ERROR*/) const
+const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx) const
 {
-    if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
+    if (m_iLang >= m_langs.size()) {
+        return nullptr;
     }
-    const CAtlArray<SubPos>& sp = m_langs[iLang].subpos;
+    const CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
     if (idx >= sp.GetCount()
             || !sp[idx].fValid
@@ -1202,39 +1179,37 @@ const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx, size_t iLang /*
     return &sp[idx];
 }
 
-bool CVobSubFile::GetFrame(size_t idx, size_t iLang /*= SIZE_T_ERROR*/, REFERENCE_TIME rt /*= -1*/)
+bool CVobSubFile::GetFrame(size_t idx, REFERENCE_TIME rt /*= -1*/)
 {
-    if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
+    if (m_iLang >= m_langs.size()) {
+        return false;
     }
-    CAtlArray<SubPos>& sp = m_langs[iLang].subpos;
+    CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
-    if (idx >= sp.GetCount()) {
+    // Empty intervals can still carry valid packets for lossless IDX/SUB copies,
+    // but they have no frame to render or export as a timed bitmap.
+    if (idx >= sp.GetCount() || !sp[idx].fValid || sp[idx].stop <= sp[idx].DisplayStart()) {
         return false;
     }
 
-    if (m_img.iLang != iLang || m_img.iIdx != idx
+    if (m_img.iLang != m_iLang || m_img.iIdx != idx
             || (sp[idx].fAnimated && sp[idx].start + m_img.tCurrent <= rt)) {
         size_t packetSize = 0, dataSize = 0;
         CAutoVectorPtr<BYTE> buff;
-        buff.Attach(GetPacket(idx, packetSize, dataSize, iLang));
+        buff.Attach(GetPacket(idx, packetSize, dataSize, m_iLang));
         if (!buff || packetSize == 0 || dataSize == 0) {
             return false;
         }
 
-        m_img.start = sp[idx].start;
-
         bool ret = m_img.Decode(buff, packetSize, dataSize, rt >= 0 ? int(rt - sp[idx].start) : INT_MAX,
                                 m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true);
-
-        m_img.delay = sp[idx].stop - sp[idx].start;
 
         if (!ret) {
             return false;
         }
 
         m_img.iIdx = idx;
-        m_img.iLang = iLang;
+        m_img.iLang = m_iLang;
     }
 
     return (m_fOnlyShowForcedSubs ? m_img.fForced : true);
@@ -1253,35 +1228,17 @@ size_t CVobSubFile::GetFrameIdxByTimeStamp(__int64 time)
 
     CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
-    size_t i = 0, j = sp.GetCount() - 1, ret = -1;
-
-    if (time >= sp[j].start) {
-        return j;
+    size_t first = 0, last = sp.GetCount();
+    while (first < last) {
+        const size_t mid = first + (last - first) / 2;
+        if (sp[mid].start <= time) first = mid + 1;
+        else last = mid;
     }
-
-    while (i < j) {
-        size_t mid = (i + j) >> 1;
-        __int64 midstart = sp[mid].start;
-
-        if (time == midstart) {
-            ret = mid;
-            break;
-        } else if (time < midstart) {
-            ret = -1;
-            if (j == mid) {
-                mid--;
-            }
-            j = mid;
-        } else if (time > midstart) {
-            ret = mid;
-            if (i == mid) {
-                mid++;
-            }
-            i = mid;
-        }
+    while (first > 0) {
+        const SubPos& candidate = sp[--first];
+        if (candidate.fValid && candidate.DisplayStart() <= time) return first;
     }
-
-    return ret;
+    return -1;
 }
 
 //
@@ -1330,7 +1287,7 @@ STDMETHODIMP_(REFERENCE_TIME) CVobSubFile::GetStart(POSITION pos, double fps)
 {
     size_t i = (size_t)pos - 1;
     const SubPos* sp = GetFrameInfo(i);
-    return (sp ? 10000i64 * sp->start : 0);
+    return (sp ? 10000i64 * sp->DisplayStart() : 0);
 }
 
 STDMETHODIMP_(REFERENCE_TIME) CVobSubFile::GetStop(POSITION pos, double fps)
@@ -1355,11 +1312,9 @@ STDMETHODIMP CVobSubFile::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps,
 
     rt /= 10000;
 
-    if (!GetFrame(GetFrameIdxByTimeStamp(rt), -1, rt)) {
-        return E_FAIL;
-    }
-
-    if (rt >= (m_img.start + m_img.delay)) {
+    const size_t idx = GetFrameIdxByTimeStamp(rt);
+    const SubPos* sp = GetFrameInfo(idx);
+    if (!sp || rt >= sp->stop || !GetFrame(idx, rt)) {
         return E_FAIL;
     }
 
@@ -1681,16 +1636,6 @@ HRESULT CVobSubSettings::Render(SubPicDesc& spd, RECT& bbox)
     CRect r;
     GetDestrect(r, spd.w, spd.h);
     StretchBlt(spd, r, m_img);
-    /*
-        CRenderedTextSubtitle rts(nullptr);
-        rts.CreateDefaultStyle(DEFAULT_CHARSET);
-        rts.m_dstScreenSize.SetSize(m_size.cx, m_size.cy);
-        CStringW assstr;
-        m_img.Polygonize(assstr, false);
-        REFERENCE_TIME rtStart = 10000i64*m_img.start, rtStop = 10000i64*(m_img.start+m_img.delay);
-        rts.Add(assstr, true, rtStart, rtStop);
-        rts.Render(spd, (rtStart+rtStop)/2, 25, r);
-    */
     r &= CRect(CPoint(0, 0), CSize(spd.w, spd.h));
     bbox = r;
     return !r.IsRectEmpty() ? S_OK : S_FALSE;
@@ -1795,8 +1740,8 @@ bool CVobSubFile::SaveWinSubMux(CString fn, int delay)
             }
         }
 
-        int t1 = (int)m_img.start + delay;
-        int t2 = t1 + (int)m_img.delay /*+ (m_size.cy==480?(1000/29.97+1):(1000/25))*/;
+        int t1 = (int)sp[i].DisplayStart() + delay;
+        int t2 = (int)sp[i].stop + delay;
 
         ASSERT(t2 > t1);
 
@@ -2025,7 +1970,7 @@ bool CVobSubFile::SaveScenarist(CString fn, int delay)
             f.WriteString(str);
         }
 
-        int t1 = (int)sp[i].start + delay;
+        int t1 = (int)sp[i].DisplayStart() + delay;
         int h1 = t1 / 1000 / 60 / 60, m1 = (t1 / 1000 / 60) % 60, s1 = (t1 / 1000) % 60;
         int f1 = (int)((m_size.cy == 480 ? 29.97 : 25) * (t1 % 1000) / 1000);
 
@@ -2057,7 +2002,7 @@ bool CVobSubFile::SaveScenarist(CString fn, int delay)
         }
 
         if (i + 1 < sp.GetCount()) {
-            int t3 = (int)sp[i + 1].start + delay;
+            int t3 = (int)sp[i + 1].DisplayStart() + delay;
             int h3 = t3 / 1000 / 60 / 60, m3 = (t3 / 1000 / 60) % 60, s3 = (t3 / 1000) % 60;
             int f3 = (int)((m_size.cy == 480 ? 29.97 : 25) * (t3 % 1000) / 1000);
 
@@ -2253,7 +2198,7 @@ bool CVobSubFile::SaveMaestro(CString fn, int delay)
             f.WriteString(str);
         }
 
-        int t1 = (int)sp[i].start + delay;
+        int t1 = (int)sp[i].DisplayStart() + delay;
         int h1 = t1 / 1000 / 60 / 60, m1 = (t1 / 1000 / 60) % 60, s1 = (t1 / 1000) % 60;
         int f1 = (int)((m_size.cy == 480 ? 29.97 : 25) * (t1 % 1000) / 1000);
 
@@ -2285,7 +2230,7 @@ bool CVobSubFile::SaveMaestro(CString fn, int delay)
         }
 
         if (i < sp.GetCount() - 1) {
-            int t3 = (int)sp[i + 1].start + delay;
+            int t3 = (int)sp[i + 1].DisplayStart() + delay;
             int h3 = t3 / 1000 / 60 / 60, m3 = (t3 / 1000 / 60) % 60, s3 = (t3 / 1000) % 60;
             int f3 = (int)((m_size.cy == 480 ? 29.97 : 25) * (t3 % 1000) / 1000);
 
@@ -2355,6 +2300,9 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
     CAutoLock cAutoLock(&m_csSubPics);
 
     m_name = name;
+    if (!len) {
+        return;
+    }
 
     CAtlList<CString> lines;
     Explode(CString(CStringA((CHAR*)pData, len)), lines, '\n');
@@ -2367,7 +2315,10 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
         CString key = sl.GetHead();
         CString value = sl.GetTail();
         if (key == _T("size")) {
-            _stscanf_s(value, _T("%dx %d"), &m_size.cx, &m_size.cy);
+            int width, height;
+            if (_stscanf_s(value, _T("%dx %d"), &width, &height) == 2 && width > 0 && height > 0) {
+                m_size.SetSize(width, height);
+            }
         } else if (key == _T("org")) {
             _stscanf_s(value, _T("%d, %d"), &m_org.x, &m_org.y);
         } else if (key == _T("scale")) {
@@ -2410,8 +2361,8 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
 
                 Explode(sl.RemoveHead(), tridx, ':', 2);
                 int _tridx = 1;
-                if (tridx.RemoveHead() == _T("tridx")) {
-                    TCHAR tr[4];
+                if (tridx.GetCount() == 2 && tridx.RemoveHead() == _T("tridx")) {
+                    TCHAR tr[4] = {};
                     _stscanf_s(tridx.RemoveHead(), _T("%c%c%c%c"), &tr[0], 1, &tr[1], 1, &tr[2], 1, &tr[3], 1);
                     for (size_t i = 0; i < 4; i++) {
                         _tridx |= ((tr[i] == '1') ? 1 : 0) << i;
@@ -2419,10 +2370,10 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
                 }
 
                 Explode(sl.RemoveHead(), colors, ':', 2);
-                if (colors.RemoveHead() == _T("colors")) {
+                if (colors.GetCount() == 2 && colors.RemoveHead() == _T("colors")) {
                     Explode(colors.RemoveHead(), colors, ',', 4);
 
-                    RGBQUAD pal[4];
+                    RGBQUAD pal[4] = {};
                     for (size_t i = 0; i < 4 && colors.GetCount(); i++) {
                         *(DWORD*)&pal[i] = _tcstol(colors.RemoveHead(), nullptr, 16);
                     }
@@ -2441,23 +2392,26 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
     }
 
     CVobSubImage vsi;
-    vsi.GetPacketInfo(pData, (pData[0] << 8) | pData[1], (pData[2] << 8) | pData[3]);
+    if (!vsi.GetPacketInfo(pData, len, (pData[2] << 8) | pData[3])) {
+        return;
+    }
 
     CAutoPtr<SubPic> p(DEBUG_NEW SubPic());
-    p->tStart = tStart;
-    p->tStop = vsi.delay > 0 ? (tStart + 10000i64 * vsi.delay) : tStop;
+    p->packetTime = tStart;
+    p->tStart = tStart + 10000i64 * vsi.displayOffset;
+    p->tStop = vsi.stopOffset >= 0 ? (tStart + 10000i64 * vsi.stopOffset) : tStop;
+    if (p->tStop < p->tStart) return;
     p->fAnimated = vsi.fAnimated;
     p->pData.SetCount(len);
     memcpy(p->pData.GetData(), pData, p->pData.GetCount());
 
     CAutoLock cAutoLock(&m_csSubPics);
-    while (m_subpics.GetCount() && m_subpics.GetTail()->tStart >= tStart) {
+    while (m_subpics.GetCount() && m_subpics.GetTail()->tStart >= p->tStart) {
         m_subpics.RemoveTail();
         m_img.iIdx = -1;
     }
 
-    // We can only render one subpicture at a time, thus if there is overlap
-    // we have to fix it. tStop = tStart seems to work.
+    // Match the external IDX path: switch at the visible start, not packet arrival.
     if (m_subpics.GetCount() && m_subpics.GetTail()->tStop > p->tStart) {
         TRACE(_T("[CVobSubStream::Add] Vobsub timestamp overlap detected! ")
               _T("Subpicture #%d, StopTime %I64d > %I64d (Next StartTime), making them equal!\n"),
@@ -2465,7 +2419,10 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
         m_subpics.GetTail()->tStop = p->tStart;
     }
 
-    m_subpics.AddTail(p);
+    // A zero-duration SPU closes the previous picture without displaying a new one.
+    if (p->tStop > p->tStart) {
+        m_subpics.AddTail(p);
+    }
 }
 
 void CVobSubStream::RemoveAll()
@@ -2539,11 +2496,13 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
     for (POSITION pos = m_subpics.GetTailPosition(); pos; m_subpics.GetPrev(pos)) {
         SubPic* sp = m_subpics.GetAt(pos);
         if (sp->tStart <= rt && rt < sp->tStop) {
-            if (m_img.iIdx != (size_t)pos || (sp->fAnimated && sp->tStart + m_img.tCurrent * 10000i64 <= rt)) {
+            if (m_img.iIdx != (size_t)pos || (sp->fAnimated && sp->packetTime + m_img.tCurrent * 10000i64 <= rt)) {
                 BYTE* pData = sp->pData.GetData();
-                m_img.Decode(
-                    pData, (pData[0] << 8) | pData[1], (pData[2] << 8) | pData[3], int((rt - sp->tStart) / 10000i64),
-                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true);
+                if (!m_img.Decode(
+                    pData, sp->pData.GetCount(), (pData[2] << 8) | pData[3], int((rt - sp->packetTime) / 10000i64),
+                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true)) {
+                    return E_FAIL;
+                }
                 m_img.iIdx = (size_t)pos;
             }
 

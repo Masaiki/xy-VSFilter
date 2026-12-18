@@ -63,7 +63,7 @@ public:
     struct HDMV_CLUT {
         BYTE            id;
         BYTE            version_number;
-        BYTE            size;
+        int             size;
 
         HDMV_PALETTE    palette[256];
 
@@ -79,8 +79,6 @@ public:
 
         byte palette_update_flag;
         HDMV_CLUT CLUT;
-
-        int objectCount;
 
         CAtlList<CompositionObject*> objects;
 
@@ -123,6 +121,9 @@ public:
 private:
 
     HDMV_SEGMENT_TYPE            m_nCurSegment;
+    BYTE                         m_header[3];
+    int                          m_headerSize = 0;
+    REFERENCE_TIME               m_segmentStart = INVALID_TIME;
     BYTE*                        m_pSegBuffer;
     int                          m_nTotalSegBuffer;
     int                          m_nSegBufferPos;
@@ -133,9 +134,10 @@ private:
 
     HDMV_CLUT                    m_CLUTs[256];
     CompositionObject            m_compositionObjects[64];
+    size_t                       m_objectCount = 0;
 
 
-    int                 ParsePresentationSegment(REFERENCE_TIME rt, CGolombBuffer* pGBuffer);
+    void                ParsePresentationSegment(REFERENCE_TIME rt, CGolombBuffer* pGBuffer);
     void                EnqueuePresentationSegment(REFERENCE_TIME rt);
 
     void                ParsePalette(CGolombBuffer* pGBuffer, unsigned short nSize);
@@ -143,10 +145,11 @@ private:
 
     void                ParseVideoDescriptor(CGolombBuffer* pGBuffer, VIDEO_DESCRIPTOR* pVideoDescriptor);
     void                ParseCompositionDescriptor(CGolombBuffer* pGBuffer, COMPOSITION_DESCRIPTOR* pCompositionDescriptor);
-    void                ParseCompositionObject(CGolombBuffer* pGBuffer, CompositionObject* pCompositionObject);
+    bool                ParseCompositionObject(CGolombBuffer* pGBuffer, CompositionObject* pCompositionObject);
 
     void                AllocSegment(int nSize);
 
     HDMV_PRESENTATION_SEGMENT* FindPresentationSegment(REFERENCE_TIME rt);
-    CompositionObject*  FindObject(HDMV_PRESENTATION_SEGMENT* pPresentationSegment, short sObjectId);
+    CompositionObject*  FindObject(WORD id);
+    void                ClearEpoch();
 };

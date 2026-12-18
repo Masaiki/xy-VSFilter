@@ -45,16 +45,14 @@ private:
     RGBQUAD* lpTemp1;
     RGBQUAD* lpTemp2;
 
-    size_t nOffset[2], nPlane;
+    size_t nOffset[2];
     bool fCustomPal;
-    bool fAligned;
     int tridx;
     RGBQUAD* orgpal /*[16]*/, * cuspal /*[4]*/;
 
     bool Alloc(int w, int h);
     void Free();
 
-    BYTE GetNibble(const BYTE* lpData);
     void DrawPixels(CPoint p, int length, size_t colorId);
     void TrimSubImage();
 
@@ -62,7 +60,8 @@ public:
     size_t iLang, iIdx;
     bool fForced, fAnimated;
     int tCurrent;
-    __int64 start, delay;
+    int displayOffset = 0; // ms from SPU packet time to first display command
+    int stopOffset = -1; // ms from packet time, or -1 when no stop was signalled
     CRect rect;
     struct SubPal {
         BYTE pal: 4, tr: 4;
@@ -71,11 +70,13 @@ public:
     RGBQUAD* lpPixels;
 
     CVobSubImage();
+    CVobSubImage(const CVobSubImage&) = delete;
+    CVobSubImage& operator=(const CVobSubImage&) = delete;
     virtual ~CVobSubImage();
 
     void Invalidate() { iLang = iIdx = -1; }
 
-    void GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t = INT_MAX);
+    bool GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t = INT_MAX);
     bool Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int t,
                 bool fCustomPal,
                 int tridx,

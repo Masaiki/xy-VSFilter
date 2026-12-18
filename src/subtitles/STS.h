@@ -30,6 +30,7 @@
 #include "libass_context.h"
 #include "csri_context.h"
 #include <map>
+#include <vector>
 #include <unordered_map>
 #include "XySubRenderIntf.h"
 #include "SubtitleRenderBackend.h"
@@ -154,6 +155,9 @@ typedef struct
     int      layer;
     int      start, end;
     int      readorder;
+    int      samiClass = -1; // Unclassified paragraphs are shared across languages.
+
+    bool AppliesToStream(int stream) const { return samiClass < 0 || samiClass == stream; }
 } STSEntry;
 
 class STSSegment
@@ -176,6 +180,8 @@ class CSimpleTextSubtitle
 protected:
     CAtlArray<STSEntry>   m_entries;
     CAtlArray<STSSegment> m_segments;
+    std::vector<CStringW> m_samiClasses;
+    int m_samiStream = 0;
     virtual void OnChanged() {}
 
 public:
@@ -304,6 +310,7 @@ public:
 
     void SetStr(int i, CStringW str, bool fUnicode);
 
+    friend bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
     friend bool OpenMicroDVD(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
 private:
     bool Open(CTextFile* f, int CharSet, CString name, bool defer_events);

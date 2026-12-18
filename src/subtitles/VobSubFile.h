@@ -43,12 +43,8 @@
 
 extern CString FindLangFromId(WORD id);
 
-class CVobSubSettings
+struct VobSubOptions
 {
-protected:
-    HRESULT Render(SubPicDesc& spd, RECT& bbox);
-
-public:
     CSize m_size;
     int m_x, m_y;
     CPoint m_org;
@@ -63,7 +59,14 @@ public:
     bool m_fCustomPal;
     int m_tridx;
     RGBQUAD m_orgpal[16], m_cuspal[4];
+};
 
+class CVobSubSettings : public VobSubOptions
+{
+protected:
+    HRESULT Render(SubPicDesc& spd, RECT& bbox);
+
+public:
     CVobSubImage m_img;
 
     CVobSubSettings() { InitSettings(); }
@@ -84,8 +87,10 @@ class __declspec(uuid("998D4C9A-460F-4de6-BDCD-35AB24F94ADF"))
 public:
     struct SubPos {
         __int64 filepos;
-        __int64 start;
+        __int64 start; // Packet time, also used when writing an IDX file.
         __int64 stop;
+        int displayOffset = 0;
+        __int64 DisplayStart() const { return start + displayOffset; }
         bool fForced;
         bool fAnimated;
         char vobid;
@@ -109,9 +114,9 @@ protected:
 
     CMemFile m_sub;
 
-    BYTE* GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t nLang = -1);
-    const SubPos* GetFrameInfo(size_t idx, size_t nLang = -1) const;
-    bool GetFrame(size_t idx, size_t nLang = -1, REFERENCE_TIME rt = -1);
+    BYTE* GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t nLang, CMemFile* sectorCopy = nullptr);
+    const SubPos* GetFrameInfo(size_t idx) const;
+    bool GetFrame(size_t idx, REFERENCE_TIME rt = -1);
     bool GetFrameByTimeStamp(__int64 time);
     size_t GetFrameIdxByTimeStamp(__int64 time);
 
@@ -172,7 +177,7 @@ class __declspec(uuid("D7FBFB45-2D13-494F-9B3D-FFC9557D5C45"))
 
     CCritSec m_csSubPics;
     struct SubPic {
-        REFERENCE_TIME tStart, tStop;
+        REFERENCE_TIME packetTime, tStart, tStop;
         bool fAnimated;
         CAtlArray<BYTE> pData;
     };

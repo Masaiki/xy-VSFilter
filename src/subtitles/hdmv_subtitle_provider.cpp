@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <vector>
 #include "HdmvSub.h"
 #include "DVBSub.h"
 #include "hdmv_subtitle_provider.h"
@@ -155,7 +156,7 @@ HRESULT HdmvSubtitleProviderImpl::Render( REFERENCE_TIME now, POSITION pos )
         return S_FALSE;
     }
 
-    if(m_pSubPic && m_pSubPic->GetStart() <= now && now < m_pSubPic->GetStop())
+    if (m_pSubPic && m_pSubPic->GetStart() == start && now < m_pSubPic->GetStop())
     {
         return S_OK;
     }
@@ -358,6 +359,7 @@ HRESULT HdmvSubtitleProvider::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME t
     CAutoLock cAutoLock(&m_csCritSec);
 
     m_pSub->Reset();
+    m_helper->Invalidate(-1);
     m_rtStart = tStart;
     return S_OK;
 }
@@ -468,40 +470,24 @@ DWORD SupFileSubtitleProvider::ThreadProc()
 
     f.SeekToBegin();
 
-    CMemFile sub;
-    sub.SetLength(f.GetLength());
-    sub.SeekToBegin();
-
-    int len;
-    BYTE buff[65536];
-    while ((len = f.Read(buff, sizeof(buff))) > 0) {
-        sub.Write(buff, len);
-    }
-    f.Close();
-    sub.SeekToBegin();
-
-    WORD sync              = 0;
-    USHORT size            = 0;
-    REFERENCE_TIME rtStart = 0;
-    REFERENCE_TIME rtStop  = 0;
-
-    CAutoLock cAutoLock(&m_csCritSec);
-    while (sub.GetPosition() < (sub.GetLength() - 10)) {
-        sync = (WORD)ReadByte(&sub, 2);
-        if (sync == 'PG') {
-            rtStart = UINT64(ReadByte(&sub, 4) * 1000 / 9);
-            rtStop = UINT64(ReadByte(&sub, 4) * 1000 / 9);
-            sub.Seek(1, CFile::current); // Segment type
-            size = ReadByte(&sub, 2) + 3;    // Segment size
-            sub.Seek(-3, CFile::current);
-            sub.Read(buff, size);
-            m_pSub->ParseSample(buff, size, rtStart, rtStop);
-        } else {
-            break;
+    // SUP stores the payload length in 16 bits, excluding the three-byte segment header.
+    std::vector<BYTE> segment(3 + 0xffff);
+    BYTE header[13];
+    while (const UINT bytes = f.Read(header, sizeof(header))) {
+        if (bytes != sizeof(header) || header[0] != 'P' || header[1] != 'G') {
+            return 1;
         }
+        // PTS and DTS are 90 kHz clock values. DTS does not specify when to clear a page.
+        const REFERENCE_TIME pts = ((UINT64(header[2]) << 24) | (header[3] << 16)
+                                  | (header[4] << 8) | header[5]) * 1000 / 9;
+        const UINT size = (header[11] << 8) | header[12];
+        memcpy(segment.data(), header + 10, 3);
+        if (f.Read(segment.data() + 3, size) != size) {
+            return 1;
+        }
+        CAutoLock cAutoLock(&m_csCritSec);
+        m_pSub->ParseSample(segment.data(), size + 3, pts, pts);
     }
-
-    sub.Close();
 
     return 0;
 }

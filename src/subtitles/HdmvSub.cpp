@@ -45,7 +45,6 @@ CHdmvSub::~CHdmvSub()
     Reset();
 
     delete [] m_pSegBuffer;
-    delete m_pCurrentPresentationSegment;
 }
 
 
@@ -136,30 +135,35 @@ HRESULT CHdmvSub::ParseSample(BYTE* pData, int lSampleLen, REFERENCE_TIME rtStar
 {
     HRESULT hr = S_OK;
 
-    if (pData) {
+    if (pData && lSampleLen > 0) {
         CGolombBuffer SampleBuffer(pData, lSampleLen);
 
         while (!SampleBuffer.IsEOF()) {
             if (m_nCurSegment == NO_SEGMENT) {
-                HDMV_SEGMENT_TYPE nSegType = (HDMV_SEGMENT_TYPE)SampleBuffer.ReadByte();
-                unsigned short nUnitSize = SampleBuffer.ReadShort();
-                lSampleLen -= 3;
+                if (!m_headerSize) {
+                    m_segmentStart = rtStart;
+                }
+                const int count = min(3 - m_headerSize, SampleBuffer.RemainingSize());
+                SampleBuffer.ReadBuffer(m_header + m_headerSize, count);
+                m_headerSize += count;
+                if (m_headerSize < 3) {
+                    break;
+                }
+                m_headerSize = 0;
+                HDMV_SEGMENT_TYPE nSegType = (HDMV_SEGMENT_TYPE)m_header[0];
+                const int nUnitSize = (m_header[1] << 8) | m_header[2];
 
                 switch (nSegType) {
                 case PALETTE:
                 case OBJECT:
                 case PRESENTATION_SEG:
                 case END_OF_DISPLAY:
-                    m_nCurSegment = nSegType;
-                    AllocSegment(nUnitSize);
-                    break;
-
                 case WINDOW_DEF:
                 case INTERACTIVE_SEG:
                 case HDMV_SUB1:
                 case HDMV_SUB2:
-                    // Ignored stuff...
-                    SampleBuffer.SkipBytes(nUnitSize);
+                    m_nCurSegment = nSegType;
+                    AllocSegment(nUnitSize);
                     break;
                 default:
                     return VFW_E_SAMPLE_REJECTED;
@@ -168,7 +172,7 @@ HRESULT CHdmvSub::ParseSample(BYTE* pData, int lSampleLen, REFERENCE_TIME rtStar
 
             if (m_nCurSegment != NO_SEGMENT) {
                 if (m_nSegBufferPos < m_nSegSize) {
-                    int nSize = min(m_nSegSize - m_nSegBufferPos, lSampleLen);
+                    int nSize = min(m_nSegSize - m_nSegBufferPos, SampleBuffer.RemainingSize());
                     SampleBuffer.ReadBuffer(m_pSegBuffer + m_nSegBufferPos, nSize);
                     m_nSegBufferPos += nSize;
                 }
@@ -188,17 +192,16 @@ HRESULT CHdmvSub::ParseSample(BYTE* pData, int lSampleLen, REFERENCE_TIME rtStar
                     case PRESENTATION_SEG:
                         TRACE_HDMVSUB( (_T("CHdmvSub:PRESENTATION_SEG   %lS (size=%d)\n"), ReftimeToCString(rtStart), m_nSegSize) );
 
-                        // Enqueue the current presentation segment if any
-                        EnqueuePresentationSegment(rtStart);
-                        // Parse the new presentation segment
-                        ParsePresentationSegment(rtStart, &SegmentBuffer);
+                        ParsePresentationSegment(m_segmentStart, &SegmentBuffer);
 
                         break;
                     case WINDOW_DEF:
                         //TRACE_HDMVSUB( (_T("CHdmvSub:WINDOW_DEF         %lS\n"), ReftimeToCString(rtStart)) );
                         break;
                     case END_OF_DISPLAY:
-                        //TRACE_HDMVSUB( (_T("CHdmvSub:END_OF_DISPLAY     %lS\n"), ReftimeToCString(rtStart)) );
+                        // The next PCS determines the stop time. Leave headroom for
+                        // segment offsets and midpoint calculations in the providers.
+                        EnqueuePresentationSegment(_I64_MAX / 2);
                         break;
                     default:
                         TRACE_HDMVSUB( (_T("CHdmvSub:UNKNOWN Seg %d     rtStart=0x%10dd\n"), m_nCurSegment, rtStart) );
@@ -213,80 +216,88 @@ HRESULT CHdmvSub::ParseSample(BYTE* pData, int lSampleLen, REFERENCE_TIME rtStar
     return hr;
 }
 
-int CHdmvSub::ParsePresentationSegment(REFERENCE_TIME rt, CGolombBuffer* pGBuffer)
+void CHdmvSub::ParsePresentationSegment(REFERENCE_TIME rt, CGolombBuffer* pGBuffer)
 {
-    if (pGBuffer->RemainingSize() < 11) {
-        return 0;
+    if (rt == INVALID_TIME || pGBuffer->RemainingSize() < 11) {
+        return;
     }
 
-    m_pCurrentPresentationSegment = DEBUG_NEW HDMV_PRESENTATION_SEGMENT();
+    CAutoPtr<HDMV_PRESENTATION_SEGMENT> segment(DEBUG_NEW HDMV_PRESENTATION_SEGMENT());
 
-    m_pCurrentPresentationSegment->rtStart = rt;
-    m_pCurrentPresentationSegment->rtStop  = _I64_MAX;
+    segment->rtStart = rt;
+    segment->rtStop  = _I64_MAX;
 
-    ParseVideoDescriptor(pGBuffer, &m_pCurrentPresentationSegment->video_descriptor);
-    ParseCompositionDescriptor(pGBuffer, &m_pCurrentPresentationSegment->composition_descriptor);
-    m_pCurrentPresentationSegment->palette_update_flag = !!(pGBuffer->ReadByte() & 0x80);
-    m_pCurrentPresentationSegment->CLUT.id = pGBuffer->ReadByte();
-    m_pCurrentPresentationSegment->objectCount = pGBuffer->ReadByte();
+    ParseVideoDescriptor(pGBuffer, &segment->video_descriptor);
+    ParseCompositionDescriptor(pGBuffer, &segment->composition_descriptor);
+    segment->palette_update_flag = !!(pGBuffer->ReadByte() & 0x80);
+    segment->CLUT.id = pGBuffer->ReadByte();
+    const int objectCount = pGBuffer->ReadByte();
 
     TRACE_HDMVSUB( (_T("CHdmvSub::ParsePresentationSegment Size = %d, state = %#x, nObjectNumber = %d\n"), pGBuffer->GetSize(),
-                  m_pCurrentPresentationSegment->composition_descriptor.bState, m_pCurrentPresentationSegment->objectCount) );
+                  segment->composition_descriptor.bState, objectCount) );
 
-    if (pGBuffer->RemainingSize() < (m_pCurrentPresentationSegment->objectCount * 8)) {
-        return 0;
+    // Also finish streams that omit END between display sets.
+    EnqueuePresentationSegment(rt);
+    if (!m_pPresentationSegments.IsEmpty()) {
+        auto previous = m_pPresentationSegments.GetTail();
+        previous->rtStop = min(previous->rtStop, rt);
     }
-
-    for (int i = 0; i < m_pCurrentPresentationSegment->objectCount; i++) {
-        CompositionObject* pCompositionObject = DEBUG_NEW CompositionObject();
-        ParseCompositionObject(pGBuffer, pCompositionObject);
-        m_pCurrentPresentationSegment->objects.AddTail(pCompositionObject);
+    if (segment->composition_descriptor.bState != 0) {
+        ClearEpoch();
     }
-
-    return m_pCurrentPresentationSegment->objectCount;
+    // A complete PCS header ends the previous page even if its new object list is lost.
+    for (int index = 0; index < objectCount; index++) {
+        CAutoPtr<CompositionObject> object(DEBUG_NEW CompositionObject());
+        if (!ParseCompositionObject(pGBuffer, object)) {
+            return;
+        }
+        segment->objects.AddTail(object.Detach());
+    }
+    m_pCurrentPresentationSegment = segment.Detach();
 }
 
 void CHdmvSub::EnqueuePresentationSegment(REFERENCE_TIME rt)
 {
-    if (m_pCurrentPresentationSegment) {
-        if (m_pCurrentPresentationSegment->objectCount > 0) {
-            m_pCurrentPresentationSegment->rtStop = rt;
-            m_pCurrentPresentationSegment->CLUT = m_CLUTs[m_pCurrentPresentationSegment->CLUT.id];
+    CAutoPtr<HDMV_PRESENTATION_SEGMENT> segment(m_pCurrentPresentationSegment);
+    m_pCurrentPresentationSegment = NULL;
+    if (!segment) {
+        return;
+    }
 
-            // Get the objects' data
-            POSITION pos = m_pCurrentPresentationSegment->objects.GetHeadPosition();
-            while (pos) {
-                CompositionObject* pObject = m_pCurrentPresentationSegment->objects.GetNext(pos);
-
-                CompositionObject& pObjectData = m_compositionObjects[pObject->m_object_id_ref];
-
-                pObject->m_width = pObjectData.m_width;
-                pObject->m_height = pObjectData.m_height;
-
-                pObject->SetRLEData(pObjectData.GetRLEData(), pObjectData.GetRLEDataSize(), pObjectData.GetRLEDataSize());
-            }
-
-            m_pPresentationSegments.AddTail(m_pCurrentPresentationSegment);
-            TRACE_HDMVSUB( (_T("CHdmvSub: Enqueue Presentation Segment %d - %lS => %lS\n"), m_pCurrentPresentationSegment->composition_descriptor.nNumber,
-                          ReftimeToCString(m_pCurrentPresentationSegment->rtStart), ReftimeToCString(m_pCurrentPresentationSegment->rtStop)) );
-        } else {
-            TRACE_HDMVSUB( (_T("CHdmvSub: Delete empty Presentation Segment %d\n"), m_pCurrentPresentationSegment->composition_descriptor.nNumber) );
-            delete m_pCurrentPresentationSegment;
+    POSITION pos = segment->objects.GetHeadPosition();
+    while (pos) {
+        POSITION current = pos;
+        CompositionObject* object = segment->objects.GetNext(pos);
+        CompositionObject* data = FindObject(object->m_object_id_ref);
+        if (!data || !data->IsRLEComplete()) {
+            segment->objects.RemoveAt(current);
+            delete object;
+            continue;
         }
-
-        m_pCurrentPresentationSegment = NULL;
+        object->m_width = data->m_width;
+        object->m_height = data->m_height;
+        object->SetRLEData(data->GetRLEData(), data->GetRLEDataSize(), data->GetRLEDataSize());
+    }
+    if (!segment->objects.IsEmpty()) {
+        segment->rtStop = rt;
+        segment->CLUT = m_CLUTs[segment->CLUT.id];
+        TRACE_HDMVSUB( (_T("CHdmvSub: Enqueue Presentation Segment %d - %lS => %lS\n"), segment->composition_descriptor.nNumber,
+                      ReftimeToCString(segment->rtStart), ReftimeToCString(segment->rtStop)) );
+        m_pPresentationSegments.AddTail(segment.Detach());
     }
 }
 
 void CHdmvSub::ParsePalette(CGolombBuffer* pGBuffer, unsigned short nSize)  // #497
 {
+    if (nSize < 2 || (nSize - 2) % sizeof(HDMV_PALETTE) != 0 || nSize - 2 > sizeof(m_CLUTs[0].palette)) {
+        return;
+    }
     BYTE palette_id = pGBuffer->ReadByte();
     HDMV_CLUT& CLUT = m_CLUTs[palette_id];
 
     CLUT.id = palette_id;
     CLUT.version_number = pGBuffer->ReadByte();
 
-    ASSERT((nSize - 2) % sizeof(HDMV_PALETTE) == 0);
     CLUT.size = (nSize - 2) / sizeof(HDMV_PALETTE);
 
     for (int i = 0; i < CLUT.size; i++) {
@@ -301,34 +312,56 @@ void CHdmvSub::ParsePalette(CGolombBuffer* pGBuffer, unsigned short nSize)  // #
 
 void CHdmvSub::ParseObject(CGolombBuffer* pGBuffer, unsigned short nUnitSize)   // #498
 {
-    short object_id = pGBuffer->ReadShort();
-
-    if (object_id >= _countof(m_compositionObjects)) {
-        TRACE_HDMVSUB((_T("CHdmvSub::ParseObject() : FAILED, object_id - %d"), object_id));
+    if (nUnitSize < 4) {
         return;
     }
+    const WORD id = pGBuffer->ReadShort();
+    const BYTE version = pGBuffer->ReadByte();
+    const BYTE sequence = pGBuffer->ReadByte();
+    CompositionObject* object = FindObject(id);
+    if (sequence & 0x80) {
+        if (object) {
+            object->ClearRLEData();
+        }
+        if (nUnitSize < 11) {
+            return;
+        }
+        const int object_data_length = (int)pGBuffer->BitRead(24);
+        if (object_data_length <= 4 || nUnitSize - 11 > object_data_length - 4) {
+            return;
+        }
+        if (!object) {
+            // Later display sets can still reference any object in this epoch.
+            if (m_objectCount == _countof(m_compositionObjects)) {
+                TRACE_HDMVSUB((_T("CHdmvSub: epoch object limit reached, ignoring ID %u\n"), unsigned(id)));
+                return;
+            }
+            object = &m_compositionObjects[m_objectCount++];
+            object->m_object_id_ref = id;
+        }
+        object->m_version_number = version;
 
-    CompositionObject& pObject = m_compositionObjects[object_id];
+        object->m_width = pGBuffer->ReadShort();
+        object->m_height = pGBuffer->ReadShort();
 
-    pObject.m_version_number = pGBuffer->ReadByte();
-    BYTE m_sequence_desc = pGBuffer->ReadByte();
+        object->SetRLEData(pGBuffer->GetBufferPos(), nUnitSize - 11, object_data_length - 4);
 
-    if (m_sequence_desc & 0x80) {
-        DWORD object_data_length  = (DWORD)pGBuffer->BitRead(24);
-
-        pObject.m_width = pGBuffer->ReadShort();
-        pObject.m_height = pGBuffer->ReadShort();
-
-        pObject.SetRLEData(pGBuffer->GetBufferPos(), nUnitSize - 11, object_data_length - 4);
-
-        TRACE_HDMVSUB( (_T("CHdmvSub:ParseObject %d (size=%ld, %dx%d)\n"), object_id, object_data_length, pObject.m_width, pObject.m_height) );
+        TRACE_HDMVSUB( (_T("CHdmvSub:ParseObject %d (size=%ld, %dx%d)\n"), id, object_data_length, object->m_width, object->m_height) );
+    } else if (object && object->GetRLEDataSize() && !object->IsRLEComplete() && version == object->m_version_number) {
+        object->AppendRLEData(pGBuffer->GetBufferPos(), nUnitSize - 4);
     } else {
-        pObject.AppendRLEData(pGBuffer->GetBufferPos(), nUnitSize - 4);
+        return;
+    }
+    if (object->IsRLEComplete() != !!(sequence & 0x40)) {
+        object->ClearRLEData();
     }
 }
 
-void CHdmvSub::ParseCompositionObject(CGolombBuffer* pGBuffer, CompositionObject* pCompositionObject)
+bool CHdmvSub::ParseCompositionObject(CGolombBuffer* pGBuffer, CompositionObject* pCompositionObject)
 {
+    if (pGBuffer->RemainingSize() < 8) {
+        return false;
+    }
     BYTE bTemp;
     pCompositionObject->m_object_id_ref = pGBuffer->ReadShort();
     pCompositionObject->m_window_id_ref = pGBuffer->ReadByte();
@@ -339,11 +372,15 @@ void CHdmvSub::ParseCompositionObject(CGolombBuffer* pGBuffer, CompositionObject
     pCompositionObject->m_vertical_position = pGBuffer->ReadShort();
 
     if (pCompositionObject->m_object_cropped_flag) {
+        if (pGBuffer->RemainingSize() < 8) {
+            return false;
+        }
         pCompositionObject->m_cropping_horizontal_position = pGBuffer->ReadShort();
         pCompositionObject->m_cropping_vertical_position = pGBuffer->ReadShort();
         pCompositionObject->m_cropping_width = pGBuffer->ReadShort();
         pCompositionObject->m_cropping_height = pGBuffer->ReadShort();
     }
+    return true;
 }
 
 void CHdmvSub::ParseVideoDescriptor(CGolombBuffer* pGBuffer, VIDEO_DESCRIPTOR* pVideoDescriptor)
@@ -378,8 +415,8 @@ void CHdmvSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
             CompositionObject* pObject = pPresentationSegment->objects.GetNext(pos);
 
             if (pObject->GetRLEDataSize() && pObject->m_width > 0 && pObject->m_height > 0
-                && spd.w >= (pObject->m_horizontal_position + pObject->m_width) 
-                && spd.h >= (pObject->m_vertical_position + pObject->m_height)) 
+                && pObject->m_horizontal_position >= 0 && pObject->m_horizontal_position < spd.w
+                && pObject->m_vertical_position >= 0 && pObject->m_vertical_position < spd.h)
             {
                 CompositionObject::ColorType color_type = m_colorTypeSetting;
                 if (color_type==CompositionObject::NONE)
@@ -432,6 +469,12 @@ HRESULT CHdmvSub::GetTextureSize(POSITION pos, SIZE& MaxTextureSize, SIZE& Video
 
 void CHdmvSub::Reset()
 {
+    m_headerSize = 0;
+    m_nCurSegment = NO_SEGMENT;
+    m_nSegBufferPos = m_nSegSize = 0;
+    delete m_pCurrentPresentationSegment;
+    m_pCurrentPresentationSegment = NULL;
+    ClearEpoch();
     HDMV_PRESENTATION_SEGMENT* pPresentationSegment;
     while (m_pPresentationSegments.GetCount() > 0) {
         pPresentationSegment = m_pPresentationSegments.RemoveHead();
@@ -461,17 +504,23 @@ CHdmvSub::HDMV_PRESENTATION_SEGMENT* CHdmvSub::FindPresentationSegment(REFERENCE
     return NULL;
 }
 
-CompositionObject* CHdmvSub::FindObject(HDMV_PRESENTATION_SEGMENT* pPresentationSegment, short sObjectId)
+CompositionObject* CHdmvSub::FindObject(WORD id)
 {
-    POSITION pos = pPresentationSegment->objects.GetHeadPosition();
-
-    while (pos) {
-        CompositionObject* pObject = pPresentationSegment->objects.GetNext(pos);
-
-        if (pObject->m_object_id_ref == sObjectId) {
-            return pObject;
+    for (size_t i = 0; i < m_objectCount; ++i) {
+        if (WORD(m_compositionObjects[i].m_object_id_ref) == id) {
+            return &m_compositionObjects[i];
         }
     }
+    return nullptr;
+}
 
-    return NULL;
+void CHdmvSub::ClearEpoch()
+{
+    for (size_t i = 0; i < m_objectCount; ++i) {
+        m_compositionObjects[i].ClearRLEData();
+    }
+    m_objectCount = 0;
+    for (auto& palette : m_CLUTs) {
+        palette.size = 0;
+    }
 }
