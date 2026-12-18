@@ -1186,7 +1186,9 @@ bool CVobSubFile::GetFrame(size_t idx, REFERENCE_TIME rt /*= -1*/)
     }
     CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
-    if (idx >= sp.GetCount() || !sp[idx].fValid) {
+    // Empty intervals can still carry valid packets for lossless IDX/SUB copies,
+    // but they have no frame to render or export as a timed bitmap.
+    if (idx >= sp.GetCount() || !sp[idx].fValid || sp[idx].stop <= sp[idx].DisplayStart()) {
         return false;
     }
 
@@ -2398,7 +2400,7 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
     p->packetTime = tStart;
     p->tStart = tStart + 10000i64 * vsi.displayOffset;
     p->tStop = vsi.stopOffset >= 0 ? (tStart + 10000i64 * vsi.stopOffset) : tStop;
-    if (p->tStop <= p->tStart) return;
+    if (p->tStop < p->tStart) return;
     p->fAnimated = vsi.fAnimated;
     p->pData.SetCount(len);
     memcpy(p->pData.GetData(), pData, p->pData.GetCount());
@@ -2417,7 +2419,10 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
         m_subpics.GetTail()->tStop = p->tStart;
     }
 
-    m_subpics.AddTail(p);
+    // A zero-duration SPU closes the previous picture without displaying a new one.
+    if (p->tStop > p->tStart) {
+        m_subpics.AddTail(p);
+    }
 }
 
 void CVobSubStream::RemoveAll()
