@@ -2948,8 +2948,9 @@ void XySubFilter::ConnectPotPlayerSubtitlePins()
 
 static bool IsFilterStopped(IPin* pin)
 {
+    IBaseFilter* filter = GetFilterFromPin(pin);
     FILTER_STATE state;
-    return GetFilterFromPin(pin)->GetState(0, &state) == S_OK && state == State_Stopped;
+    return filter && filter->GetState(0, &state) == S_OK && state == State_Stopped;
 }
 
 void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
