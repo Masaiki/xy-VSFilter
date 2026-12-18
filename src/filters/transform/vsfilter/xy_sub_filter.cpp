@@ -2930,8 +2930,7 @@ HRESULT XySubFilter::GetRidOfVSFilter()
 // With its built-in decoder it routes them to the decoder's Caption Input pins instead (issue #38).
 // Once we have a consumer, take all subtitle streams so another subtitle renderer cannot render
 // them a second time. This runs on the first Pause, after PotPlayer has built the graph and while
-// the splitter and decoder are still stopped. A stream XySubFilter rejects goes back to its
-// original peer.
+// the splitter and decoder are still stopped. A stream XySubFilter cannot render stays where it is.
 void XySubFilter::ConnectPotPlayerSubtitlePins()
 {
     BeginEnumFilters(m_pGraph, pEF, pBF)
@@ -2945,6 +2944,12 @@ void XySubFilter::ConnectPotPlayerSubtitlePins()
         EndEnumPins
     }
     EndEnumFilters
+}
+
+static bool IsFilterStopped(IPin* pin)
+{
+    FILTER_STATE state;
+    return GetFilterFromPin(pin)->GetState(0, &state) == S_OK && state == State_Stopped;
 }
 
 void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
@@ -2972,6 +2977,19 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
             XY_LOG_WARN("Cannot save subtitle media type " << GetPinName(output).GetString() << XY_LOG_VAR_2_STR(hr));
             return;
         }
+        // The pin may offer subtitle types but carry something else.
+        if (originalType.majortype != MEDIATYPE_Text && originalType.majortype != MEDIATYPE_Subtitle) {
+            return;
+        }
+        if (input->QueryAccept(&originalType) != S_OK) {
+            XY_LOG_INFO("Leave unsupported subtitle stream " << GetPinName(output).GetString());
+            return;
+        }
+        // Pins can only be disconnected while their filters are stopped.
+        if (!IsFilterStopped(output) || !IsFilterStopped(peer)) {
+            XY_LOG_WARN("Subtitle stream is not stopped " << GetPinName(output).GetString());
+            return;
+        }
         hr = m_pGraph->Disconnect(peer);
         if (FAILED(hr)) {
             XY_LOG_WARN("Cannot disconnect subtitle input " << GetPinName(peer).GetString() << XY_LOG_VAR_2_STR(hr));
@@ -2987,7 +3005,7 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
         }
     }
 
-    hr = m_pGraph->ConnectDirect(output, input, NULL);
+    hr = m_pGraph->ConnectDirect(output, input, peer ? &originalType : NULL);
     if (FAILED(hr) && peer) {
         HRESULT restoreHr = m_pGraph->ConnectDirect(output, peer, &originalType);
         XY_LOG_WARN("Cannot take subtitle pin " << GetPinName(output).GetString()
@@ -3056,7 +3074,7 @@ HRESULT XySubFilter::FindAndConnectConsumer(IFilterGraph* pGraph)
                     HRESULT hr2 = new_consumer->GetMerit(&new_meric);
                     if (SUCCEEDED(hr2))
                     {
-                        if (meric < new_meric)
+                        if (!consumer || meric < new_meric)
                         {
                             consumer = new_consumer;
                             meric = new_meric;
