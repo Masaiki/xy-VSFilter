@@ -339,24 +339,26 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
         TRACE_DVB((_T("DVB - Renderer - %s - %s\n"), ReftimeToCString(pPage->rtStart), ReftimeToCString(pPage->rtStop)));
         for (int i = 0; i < pPage->regionCount; i++) {
             DVB_REGION* pRegion = &pPage->regions[i];
-            // As with PGS objects, a region must fit the subtitle buffer: the pixel decoders
-            // only keep lines inside their region.
-            if (pRegion->horizAddr + pRegion->width > spd.w || pRegion->vertAddr + pRegion->height > spd.h) {
-                TRACE_DVB((_T("DVB - Renderer - region %d outside the %dx%d buffer\n"), pRegion->id, spd.w, spd.h));
-                continue;
-            }
-
             DVB_CLUT* pCLUT = FindClut(pPage, pRegion->CLUT_id);
             if (pCLUT) {
                 for (int j = 0; j < pRegion->objectCount; j++) {
-                    CompositionObject*  pObject = FindObject(pPage, pRegion->objects[j].object_id);
+                    const DVB_OBJECT& object = pRegion->objects[j];
+                    // The object is drawn inside its region, clipped to the subtitle buffer; FillSolidRect
+                    // does not clip. The buffer can be smaller than the display: DirectVobSub draws on
+                    // the video frame, e.g. 704x576 video under the default 720x576 display.
+                    const int nX = pRegion->horizAddr + object.object_horizontal_position;
+                    const int nY = pRegion->vertAddr  + object.object_vertical_position;
+                    const int nXEnd = min(pRegion->horizAddr + pRegion->width,  spd.w);
+                    const int nYEnd = min(pRegion->vertAddr  + pRegion->height, spd.h);
+                    if (nX >= nXEnd || nY >= nYEnd) {
+                        TRACE_DVB((_T("DVB - Renderer - object %d of region %d not visible in the %dx%d buffer\n"), object.object_id, pRegion->id, spd.w, spd.h));
+                        continue;
+                    }
+                    CompositionObject*  pObject = FindObject(pPage, object.object_id);
                     if (pObject) {
-                        short nX, nY;
-                        nX = pRegion->horizAddr + pRegion->objects[j].object_horizontal_position;
-                        nY = pRegion->vertAddr  + pRegion->objects[j].object_vertical_position;
-                        // Size left for the object inside its region, which bounds its pixel lines.
-                        pObject->m_width  = pRegion->width  - pRegion->objects[j].object_horizontal_position;
-                        pObject->m_height = pRegion->height - pRegion->objects[j].object_vertical_position;
+                        // The pixel decoders draw from (nX, nY) up to these bounds.
+                        pObject->m_width  = nXEnd - nX;
+                        pObject->m_height = nYEnd - nY;
 
                         CompositionObject::ColorType color_type = m_colorTypeSetting;
                         if (color_type==CompositionObject::NONE)
