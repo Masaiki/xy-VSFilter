@@ -257,7 +257,7 @@ bool ConvMatrix::Init()
 void ConvMatrix::InitMatrix( int in_level, int in_type, int out_level, int out_type )
 {
     int * &out_matrix = m_matrix[in_level][in_type][out_level][out_type];
-    if (!out_matrix)
+    if (out_matrix)
     {
         return;
     }
