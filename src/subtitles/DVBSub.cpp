@@ -339,6 +339,12 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
         TRACE_DVB((_T("DVB - Renderer - %s - %s\n"), ReftimeToCString(pPage->rtStart), ReftimeToCString(pPage->rtStop)));
         for (int i = 0; i < pPage->regionCount; i++) {
             DVB_REGION* pRegion = &pPage->regions[i];
+            // As with PGS objects, a region must fit the subtitle buffer: the pixel decoders
+            // only keep lines inside their region.
+            if (pRegion->horizAddr + pRegion->width > spd.w || pRegion->vertAddr + pRegion->height > spd.h) {
+                TRACE_DVB((_T("DVB - Renderer - region %d outside the %dx%d buffer\n"), pRegion->id, spd.w, spd.h));
+                continue;
+            }
 
             DVB_CLUT* pCLUT = FindClut(pPage, pRegion->CLUT_id);
             if (pCLUT) {
@@ -348,9 +354,9 @@ void CDVBSub::Render(SubPicDesc& spd, REFERENCE_TIME rt, RECT& bbox)
                         short nX, nY;
                         nX = pRegion->horizAddr + pRegion->objects[j].object_horizontal_position;
                         nY = pRegion->vertAddr  + pRegion->objects[j].object_vertical_position;
-                        // Width left for the object inside its region, which bounds its pixel lines.
-                        pObject->m_width  = pRegion->width - pRegion->objects[j].object_horizontal_position;
-                        pObject->m_height = pRegion->height;
+                        // Size left for the object inside its region, which bounds its pixel lines.
+                        pObject->m_width  = pRegion->width  - pRegion->objects[j].object_horizontal_position;
+                        pObject->m_height = pRegion->height - pRegion->objects[j].object_vertical_position;
 
                         CompositionObject::ColorType color_type = m_colorTypeSetting;
                         if (color_type==CompositionObject::NONE)
@@ -594,6 +600,10 @@ HRESULT CDVBSub::ParseClut(CGolombBuffer& gb, WORD wSegLength)
                 }
 
                 pClut->size++;
+            }
+            // Skip entries beyond the palette's capacity so parsing resumes at the next segment.
+            if (gb.GetPos() < nEnd) {
+                gb.SkipBytes(nEnd - gb.GetPos());
             }
 
             if (bIsNewClut) {

@@ -118,7 +118,7 @@ private:
     DWORD       m_Colors[256];
     int         m_colorType;
 
-    void  DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short nXStart, short nYStart, short nLength, RECT *dirtyRect = NULL);
+    void  DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short nXStart, short nYStart, short nYEnd, short nLength, RECT *dirtyRect = NULL);
     void  Dvb2PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect = NULL);
     void  Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect = NULL);
     void  Dvb8PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb, short& nX, short& nY, short nXEnd, RECT *dirtyRect = NULL);

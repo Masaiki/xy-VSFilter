@@ -227,12 +227,13 @@ void CompositionObject::RenderDvb(SubPicDesc& spd, short nX, short nY, RECT *dir
     sTopFieldLength    = gb.ReadShort();
     sBottomFieldLength = gb.ReadShort();
 
-    DvbRenderField(spd, gb, nX, nY,     sTopFieldLength,    dirtyRect);
-    DvbRenderField(spd, gb, nX, nY + 1, sBottomFieldLength, dirtyRect);
+    const short nYEnd = nY + m_height;
+    DvbRenderField(spd, gb, nX, nY,     nYEnd, sTopFieldLength,    dirtyRect);
+    DvbRenderField(spd, gb, nX, nY + 1, nYEnd, sBottomFieldLength, dirtyRect);
 }
 
 
-void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short nXStart, short nYStart, short nLength, RECT *dirtyRect /*= NULL*/)
+void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short nXStart, short nYStart, short nYEnd, short nLength, RECT *dirtyRect /*= NULL*/)
 {
     //FillSolidRect(spd, nXStart, nYStart, m_width, m_height, 0xFFFF0000);  // Red opaque
     //FillSolidRect(spd, nXStart, nYStart, m_width, m_height, 0xCC00FF00);  // Green 80%
@@ -243,6 +244,11 @@ void CompositionObject::DvbRenderField(SubPicDesc& spd, CGolombBuffer& gb, short
     const short nXEnd = nXStart + m_width;
     int nEnd = gb.GetPos() + nLength;
     while (gb.GetPos() < nEnd) {
+        if (nY >= nYEnd) {
+            // Lines below the region are not drawn.
+            gb.SkipBytes(nEnd - gb.GetPos());
+            break;
+        }
         BYTE bType = gb.ReadByte();
         switch (bType) {
             case 0x10:
@@ -383,12 +389,10 @@ void CompositionObject::Dvb4PixelsCodeString(SubPicDesc& spd, CGolombBuffer& gb,
             }
         }
 
-#if 0
         if (nX + nCount > nXEnd) {
             ASSERT(FALSE);
             break;
         }
-#endif
 
         if (nCount > 0) {
             FillSolidRect(spd, nX, nY, nCount, 1, m_Colors[nPaletteIndex]);
