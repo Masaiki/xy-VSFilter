@@ -27,7 +27,6 @@
 #include "version.h"
 #include "XyOptionsImpl.h"
 #include "../../../subtitles/LibassRenderOptions.h"
-#include <functional>
 
 class DirectVobSubImpl : public IDirectVobSub2, public XyOptionsImpl, public IFilterVersion
 {
@@ -113,16 +112,9 @@ public:
     static void SaveKnownSourceFilters( const CAtlArray<CStringW>& filter_guid, 
                                         const CAtlArray<CStringW>& filter_name );
 
-    // PotPlayer connects its splitters' embedded subtitle pins to the subtitle filter only when a
-    // third-party video decoder is used. With its built-in decoder it leaves them unconnected when
-    // DirectVobSub is in the video chain, or connects them to the decoder's own caption input pins
-    // when XySubFilter is used, so the subtitle filter never gets them (issue #38). Both filters use
-    // these helpers to take the pins.
     static bool IsPotPlayerProcess();
+    static bool IsSubtitleOutputPin(IPin* pPin);
     static bool HasSubtitleOutputPin(IFilterGraph* pGraph);
-    // Connects every subtitle output pin in the graph that is not connected to pSelf to the pin
-    // get_free_input returns, disconnecting it from its current peer first.
-    static void ConnectSubtitlePins(IFilterGraph* pGraph, IBaseFilter* pSelf, const std::function<IPin*()>& get_free_input);
     bool IsEmbeddedLoadEnabled();
 public:
     // XyOptionsImpl

@@ -1544,21 +1544,41 @@ void CDirectVobSubFilter2::GetRidOfInternalScriptRenderer()
 	}
 }
 
-// PotPlayer workaround, see DirectVobSubImpl::IsPotPlayerProcess. Connect the pins once the video chain
+// PotPlayer's built-in splitters expose embedded subtitles on output pins. With a third-party video
+// decoder PotPlayer connects those pins to DirectVobSub after building the video chain, but with its
+// built-in video codec it leaves them unconnected and renders the subtitles itself, so DirectVobSub
+// never receives them (issue #38). Connect the pins that have no other consumer once the video chain
 // is complete, which gives the same graph PotPlayer builds with a third-party decoder.
 void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
 {
-    if (!IsEmbeddedLoadEnabled() || !IsPotPlayerProcess()) {
+    if (!IsPotPlayerProcess() || !IsEmbeddedLoadEnabled()) {
         return;
     }
-    ConnectSubtitlePins(m_pGraph, this, [this]() -> IPin* {
-        for (size_t i = 0; i < m_pTextInput.GetCount(); i++) {
-            if (!m_pTextInput[i]->IsConnected()) {
-                return m_pTextInput[i];
+
+    BeginEnumFilters(m_pGraph, pEF, pBF)
+    {
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            CComPtr<IPin> pPinTo;
+            if (!IsSubtitleOutputPin(pPin) || SUCCEEDED(pPin->ConnectedTo(&pPinTo))) {
+                continue;
             }
+
+            // AddSubStream keeps at least one text input pin free, but after a disconnect it is not
+            // necessarily the last one.
+            CTextInputPin* pFreeInput = NULL;
+            for (size_t i = 0; i < m_pTextInput.GetCount() && !pFreeInput; i++) {
+                if (!m_pTextInput[i]->IsConnected()) {
+                    pFreeInput = m_pTextInput[i];
+                }
+            }
+            ASSERT(pFreeInput);
+            HRESULT hr = m_pGraph->ConnectDirect(pPin, pFreeInput, NULL);
+            XY_LOG_INFO("Connect PotPlayer subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
         }
-        return NULL;
-    });
+        EndEnumPins
+    }
+    EndEnumFilters
 }
 
 ///////////////////////////////////////////////////////////////////////////////

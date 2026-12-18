@@ -825,7 +825,7 @@ bool DirectVobSubImpl::IsPotPlayerProcess()
     return _wcsnicmp(name, L"PotPlayer", 9) == 0;
 }
 
-static bool IsSubtitleOutputPin(IPin* pPin)
+bool DirectVobSubImpl::IsSubtitleOutputPin(IPin* pPin)
 {
     PIN_DIRECTION dir;
     if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT) {
@@ -859,47 +859,14 @@ bool DirectVobSubImpl::HasSubtitleOutputPin(IFilterGraph* pGraph)
     return false;
 }
 
-void DirectVobSubImpl::ConnectSubtitlePins(IFilterGraph* pGraph, IBaseFilter* pSelf, const std::function<IPin*()>& get_free_input)
-{
-    BeginEnumFilters(pGraph, pEF, pBF)
-    {
-        BeginEnumPins(pBF, pEP, pPin)
-        {
-            if (!IsSubtitleOutputPin(pPin)) {
-                continue;
-            }
-            CComPtr<IPin> pPinTo;
-            if (SUCCEEDED(pPin->ConnectedTo(&pPinTo))) {
-                if (GetFilterFromPin(pPinTo) == pSelf) {
-                    continue;
-                }
-                HRESULT hr = pGraph->Disconnect(pPinTo);
-                if (SUCCEEDED(hr)) {
-                    hr = pGraph->Disconnect(pPin);
-                }
-                if (FAILED(hr)) {
-                    XY_LOG_WARN("Failed to disconnect subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
-                    continue;
-                }
-            }
-            // The filters always keep a subtitle input pin free for the next stream, though after a
-            // disconnect it is not necessarily the last one.
-            IPin* pFreeInput = get_free_input();
-            ASSERT(pFreeInput);
-            HRESULT hr = pGraph->ConnectDirect(pPin, pFreeInput, NULL);
-            XY_LOG_INFO("Connect subtitle pin " << GetPinName(pPin).GetString() << XY_LOG_VAR_2_STR(hr));
-        }
-        EndEnumPins
-    }
-    EndEnumFilters
-}
-
 bool DirectVobSubImpl::IsEmbeddedLoadEnabled()
 {
     int level;
     bool external_load, web_load, embedded_load;
-    get_LoadSettings(&level, &external_load, &web_load, &embedded_load);
-    return level == LOADLEVEL_ALWAYS || (level == LOADLEVEL_WHEN_NEEDED && embedded_load);
+    if (FAILED(get_LoadSettings(&level, &external_load, &web_load, &embedded_load))) {
+        return false;
+    }
+    return level == LOADLEVEL_ALWAYS || (level != LOADLEVEL_DISABLED && embedded_load);
 }
 
 // XyOptionsImpl
