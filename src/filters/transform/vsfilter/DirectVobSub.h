@@ -111,6 +111,11 @@ public:
                                         CAtlArray<CStringW> *filter_name );
     static void SaveKnownSourceFilters( const CAtlArray<CStringW>& filter_guid, 
                                         const CAtlArray<CStringW>& filter_name );
+
+    static bool IsPotPlayerProcess();
+    static bool IsSubtitleOutputPin(IPin* pPin);
+    static bool HasSubtitleOutputPin(IFilterGraph* pGraph);
+    bool IsEmbeddedLoadEnabled();
 public:
     // XyOptionsImpl
     HRESULT DoGetField(unsigned field, void *value);

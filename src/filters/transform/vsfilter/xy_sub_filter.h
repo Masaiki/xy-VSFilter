@@ -109,6 +109,8 @@ private:
     void UpdateSegment();
 
     HRESULT FindAndConnectConsumer(IFilterGraph* pGraph);
+    void ConnectPotPlayerSubtitlePins();
+    void ConnectPotPlayerSubtitlePin(IPin* output);
 
     void UpdateLanguageCount();
     SubtitleRenderBackend GetActualSubtitleRenderBackend();

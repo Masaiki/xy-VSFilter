@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
+#include "moreuuids.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 #include "../../../subtitles/TextRendererMode.h"
 #include "../../../subtitles/VsFilterCompatibility.h"
@@ -808,6 +809,64 @@ void DirectVobSubImpl::SaveKnownSourceFilters( const CAtlArray<CStringW>& filter
         tmp.Format(ResStr(IDS_RK_FRIENDLY_NAME), i+1);
         theApp.WriteProfileString(ResStr(IDS_R_KNOWN_SOURCE_FILTER), tmp, filter_name[i]);
     }
+}
+
+bool DirectVobSubImpl::IsPotPlayerProcess()
+{
+    // theApp.m_AppName comes from STARTUPINFO::lpTitle, which is the shortcut name when the player
+    // is started from a shortcut, so use the executable path instead.
+    WCHAR path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len == MAX_PATH) {
+        return false;
+    }
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
+}
+
+bool DirectVobSubImpl::IsSubtitleOutputPin(IPin* pPin)
+{
+    PIN_DIRECTION dir;
+    if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT) {
+        return false;
+    }
+    bool is_subtitle = false;
+    BeginEnumMediaTypes(pPin, pEM, pmt)
+    {
+        if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
+            is_subtitle = true;
+            break;
+        }
+    }
+    EndEnumMediaTypes(pmt)
+    return is_subtitle;
+}
+
+bool DirectVobSubImpl::HasSubtitleOutputPin(IFilterGraph* pGraph)
+{
+    BeginEnumFilters(pGraph, pEF, pBF)
+    {
+        BeginEnumPins(pBF, pEP, pPin)
+        {
+            if (IsSubtitleOutputPin(pPin)) {
+                return true;
+            }
+        }
+        EndEnumPins
+    }
+    EndEnumFilters
+    return false;
+}
+
+bool DirectVobSubImpl::IsEmbeddedLoadEnabled()
+{
+    int level;
+    bool external_load, web_load, embedded_load;
+    if (FAILED(get_LoadSettings(&level, &external_load, &web_load, &embedded_load))) {
+        return false;
+    }
+    return level == LOADLEVEL_ALWAYS || (level != LOADLEVEL_DISABLED && embedded_load);
 }
 
 // XyOptionsImpl

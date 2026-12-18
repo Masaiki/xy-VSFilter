@@ -191,6 +191,14 @@ bool XySubFilterAutoLoader::ShouldWeAutoLoad(IFilterGraph* pGraph)
         EndEnumPins
     }
 
+    // The known source filter list only has PotPlayer's MKV source, and an existing user's list is
+    // persisted in the registry, so detect embedded subtitles of PotPlayer's other built-in splitters
+    // by their subtitle output pins.
+    if (m_load_embedded && !have_subtitle_pin && DirectVobSubImpl::IsPotPlayerProcess())
+    {
+        have_subtitle_pin = DirectVobSubImpl::HasSubtitleOutputPin(pGraph);
+    }
+
     if (m_load_embedded && have_subtitle_pin)
     {
         return true;

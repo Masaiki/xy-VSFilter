@@ -1442,38 +1442,6 @@ bool CDirectVobSubFilter2::IsAppBlackListed()
     return false;
 }
 
-static bool IsPotPlayerProcess()
-{
-    // theApp.m_AppName comes from STARTUPINFO::lpTitle, which is the shortcut name when the player
-    // is started from a shortcut, so use the executable path instead.
-    WCHAR path[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (len == 0 || len == MAX_PATH) {
-        return false;
-    }
-    const WCHAR* name = wcsrchr(path, L'\\');
-    name = name ? name + 1 : path;
-    return _wcsnicmp(name, L"PotPlayer", 9) == 0;
-}
-
-static bool IsSubtitleOutputPin(IPin* pPin)
-{
-    PIN_DIRECTION dir;
-    if (FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT) {
-        return false;
-    }
-    bool is_subtitle = false;
-    BeginEnumMediaTypes(pPin, pEM, pmt)
-    {
-        if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
-            is_subtitle = true;
-            break;
-        }
-    }
-    EndEnumMediaTypes(pmt)
-    return is_subtitle;
-}
-
 bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
 {
     XY_LOG_INFO(pGraph);
@@ -1520,21 +1488,7 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
     // persisted in the registry, so detect embedded subtitles of PotPlayer's other built-in splitters
     // (MP4, MPEG-TS, ...) by their subtitle output pins.
     if (!fRet && m_fEmbeddedLoad && IsPotPlayerProcess())
-    {
-        BeginEnumFilters(pGraph, pEF, pBF)
-        {
-            BeginEnumPins(pBF, pEP, pPin)
-            {
-                if (IsSubtitleOutputPin(pPin)) {
-                    fRet = true;
-                    break;
-                }
-            }
-            EndEnumPins
-            if (fRet) break;
-        }
-        EndEnumFilters
-    }
+        fRet = HasSubtitleOutputPin(pGraph);
 
 	// find file name
 
@@ -1597,10 +1551,7 @@ void CDirectVobSubFilter2::GetRidOfInternalScriptRenderer()
 // is complete, which gives the same graph PotPlayer builds with a third-party decoder.
 void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
 {
-    int level;
-    bool external_load, web_load, embedded_load;
-    get_LoadSettings(&level, &external_load, &web_load, &embedded_load);
-    if (level == LOADLEVEL_DISABLED || (level != LOADLEVEL_ALWAYS && !embedded_load) || !IsPotPlayerProcess()) {
+    if (!IsPotPlayerProcess() || !IsEmbeddedLoadEnabled()) {
         return;
     }
 
