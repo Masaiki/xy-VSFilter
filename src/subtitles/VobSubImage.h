@@ -61,7 +61,7 @@ public:
     bool fForced, fAnimated;
     int tCurrent;
     int displayOffset = 0; // ms from SPU packet time to first display command
-    __int64 start, delay;
+    int stopOffset = -1; // ms from packet time, or -1 when no stop was signalled
     CRect rect;
     struct SubPal {
         BYTE pal: 4, tr: 4;

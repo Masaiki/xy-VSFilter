@@ -29,7 +29,6 @@
 #else
 #include "unrar/dll.hpp"
 #endif
-#include "RTS.h"
 
 //
 
@@ -317,14 +316,13 @@ bool CVobSubFile::Open(CString fn)
                     continue;
                 }
 
-                m_img.delay = -1; // No stop command yet.
                 sp[j].fValid = m_img.GetPacketInfo(buff, packetSize, dataSize);
                 delete [] buff;
                 if (!sp[j].fValid) {
                     continue;
                 }
                 sp[j].displayOffset = m_img.displayOffset;
-                sp[j].stop = m_img.delay >= 0 ? sp[j].start + m_img.delay : _I64_MAX;
+                sp[j].stop = m_img.stopOffset >= 0 ? sp[j].start + m_img.stopOffset : _I64_MAX;
                 sp[j].fForced = m_img.fForced;
                 sp[j].fAnimated = m_img.fAnimated;
             }
@@ -1112,9 +1110,6 @@ bool CVobSubFile::WriteSub(CString fn)
 BYTE* CVobSubFile::GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t iLang, CMemFile* sectorCopy)
 {
     if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
-    }
-    if (iLang >= m_langs.size()) {
         return nullptr;
     }
     const auto& positions = m_langs[iLang].subpos;
@@ -1168,15 +1163,12 @@ BYTE* CVobSubFile::GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, s
     return nullptr;
 }
 
-const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx, size_t iLang /*= SIZE_T_ERROR*/) const
+const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx) const
 {
-    if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
-    }
-    if (iLang >= m_langs.size()) {
+    if (m_iLang >= m_langs.size()) {
         return nullptr;
     }
-    const CAtlArray<SubPos>& sp = m_langs[iLang].subpos;
+    const CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
     if (idx >= sp.GetCount()
             || !sp[idx].fValid
@@ -1187,42 +1179,35 @@ const CVobSubFile::SubPos* CVobSubFile::GetFrameInfo(size_t idx, size_t iLang /*
     return &sp[idx];
 }
 
-bool CVobSubFile::GetFrame(size_t idx, size_t iLang /*= SIZE_T_ERROR*/, REFERENCE_TIME rt /*= -1*/)
+bool CVobSubFile::GetFrame(size_t idx, REFERENCE_TIME rt /*= -1*/)
 {
-    if (iLang >= m_langs.size()) {
-        iLang = m_iLang;
-    }
-    if (iLang >= m_langs.size()) {
+    if (m_iLang >= m_langs.size()) {
         return false;
     }
-    CAtlArray<SubPos>& sp = m_langs[iLang].subpos;
+    CAtlArray<SubPos>& sp = m_langs[m_iLang].subpos;
 
     if (idx >= sp.GetCount() || !sp[idx].fValid) {
         return false;
     }
 
-    if (m_img.iLang != iLang || m_img.iIdx != idx
+    if (m_img.iLang != m_iLang || m_img.iIdx != idx
             || (sp[idx].fAnimated && sp[idx].start + m_img.tCurrent <= rt)) {
         size_t packetSize = 0, dataSize = 0;
         CAutoVectorPtr<BYTE> buff;
-        buff.Attach(GetPacket(idx, packetSize, dataSize, iLang));
+        buff.Attach(GetPacket(idx, packetSize, dataSize, m_iLang));
         if (!buff || packetSize == 0 || dataSize == 0) {
             return false;
         }
 
-        m_img.start = sp[idx].DisplayStart();
-
         bool ret = m_img.Decode(buff, packetSize, dataSize, rt >= 0 ? int(rt - sp[idx].start) : INT_MAX,
                                 m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true);
-
-        m_img.delay = sp[idx].stop - m_img.start;
 
         if (!ret) {
             return false;
         }
 
         m_img.iIdx = idx;
-        m_img.iLang = iLang;
+        m_img.iLang = m_iLang;
     }
 
     return (m_fOnlyShowForcedSubs ? m_img.fForced : true);
@@ -1327,7 +1312,7 @@ STDMETHODIMP CVobSubFile::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps,
 
     const size_t idx = GetFrameIdxByTimeStamp(rt);
     const SubPos* sp = GetFrameInfo(idx);
-    if (!sp || rt < sp->DisplayStart() || rt >= sp->stop || !GetFrame(idx, -1, rt)) {
+    if (!sp || rt >= sp->stop || !GetFrame(idx, rt)) {
         return E_FAIL;
     }
 
@@ -1649,16 +1634,6 @@ HRESULT CVobSubSettings::Render(SubPicDesc& spd, RECT& bbox)
     CRect r;
     GetDestrect(r, spd.w, spd.h);
     StretchBlt(spd, r, m_img);
-    /*
-        CRenderedTextSubtitle rts(nullptr);
-        rts.CreateDefaultStyle(DEFAULT_CHARSET);
-        rts.m_dstScreenSize.SetSize(m_size.cx, m_size.cy);
-        CStringW assstr;
-        m_img.Polygonize(assstr, false);
-        REFERENCE_TIME rtStart = 10000i64*m_img.start, rtStop = 10000i64*(m_img.start+m_img.delay);
-        rts.Add(assstr, true, rtStart, rtStop);
-        rts.Render(spd, (rtStart+rtStop)/2, 25, r);
-    */
     r &= CRect(CPoint(0, 0), CSize(spd.w, spd.h));
     bbox = r;
     return !r.IsRectEmpty() ? S_OK : S_FALSE;
@@ -1763,8 +1738,8 @@ bool CVobSubFile::SaveWinSubMux(CString fn, int delay)
             }
         }
 
-        int t1 = (int)m_img.start + delay;
-        int t2 = t1 + (int)m_img.delay /*+ (m_size.cy==480?(1000/29.97+1):(1000/25))*/;
+        int t1 = (int)sp[i].DisplayStart() + delay;
+        int t2 = (int)sp[i].stop + delay;
 
         ASSERT(t2 > t1);
 
@@ -2422,7 +2397,7 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
     CAutoPtr<SubPic> p(DEBUG_NEW SubPic());
     p->packetTime = tStart;
     p->tStart = tStart + 10000i64 * vsi.displayOffset;
-    p->tStop = vsi.delay > 0 ? (tStart + 10000i64 * vsi.delay) : tStop;
+    p->tStop = vsi.stopOffset >= 0 ? (tStart + 10000i64 * vsi.stopOffset) : tStop;
     if (p->tStop <= p->tStart) return;
     p->fAnimated = vsi.fAnimated;
     p->pData.SetCount(len);

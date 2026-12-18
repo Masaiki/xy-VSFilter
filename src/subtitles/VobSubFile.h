@@ -115,8 +115,8 @@ protected:
     CMemFile m_sub;
 
     BYTE* GetPacket(size_t idx, size_t& packetSize, size_t& dataSize, size_t nLang, CMemFile* sectorCopy = nullptr);
-    const SubPos* GetFrameInfo(size_t idx, size_t nLang = -1) const;
-    bool GetFrame(size_t idx, size_t nLang = -1, REFERENCE_TIME rt = -1);
+    const SubPos* GetFrameInfo(size_t idx) const;
+    bool GetFrame(size_t idx, REFERENCE_TIME rt = -1);
     bool GetFrameByTimeStamp(__int64 time);
     size_t GetFrameIdxByTimeStamp(__int64 time);
 

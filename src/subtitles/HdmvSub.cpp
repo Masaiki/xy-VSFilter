@@ -331,8 +331,12 @@ void CHdmvSub::ParseObject(CGolombBuffer* pGBuffer, unsigned short nUnitSize)   
             return;
         }
         if (!object) {
-            object = AllocateObject();
-            if (!object) return;
+            // Later display sets can still reference any object in this epoch.
+            if (m_objectCount == _countof(m_compositionObjects)) {
+                TRACE_HDMVSUB((_T("CHdmvSub: epoch object limit reached, ignoring ID %u\n"), unsigned(id)));
+                return;
+            }
+            object = &m_compositionObjects[m_objectCount++];
             object->m_object_id_ref = id;
         }
         object->m_version_number = version;
@@ -508,29 +512,6 @@ CompositionObject* CHdmvSub::FindObject(WORD id)
         }
     }
     return nullptr;
-}
-
-CompositionObject* CHdmvSub::AllocateObject()
-{
-    if (m_objectCount < _countof(m_compositionObjects)) {
-        return &m_compositionObjects[m_objectCount++];
-    }
-
-    // Recover from streams that exceed the per-epoch object limit without
-    // evicting a reference needed to assemble the current display set.
-    if (!m_pCurrentPresentationSegment) return nullptr;
-    auto& refs = m_pCurrentPresentationSegment->objects;
-    CompositionObject* reusable = nullptr;
-    for (auto& candidate : m_compositionObjects) {
-        POSITION pos = refs.GetHeadPosition();
-        while (pos && refs.GetAt(pos)->m_object_id_ref != candidate.m_object_id_ref) {
-            refs.GetNext(pos);
-        }
-        if (pos) continue;
-        if (!candidate.GetRLEDataSize()) return &candidate;
-        if (!reusable && candidate.IsRLEComplete()) reusable = &candidate;
-    }
-    return reusable;
 }
 
 void CHdmvSub::ClearEpoch()

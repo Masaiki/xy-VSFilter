@@ -38,8 +38,6 @@ CVobSubImage::CVobSubImage()
     , fForced(false)
     , fAnimated(false)
     , tCurrent(-1)
-    , start(0)
-    , delay(0)
     , rect(CRect(0, 0, 0, 0))
     , lpPixels(nullptr)
 {
@@ -159,6 +157,7 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
     nOffset[0] = nOffset[1] = 0;
     fForced = false;
     displayOffset = 0;
+    stopOffset = -1;
     bool started = false;
     WORD pal = 0, tr = 0;
     WORD nPal = 0, nTr = 0;
@@ -198,7 +197,7 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     }
                     break;
                 case 0x02: // stop displaying
-                    delay = tCurrent;
+                    stopOffset = tCurrent;
                     break;
                 case 0x03:
                     pal = (lpData[i] << 8) | lpData[i + 1];

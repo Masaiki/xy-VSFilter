@@ -1144,26 +1144,21 @@ static bool ParseSamiStart(const CStringW& tag, int& time)
     return true;
 }
 
-bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
-{
-    CStringW buff, caption;
-    ULONGLONG pos = file->GetPosition();
-    while (file->ReadString(buff)) {
-        if (buff.MakeUpper().Find(L"<SAMI>") >= 0) break;
-    }
-    if (buff.Find(L"<SAMI>") < 0) return false;
-    file->Seek(pos, CFile::begin);
+using SamiParagraphs = std::map<CStringW, CStringW>;
+using SamiTimeline = std::map<int, SamiParagraphs>;
 
+// Preserve track order from the file, even when languages restart the timestamps.
+static SamiTimeline ReadSamiTimeline(CTextFile* file, int CharSet, std::vector<CStringW>& classes)
+{
+    SamiTimeline timeline;
+    CStringW buff, caption;
     CStringW skipUntil, pendingTag;
     int start = -1;
     bool collecting = false;
     CStringW currentClass;
     bool hasParagraph = false;
     bool cueHasContent = false;
-    // Some files group whole languages separately, restarting the timestamps.
-    // Collect by start time so identical SYNC times form one multilingual cue.
-    using Paragraphs = std::map<CStringW, CStringW>;
-    std::map<int, Paragraphs> timeline;
+
     auto finishParagraph = [&]() {
         CStringW text = SMI2SSA(caption, CharSet);
         caption.Empty();
@@ -1171,7 +1166,6 @@ bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
         if (!hasParagraph && text.IsEmpty()) return;
 
         // An empty paragraph clears its own language without introducing a new track.
-        auto& classes = ret.m_samiClasses;
         if (!currentClass.IsEmpty() && !text.IsEmpty()
                 && std::find(classes.begin(), classes.end(), currentClass) == classes.end()) {
             classes.push_back(currentClass);
@@ -1255,7 +1249,20 @@ bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
     }
 
     finishSync();
+    return timeline;
+}
 
+bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
+{
+    CStringW buff;
+    ULONGLONG pos = file->GetPosition();
+    while (file->ReadString(buff)) {
+        if (buff.MakeUpper().Find(L"<SAMI>") >= 0) break;
+    }
+    if (buff.Find(L"<SAMI>") < 0) return false;
+    file->Seek(pos, CFile::begin);
+
+    const SamiTimeline timeline = ReadSamiTimeline(file, CharSet, ret.m_samiClasses);
     std::map<CStringW, size_t> active;
     for (const auto& cue : timeline) {
         const int time = cue.first;
@@ -2906,23 +2913,19 @@ void CSimpleTextSubtitle::CreateSegments()
         size_t start, mid, end;
         CAtlArray<STSSegment> tempSegments;//if add to m_segments directly, then remove empty entities can be a
                                            //complex operation when having large segmentCount and lots of empty entities
-        std::vector<int> breakpoints(2*m_entries.GetCount());
-        for(size_t i = 0; i < m_entries.GetCount(); i++)
-        {
-            STSEntry& stse = m_entries.GetAt(i);
-            breakpoints[2*i]=stse.start;
-            breakpoints[2*i+1]=stse.end;
+        std::vector<int> breakpoints;
+        breakpoints.reserve(2 * m_entries.GetCount());
+        for (size_t i = 0; i < m_entries.GetCount(); ++i) {
+            const STSEntry& entry = m_entries.GetAt(i);
+            if (!entry.AppliesToStream(m_samiStream)) continue;
+            breakpoints.push_back(entry.start);
+            breakpoints.push_back(entry.end);
         }
 
         std::sort(breakpoints.begin(), breakpoints.end());
-
-        int ptr = 1, prev = breakpoints[0];
-        for(size_t i = breakpoints.size()-1; i > 0; i--, ptr++)
-        {
-            if(breakpoints[ptr] != prev)
-            {
-                tempSegments.Add(STSSegment(prev, breakpoints[ptr]));
-                prev = breakpoints[ptr];
+        for (size_t i = 1; i < breakpoints.size(); ++i) {
+            if (breakpoints[i - 1] != breakpoints[i]) {
+                tempSegments.Add(STSSegment(breakpoints[i - 1], breakpoints[i]));
             }
         }
 
@@ -2931,7 +2934,7 @@ void CSimpleTextSubtitle::CreateSegments()
         for(size_t i = 0; i < m_entries.GetCount(); i++)
         {
             STSEntry& stse = m_entries.GetAt(i);
-            if (stse.samiClass >= 0 && stse.samiClass != m_samiStream) continue;
+            if (!stse.AppliesToStream(m_samiStream)) continue;
             start = 0;
             end = segmentCount;
             while(start<end)
@@ -3255,7 +3258,7 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
     {
         STSEntry& stse = m_entries.GetAt(i);
 
-        if (stse.samiClass >= 0 && stse.samiClass != m_samiStream) {k++; continue;}
+        if (!stse.AppliesToStream(m_samiStream)) {k++; continue;}
         int t1 = TranslateStart(i, fps);
         if(t1 < 0) {k++; continue;}
 

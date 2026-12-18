@@ -151,6 +151,5 @@ private:
 
     HDMV_PRESENTATION_SEGMENT* FindPresentationSegment(REFERENCE_TIME rt);
     CompositionObject*  FindObject(WORD id);
-    CompositionObject*  AllocateObject();
     void                ClearEpoch();
 };

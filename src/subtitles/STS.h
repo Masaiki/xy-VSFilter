@@ -156,6 +156,8 @@ typedef struct
     int      start, end;
     int      readorder;
     int      samiClass = -1; // Unclassified paragraphs are shared across languages.
+
+    bool AppliesToStream(int stream) const { return samiClass < 0 || samiClass == stream; }
 } STSEntry;
 
 class STSSegment
