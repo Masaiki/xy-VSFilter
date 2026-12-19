@@ -360,8 +360,6 @@ HRESULT CBaseVideoFilter::UpdateColorInfo(IMediaSample* sample)
 
 HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 {
-	CMediaType& mt = m_pOutput->CurrentMediaType();
-
 	int w_org = m_w;
 	int h_org = m_h;
 
@@ -383,7 +381,14 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 			return E_FAIL;
 		}
 
-		BITMAPINFOHEADER* bmi = NULL;
+        // Propose size and color together. Keep the current output intact until
+        // the receiver accepts the new layout and returns its preferred stride.
+        CMediaType mt;
+        hr = mt.Set(m_pOutput->CurrentMediaType());
+        if(FAILED(hr)) return hr;
+        BITMAPINFOHEADER* bmi = NULL;
+        VIDEOINFOHEADER2* colorHeader = nullptr;
+        DWORD previousFlags = 0;
 
 		if(mt.formattype == FORMAT_VideoInfo)
 		{
@@ -402,38 +407,55 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 			bmi = &vih->bmiHeader;
 			vih->dwPictAspectRatioX = m_arx;
 			vih->dwPictAspectRatioY = m_ary;
+            if(GetVideoInfoHeader2(m_pInput->CurrentMediaType()))
+            {
+                colorHeader = vih;
+                previousFlags = vih->dwControlFlags;
+                vih->dwControlFlags = ColorControlFlagsForOutput(m_pInput->CurrentMediaType(), mt);
+            }
 		}
 
 		bmi->biWidth = m_w;
 		bmi->biHeight = m_h;
-		bmi->biSizeImage = m_w*m_h*bmi->biBitCount>>3;
+        const LONGLONG size = LONGLONG(m_w) * m_h * bmi->biBitCount / 8;
+        if(size <= 0 || size > LONG_MAX) return VFW_E_TYPE_NOT_ACCEPTED;
+        bmi->biSizeImage = static_cast<DWORD>(size);
+        mt.SetSampleSize(bmi->biSizeImage);
 
-		hr = m_pOutput->GetConnected()->QueryAccept(&mt);
-		ASSERT(SUCCEEDED(hr)); // should better not fail, after all "mt" is the current media type, just with a different resolution
-HRESULT hr1 = 0, hr2 = 0;
-		CComPtr<IMediaSample> pOut;
-		if(SUCCEEDED(hr1 = m_pOutput->GetConnected()->ReceiveConnection(m_pOutput, &mt))
-		&& SUCCEEDED(hr2 = m_pOutput->GetDeliveryBuffer(&pOut, NULL, NULL, 0)))
-		{
-			AM_MEDIA_TYPE* pmt;
-			if(SUCCEEDED(pOut->GetMediaType(&pmt)) && pmt)
-			{
-				CMediaType mt = *pmt;
-				m_pOutput->SetMediaType(&mt);
-				DeleteMediaType(pmt);
-			}
-			else // stupid overlay mixer won't let us know the new pitch...
-			{
-				long size = pOut->GetSize();
-				bmi->biWidth = size / bmi->biHeight * 8 / bmi->biBitCount;
-			}
-		}
-		else
-		{
-			m_w = w_org;
-			m_h = h_org;
-			return E_FAIL;
-		}
+        IPin* renderer = m_pOutput->GetConnected();
+        if(colorHeader && colorHeader->dwControlFlags != previousFlags
+        && renderer->QueryAccept(&mt) != S_OK)
+            colorHeader->dwControlFlags = previousFlags;
+
+        CComPtr<IMediaSample> sample;
+        hr = renderer->ReceiveConnection(m_pOutput, &mt);
+        if(hr == S_OK)
+            hr = m_pOutput->GetDeliveryBuffer(&sample, NULL, NULL, 0);
+        if(hr != S_OK)
+        {
+            m_w = w_org;
+            m_h = h_org;
+            return FAILED(hr) ? hr : VFW_E_TYPE_NOT_ACCEPTED;
+        }
+
+        AM_MEDIA_TYPE* stride = nullptr;
+        hr = sample->GetMediaType(&stride);
+        if(FAILED(hr)) return hr;
+        if(stride)
+        {
+            hr = mt.Set(*stride);
+            DeleteMediaType(stride);
+            if(FAILED(hr)) return hr;
+        }
+        else
+        {
+            // The overlay mixer only communicates its stride through the buffer size.
+            bmi->biWidth = static_cast<LONG>(LONGLONG(sample->GetSize()) * 8 / bmi->biHeight / bmi->biBitCount);
+            bmi->biSizeImage = sample->GetSize();
+            mt.SetSampleSize(bmi->biSizeImage);
+        }
+        hr = m_pOutput->SetMediaType(&mt);
+        if(FAILED(hr)) return hr;
 
 		m_wout = m_w;
 		m_hout = m_h;
@@ -916,8 +938,7 @@ HRESULT CBaseVideoFilter::GetUpstreamOutputPriority( int *priorities, UINT count
         return VFW_E_ALREADY_CONNECTED;
 
     int priority = count;
-    // A connected high-depth type is already known to work upstream. Try it
-    // before candidates that require reconnecting the decoder at lower depth.
+    // Rank the connected high-depth format first when following upstream order.
     const GUID& input = m_pInput->CurrentMediaType().subtype;
     if(IsHighDepthYuv(input))
         priorities[Subtype2OutputColorSpaceId(input)] = priority--;
@@ -1186,8 +1207,8 @@ CBaseVideoOutputPin::CBaseVideoOutputPin(TCHAR* pObjectName, CBaseVideoFilter* p
 STDMETHODIMP CBaseVideoOutputPin::Connect(IPin* receivePin, const AM_MEDIA_TYPE* type)
 {
     CAutoLock lock(m_pLock);
-    // Otherwise AgreeMediaType tries the renderer's list first and can trigger
-    // an upstream 8-bit reconnect before it ever considers our current format.
+    // Consult our enabled list before renderer preferences. A manual Colors
+    // order still takes precedence over the upstream format ranking.
     m_bTryMyTypesFirst = m_pFilter->m_pInput->IsConnected()
         && IsHighDepthYuv(m_pFilter->m_pInput->CurrentMediaType().subtype);
     return __super::Connect(receivePin, type);

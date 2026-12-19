@@ -80,6 +80,31 @@ public:
         return S_OK;
     }
 
+    STDMETHODIMP ReceiveConnection(IPin* peer, const AM_MEDIA_TYPE* type) override
+    {
+        if(!IsConnected()) return CBaseInputPin::ReceiveConnection(peer, type);
+        CMediaType changed(*type);
+        if(CheckMediaType(&changed) != S_OK) return VFW_E_TYPE_NOT_ACCEPTED;
+        ++resize_count;
+        allocator->SetMediaType(changed);
+        return SetMediaType(&changed);
+    }
+
+    STDMETHODIMP GetAllocator(IMemAllocator** result) override
+    {
+        if(!allocator)
+        {
+            HRESULT hr = S_OK;
+            allocator = new CBaseVideoInputAllocator(&hr);
+            if(FAILED(hr)) return hr;
+        }
+        *result = allocator;
+        (*result)->AddRef();
+        return S_OK;
+    }
+
+    int resize_count = 0;
+    CComPtr<CBaseVideoInputAllocator> allocator;
     bool accept_other_types = true;
 
 private:
@@ -312,6 +337,53 @@ TEST_F(VideoConnectionTest, DeliversColorChangesOnceWithoutResizing)
             EXPECT_EQ(value, reinterpret_cast<VIDEOINFOHEADER2*>(current.Format())->dwControlFlags);
         }
     }
+}
+
+TEST_F(VideoConnectionTest, SendsNewColorFlagsInResizeConnection)
+{
+    const CMediaType initial = MakeP010VideoType(0);
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), &initial));
+    ASSERT_EQ(S_OK, output->Active());
+    CMediaType hdr = MakeP010VideoType(0x7a421581);
+    auto& bmi = reinterpret_cast<VIDEOINFOHEADER2*>(hdr.Format())->bmiHeader;
+    bmi.biWidth = 640;
+    bmi.biHeight = 360;
+    bmi.biSizeImage = 640 * 360 * 3;
+    hdr.SetSampleSize(bmi.biSizeImage);
+    ASSERT_EQ(S_OK, input->SetMediaType(&hdr));
+    CComPtr<IMediaSample> sample;
+    ASSERT_EQ(S_OK, filter->GetDeliveryBuffer(640, 360, &sample));
+    EXPECT_EQ(1, sink->GetPin(0)->resize_count);
+    CMediaType accepted;
+    ASSERT_EQ(S_OK, sink->GetPin(0)->ConnectionMediaType(&accepted));
+    const auto* video = reinterpret_cast<VIDEOINFOHEADER2*>(accepted.Format());
+    EXPECT_EQ(640, video->bmiHeader.biWidth);
+    EXPECT_EQ(0x7a421581u, video->dwControlFlags);
+    AM_MEDIA_TYPE* change = NULL;
+    EXPECT_EQ(S_FALSE, sample->GetMediaType(&change));
+    if(change) DeleteMediaType(change);
+}
+
+TEST_F(VideoConnectionTest, PreservesAllocatorStrideWhenColorChanges)
+{
+    CMediaType initial = MakeP010VideoType(0);
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), &initial));
+    ASSERT_EQ(S_OK, output->Active());
+    CMediaType hdr = MakeP010VideoType(0x7a421581);
+    ASSERT_EQ(S_OK, input->SetMediaType(&hdr));
+    auto* video = reinterpret_cast<VIDEOINFOHEADER2*>(initial.Format());
+    video->bmiHeader.biWidth = 1344;
+    video->bmiHeader.biSizeImage = 1344 * 720 * 3;
+    initial.SetSampleSize(video->bmiHeader.biSizeImage);
+    sink->GetPin(0)->allocator->SetMediaType(initial);
+    CComPtr<IMediaSample> sample;
+    ASSERT_EQ(S_OK, filter->GetDeliveryBuffer(1280, 720, &sample));
+    AM_MEDIA_TYPE* change = NULL;
+    ASSERT_EQ(S_OK, sample->GetMediaType(&change));
+    const auto* actual = reinterpret_cast<VIDEOINFOHEADER2*>(change->pbFormat);
+    EXPECT_EQ(1344, actual->bmiHeader.biWidth);
+    EXPECT_EQ(0x7a421581u, actual->dwControlFlags);
+    DeleteMediaType(change);
 }
 
 TEST_F(VideoConnectionTest, AllowsYuy2FallbackWithLegacyVideoInfoInput)
