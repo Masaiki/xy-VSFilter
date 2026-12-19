@@ -49,10 +49,8 @@ class XySubFilterConsumer
 
     HRESULT TryNotCopy( IMediaSample* pIn, const CMediaType& mt, const BITMAPINFOHEADER& bihIn );
 
-    ColorConvTable::YuvMatrixType m_video_yuv_matrix_decided_by_sub;
-    ColorConvTable::YuvRangeType m_video_yuv_range_decided_by_sub;
+    ColorConvTable::PreMulArgbToAyuv SubtitleConversion() const;
 
-    void SetYuvMatrix();
 protected:
     void GetOutputSize(int& w, int& h, int& arx, int& ary);
     HRESULT Transform(IMediaSample* pIn);
@@ -92,7 +90,6 @@ public:
 
     // IXyOptions
     STDMETHODIMP XySetBool     (unsigned field, bool      value);
-    STDMETHODIMP XySetInt      (unsigned field, int       value);
 
     // ISpecifyPropertyPages
     STDMETHODIMP GetPages(CAUUID* pPages);
@@ -125,6 +122,4 @@ protected:
 
     CCritSec m_csSubLock;
 
-private:
-    VIDEOINFOHEADER2 m_CurrentVIH2;
 };

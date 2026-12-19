@@ -213,8 +213,6 @@ public:
 	STDMETHODIMP_(DWORD) GetFilterVersion();
 };
 
-struct SubPicDesc;
-
 // For DirectVobSubFilter
 class CDirectVobSub: public DirectVobSubImpl
 {
@@ -222,8 +220,6 @@ public:
     CDirectVobSub(const Option *options, CCritSec * pLock);
 
 protected:
-    static void InitVideoFrame(const GUID& subtype, const BITMAPINFOHEADER& input, CSize size,
-                               SubPicDesc& frame, CAutoVectorPtr<BYTE>& scratch);
     STDMETHODIMP UpdateRegistry();
 };
 

@@ -1336,8 +1336,8 @@ CBaseVideoOutputPin::CBaseVideoOutputPin(TCHAR* pObjectName, CBaseVideoFilter* p
 STDMETHODIMP CBaseVideoOutputPin::Connect(IPin* receivePin, const AM_MEDIA_TYPE* type)
 {
     CAutoLock lock(m_pLock);
-    // Consult our enabled list before renderer preferences. A manual Colors
-    // order still takes precedence over the upstream format ranking.
+    // Try the filter list first for high-depth input. With upstream ordering
+    // disabled, this list follows the user's manual Colors order.
     m_bTryMyTypesFirst = m_pFilter->m_pInput->IsConnected()
         && IsHighDepthYuv(m_pFilter->m_pInput->CurrentMediaType().subtype);
     return __super::Connect(receivePin, type);

@@ -552,13 +552,12 @@ public:
     bool InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range);
 
     typedef DWORD (*R8G8B8ToYuvFunc)(int r8, int g8, int b8);
-    typedef DWORD (*PreMulArgbToAyuvFunc)(int a8, int r8, int g8, int b8);
     typedef R8G8B8ToYuvFunc R8G8B8ToY;
     typedef R8G8B8ToYuvFunc Y8U8V8ToRGBFunc;
 
     R8G8B8ToYuvFunc      r8g8b8_to_yuv_func;
     R8G8B8ToYuvFunc      r8g8b8_to_uyv_func;
-    PreMulArgbToAyuvFunc pre_mul_argb_to_ayuv_func;
+    ColorConvTable::PreMulArgbToAyuv pre_mul_argb_to_ayuv_func;
     R8G8B8ToY            r8g8b8_to_y_func;
     Y8U8V8ToRGBFunc      y8u8v8_to_rgb_func;
 
@@ -579,7 +578,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_601;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_601;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_TV_601;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_601;
         y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_601;
 
@@ -590,7 +588,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_709;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_709;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_TV_709;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_709;
         y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_709;
 
@@ -601,7 +598,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_2020;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_2020;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_TV_2020;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_2020;
         y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_2020;
 
@@ -612,7 +608,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_601;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_601;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_PC_601;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_601;
         y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_601;
 
@@ -623,7 +618,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_709;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_709;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_PC_709;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_709;
         y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_709;
 
@@ -634,7 +628,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_2020;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_2020;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_PC_2020;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_2020;
         y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_2020;
 
@@ -645,7 +638,6 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
     {
         r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_601;
         r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_601;
-        pre_mul_argb_to_ayuv_func = PREMUL_ARGB_PC_TO_AYUV_TV_601;
         r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_601;
         y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_601;
 
@@ -653,6 +645,7 @@ bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
         _range_type = ColorConvTable::RANGE_TV;
     }
 
+    pre_mul_argb_to_ayuv_func = ColorConvTable::GetPreMulArgbToAyuv(_yuv_type, _range_type);
     return result;
 }
 
@@ -798,6 +791,18 @@ DWORD ColorConvTable::Ayuv2Auyv( DWORD ayuv )
     int y = (ayuv & 0x00ff0000) >> 8;
     int u = (ayuv & 0x0000ff00) << 8;
     return (ayuv & 0xff0000ff)| u | y;
+}
+
+ColorConvTable::PreMulArgbToAyuv ColorConvTable::GetPreMulArgbToAyuv(
+    YuvMatrixType matrix, YuvRangeType range)
+{
+    const bool full = range == RANGE_PC;
+    switch(matrix)
+    {
+    case BT709:  return full ? PREMUL_ARGB_PC_TO_AYUV_PC_709  : PREMUL_ARGB_PC_TO_AYUV_TV_709;
+    case BT2020: return full ? PREMUL_ARGB_PC_TO_AYUV_PC_2020 : PREMUL_ARGB_PC_TO_AYUV_TV_2020;
+    default:     return full ? PREMUL_ARGB_PC_TO_AYUV_PC_601  : PREMUL_ARGB_PC_TO_AYUV_TV_601;
+    }
 }
 
 DWORD ColorConvTable::PreMulArgb2Ayuv( int a8, int r8, int g8, int b8 )

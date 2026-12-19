@@ -32,6 +32,7 @@
 
 #include <initguid.h>
 #include "..\..\..\..\include\moreuuids.h"
+#include "VideoFrame.h"
 #include "../../../subtitles/xy_bitmap.h"
 #include "../../../subpic/alpha_blender.h"
 #include "../../../subpic/MemSubPic.h"
@@ -106,12 +107,7 @@ XySubFilterConsumer::XySubFilterConsumer(LPUNKNOWN punk, HRESULT* phr, const GUI
     tmp.Format(ResStr(IDS_RP_PATH), 2);
     theApp.WriteProfileString(ResStr(IDS_R_DEFTEXTPATHES), tmp, _T(".\\subtitles"));
 
-    memset(&m_CurrentVIH2, 0, sizeof(VIDEOINFOHEADER2));
-
     m_donot_follow_upstream_preferred_order = !m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
-
-    m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
-    m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
 }
 
 XySubFilterConsumer::~XySubFilterConsumer()
@@ -167,11 +163,11 @@ HRESULT XySubFilterConsumer::TryNotCopy(IMediaSample* pIn, const CMediaType& mt,
     BYTE* pDataIn = NULL;
     if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn)
         return S_FALSE;
-    if(IsHighDepth422Or444(m_spd.type))
+    if(IsHighDepthYuvTarget(m_spd.type))
     {
         const LONGLONG size = LONGLONG(in.cx) * in.cy * (bihIn.biBitCount / 8);
         if(pIn->GetSize() < size) return VFW_E_BUFFER_UNDERFLOW;
-        if(sub != in)
+        if(sub != in && IsHighDepth422Or444(m_spd.type))
         {
             m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
             if(!m_spd.bits) return E_OUTOFMEMORY;
@@ -332,6 +328,7 @@ HRESULT XySubFilterConsumer::AlphaBlt(SubPicDesc& spd)
     HRESULT hr = NOERROR;
     XySubPicPlan dst = { spd.w, spd.h, spd.pitch, spd.bits };
     ASSERT(m_sub_render_frame);
+    const auto convert = IsHighDepthYuvTarget(spd.type) ? SubtitleConversion() : nullptr;
 
     int count = 0;
     hr = m_sub_render_frame->GetBitmapCount(&count);
@@ -349,9 +346,9 @@ HRESULT XySubFilterConsumer::AlphaBlt(SubPicDesc& spd)
         }
         sub.w = size.cx;
         sub.h = size.cy;
-        if(IsHighDepth422Or444(spd.type))
+        if(convert)
         {
-            hr = CMemSubPic::AlphaBltHighDepth(spd, CRect(pos, size), sub.bits, sub.pitch, true);
+            hr = CMemSubPic::AlphaBltHighDepth(spd, CRect(pos, size), sub.bits, sub.pitch, convert);
             if(FAILED(hr)) return hr;
         }
         else
@@ -436,9 +433,6 @@ HRESULT XySubFilterConsumer::SetMediaType(PIN_DIRECTION dir, const CMediaType* p
             0;
 
         m_xy_ulonglong_opt[ULONGLOG_FRAME_RATE] = atpf ? atpf : DEFAULT_FRAME_RATE;
-
-        if (pmt->formattype == FORMAT_VideoInfo2)
-            m_CurrentVIH2 = *(VIDEOINFOHEADER2*)pmt->Format();
 
         InitConsumerFields();
     }
@@ -823,69 +817,28 @@ STDMETHODIMP XySubFilterConsumer::DeliverFrame( REFERENCE_TIME start, REFERENCE_
     return S_FALSE;
 }
 
-void XySubFilterConsumer::SetYuvMatrix()
+// Called with the subtitle lock held. Read the current input on each frame so
+// late VideoInfo2 updates and live Colors changes cannot leave a stale matrix.
+ColorConvTable::PreMulArgbToAyuv XySubFilterConsumer::SubtitleConversion() const
 {
-#if FIX_ME
-    XY_LOG_INFO("");
-    ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
-    ColorConvTable::YuvRangeType yuv_range = ColorConvTable::RANGE_TV;
-
-    if ( m_xy_int_opt[INT_COLOR_SPACE]==CDirectVobSub::YuvMatrix_AUTO )
+    const auto video = VideoYuvColor(m_pInput->CurrentMediaType());
+    auto matrix = (m_w > m_bt601Width || m_h > m_bt601Height)
+        ? ColorConvTable::BT709 : ColorConvTable::BT601;
+    switch(m_xy_int_opt[INT_COLOR_SPACE])
     {
-        if (m_video_yuv_matrix_decided_by_sub!=ColorConvTable::NONE)
-        {
-            yuv_matrix = m_video_yuv_matrix_decided_by_sub;
-        }
-        else
-        {
-            yuv_matrix = ColorConvTable::BT601;
-        }
-    }
-    else
-    {
-        switch(m_xy_int_opt[INT_COLOR_SPACE])
-        {
-        case CDirectVobSub::BT_601:
-            yuv_matrix = ColorConvTable::BT601;
-            break;
-        case CDirectVobSub::BT_709:
-            yuv_matrix = ColorConvTable::BT709;
-            break;
-        case CDirectVobSub::BT_2020:
-            yuv_matrix = ColorConvTable::BT2020;
-            break;
-        case CDirectVobSub::GUESS:
-        default:        
-            yuv_matrix = (m_w > m_bt601Width || m_h > m_bt601Height) ? ColorConvTable::BT709 : ColorConvTable::BT601;
-            break;
-        }
+    case BT_601:  matrix = ColorConvTable::BT601; break;
+    case BT_709:  matrix = ColorConvTable::BT709; break;
+    case BT_2020: matrix = ColorConvTable::BT2020; break;
+    case YuvMatrix_AUTO:
+        if(video.matrix != ColorConvTable::NONE) matrix = video.matrix;
+        break;
     }
 
-    if( m_xy_int_opt[INT_YUV_RANGE]==CDirectVobSub::YuvRange_Auto )
-    {
-        if (m_video_yuv_range_decided_by_sub!=ColorConvTable::RANGE_NONE)
-            yuv_range = m_video_yuv_range_decided_by_sub;
-        else
-            yuv_range = ColorConvTable::RANGE_TV;
-    }
-    else
-    {
-        switch(m_xy_int_opt[INT_YUV_RANGE])
-        {
-        case CDirectVobSub::YuvRange_TV:
-            yuv_range = ColorConvTable::RANGE_TV;
-            break;
-        case CDirectVobSub::YuvRange_PC:
-            yuv_range = ColorConvTable::RANGE_PC;
-            break;
-        case CDirectVobSub::YuvRange_Auto:
-            yuv_range = ColorConvTable::RANGE_TV;
-            break;
-        }
-    }
-
-    ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
-#endif
+    const int range = m_xy_int_opt[INT_YUV_RANGE];
+    const bool full = range == YuvRange_PC ||
+        (range == YuvRange_Auto && video.range == ColorConvTable::RANGE_PC);
+    return ColorConvTable::GetPreMulArgbToAyuv(matrix,
+        full ? ColorConvTable::RANGE_PC : ColorConvTable::RANGE_TV);
 }
 
 //
@@ -911,27 +864,6 @@ STDMETHODIMP XySubFilterConsumer::XySetBool( unsigned field, bool value )
     default:
         break;
     }
-    return hr;
-}
-
-STDMETHODIMP XySubFilterConsumer::XySetInt( unsigned field, int value )
-{
-    CAutoLock cAutolock(&m_csSubLock);
-    HRESULT hr = CDirectVobSub::XySetInt(field, value);
-    if(hr != NOERROR)
-    {
-        return hr;
-    }
-    switch(field)
-    {
-    case DirectVobSubXyOptions::INT_COLOR_SPACE:
-    case DirectVobSubXyOptions::INT_YUV_RANGE:
-        SetYuvMatrix();
-        break;
-    default:
-        break;
-    }
-
     return hr;
 }
 

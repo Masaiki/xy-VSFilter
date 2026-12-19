@@ -462,7 +462,7 @@ TEST(HighDepthYuvTest, Blends422PairsOnOneRowAndPreservesTransparentPixels)
         dst.h = -2;
         dst.pitch = 8;
         const BYTE ayuv[] = {64, 192, 100, 0, 0, 0, 0, 255};
-        ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(1, 0, 3, 1), ayuv, 8, false));
+        ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(1, 0, 3, 1), ayuv, 8, nullptr));
         // The odd left edge covers one of the two pixels sharing this chroma.
         for(int i = 0; i < 16; ++i)
         {
@@ -475,6 +475,59 @@ TEST(HighDepthYuvTest, Blends422PairsOnOneRowAndPreservesTransparentPixels)
     }
 }
 
+TEST(HighDepthYuvTest, Blends420InTwoByTwoCellsWithPaddingAndFlip)
+{
+    const auto convert = ColorConvTable::GetPreMulArgbToAyuv(
+        ColorConvTable::BT2020, ColorConvTable::RANGE_PC);
+    const BYTE red[] = {0, 0, 255, 0};
+    for(int type : {MSP_P010, MSP_P016})
+    {
+        // Four visible pixels and two padding words per row, four Y rows and two UV rows.
+        WORD pixels[36];
+        for(auto& word : pixels) word = 0x8040;
+        SubPicDesc dst;
+        dst.type = type;
+        dst.bits = reinterpret_cast<BYTE*>(pixels);
+        dst.w = 4;
+        dst.h = -4;
+        dst.pitch = 12;
+        ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(3, 0, 4, 1), red, 4, convert));
+        for(int i = 0; i < 36; ++i)
+        {
+            WORD expected = 0x8040;
+            if(i == 21) expected = 67 << 8;
+            if(i == 32) expected = (type == MSP_P010) ? 0x7700 : 0x7730;
+            if(i == 33) expected = (type == MSP_P010) ? 0xa000 : 0xa030;
+            EXPECT_EQ(expected, pixels[i]) << "word " << i;
+        }
+    }
+}
+
+TEST(HighDepthYuvTest, ArgbConversionKeepsEachMatrixAndRangeIndependent)
+{
+    const auto matrix = ColorConvTable::GetDefaultYUVType();
+    const auto range = ColorConvTable::GetDefaultRangeType();
+    const auto hdr = ColorConvTable::GetPreMulArgbToAyuv(ColorConvTable::BT2020, ColorConvTable::RANGE_PC);
+    const auto sdr = ColorConvTable::GetPreMulArgbToAyuv(ColorConvTable::BT709, ColorConvTable::RANGE_TV);
+    const BYTE argb[] = {0, 0, 255, 0, 0, 0, 0, 0};
+    WORD pixels[8] = {};
+    SubPicDesc dst;
+    dst.type = MSP_Y416;
+    dst.w = 2;
+    dst.h = 1;
+    dst.pitch = sizeof(pixels);
+    dst.bits = reinterpret_cast<BYTE*>(pixels);
+    const CRect rect(0, 0, 2, 1);
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, rect, argb, 8, sdr));
+    EXPECT_EQ(63 << 8, pixels[1]);
+    EXPECT_EQ(16 << 8, pixels[5]);
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, rect, argb, 8, hdr));
+    EXPECT_EQ(67 << 8, pixels[1]);
+    EXPECT_EQ(0, pixels[5]);
+    EXPECT_EQ(matrix, ColorConvTable::GetDefaultYUVType());
+    EXPECT_EQ(range, ColorConvTable::GetDefaultRangeType());
+}
+
 TEST(HighDepthYuvTest, PreservesPackedAlphaAndBlendsAtNativePrecision)
 {
     const BYTE ayuv[] = {8, 16, 32, 128, 0, 0, 0, 255};
@@ -485,7 +538,7 @@ TEST(HighDepthYuvTest, PreservesPackedAlphaAndBlendsAtNativePrecision)
     DWORD packed[] = {0x80000000u | (102u << 20) | (202u << 10) | 302u, 0x12345678u};
     dst.bits = reinterpret_cast<BYTE*>(packed);
     dst.pitch = sizeof(packed);
-    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, false));
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, nullptr));
     EXPECT_EQ(0x80000000u | (83u << 20) | (229u << 10) | 215u, packed[0]);
     EXPECT_EQ(0x12345678u, packed[1]);
 
@@ -493,7 +546,7 @@ TEST(HighDepthYuvTest, PreservesPackedAlphaAndBlendsAtNativePrecision)
     WORD words[] = {302, 202, 102, 456, 1, 2, 3, 4};
     dst.bits = reinterpret_cast<BYTE*>(words);
     dst.pitch = sizeof(words);
-    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, false));
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, nullptr));
     const WORD expected[] = {4247, 8293, 2099, 456, 1, 2, 3, 4};
     EXPECT_EQ(0, memcmp(words, expected, sizeof(words)));
 }

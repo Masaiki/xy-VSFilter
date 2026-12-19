@@ -118,6 +118,9 @@
     <ClInclude Include="XyOptionsImpl.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="VideoFrame.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="xy_sub_filter_consumer.h">
       <Filter>Header Files</Filter>
     </ClInclude>

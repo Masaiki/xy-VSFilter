@@ -88,6 +88,9 @@
     <ClInclude Include="DirectVobSub.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="VideoFrame.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DirectVobSubFilter.h">
       <Filter>Header Files</Filter>
     </ClInclude>

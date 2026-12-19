@@ -22,7 +22,6 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
-#include "../../../subpic/ISubPic.h"
 #include "moreuuids.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 #include "../../../subtitles/TextRendererMode.h"
@@ -1207,54 +1206,6 @@ void DirectVobSubImpl::SaveLibassRenderOptionsToRegistry() const
     WriteProfileDouble(ResStr(IDS_R_TEXT), ResStr(IDS_RT_LIBASS_PRUNE_DELAY), m_xy_double_opt[DOUBLE_LIBASS_PRUNE_DELAY]);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_LIBASS_GLYPH_CACHE_LIMIT), m_xy_int_opt[INT_LIBASS_GLYPH_CACHE_LIMIT]);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_LIBASS_BITMAP_CACHE_MAX_SIZE), m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE]);
-}
-
-void CDirectVobSub::InitVideoFrame(const GUID& subtype, const BITMAPINFOHEADER& input, CSize size,
-                                   SubPicDesc& frame, CAutoVectorPtr<BYTE>& scratch)
-{
-    frame.type = -1;
-
-    if(subtype == MEDIASUBTYPE_YV12) frame.type = MSP_YV12;
-    else if(subtype == MEDIASUBTYPE_P010) frame.type = MSP_P010;
-    else if(subtype == MEDIASUBTYPE_P016) frame.type = MSP_P016;
-    else if(subtype == MEDIASUBTYPE_P210) frame.type = MSP_P210;
-    else if(subtype == MEDIASUBTYPE_P216) frame.type = MSP_P216;
-    else if(subtype == MEDIASUBTYPE_Y410) frame.type = MSP_Y410;
-    else if(subtype == MEDIASUBTYPE_Y416) frame.type = MSP_Y416;
-    else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) frame.type = MSP_IYUV;
-    else if(subtype == MEDIASUBTYPE_YUY2) frame.type = MSP_YUY2;
-    else if(subtype == MEDIASUBTYPE_RGB32) frame.type = MSP_RGB32;
-    else if(subtype == MEDIASUBTYPE_RGB24) frame.type = MSP_RGB24;
-    else if(subtype == MEDIASUBTYPE_RGB565) frame.type = MSP_RGB16;
-    else if(subtype == MEDIASUBTYPE_RGB555) frame.type = MSP_RGB15;
-    else if(subtype == MEDIASUBTYPE_NV12) frame.type = MSP_NV12;
-    else if(subtype == MEDIASUBTYPE_NV21) frame.type = MSP_NV21;
-    else if(subtype == MEDIASUBTYPE_AYUV) frame.type = MSP_AYUV;
-
-    const bool yuv8 = frame.type == MSP_YV12 || frame.type == MSP_IYUV
-        || frame.type == MSP_NV12 || frame.type == MSP_NV21;
-    const bool p01x = frame.type == MSP_P010 || frame.type == MSP_P016;
-    const bool p21x = frame.type == MSP_P210 || frame.type == MSP_P216;
-    // SubPicDesc uses the pitch of one plane, while biBitCount covers the entire image.
-    frame.w = size.cx;
-    frame.h = size.cy;
-    frame.bpp = (p01x || p21x) ? 16 : yuv8 ? 8 : input.biBitCount;
-    frame.pitch = frame.w * (frame.bpp / 8);
-
-    scratch.Free();
-    const size_t plane = size_t(frame.pitch) * frame.h;
-    if(IsHighDepth422Or444(frame.type))
-    {
-        if(size != CSize(input.biWidth, input.biHeight))
-            scratch.Allocate(p21x ? 2 * plane : plane);
-    }
-    else if(yuv8)
-        scratch.Allocate(4 * plane);
-    else if(p01x)
-        scratch.Allocate(plane + plane / 2);
-    else
-        scratch.Allocate(plane);
-    frame.bits = scratch;
 }
 
 CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )

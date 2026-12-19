@@ -22,6 +22,7 @@
 #pragma once
 
 #include "SubPicImpl.h"
+#include "color_conv_table.h"
 
 // CMemSubPic
 
@@ -30,8 +31,9 @@ typedef const UINT8 CUINT8, *PCUINT8;
 class CMemSubPic : public CSubPicExImpl
 {
 public:
+    // A null conversion function means the source is already packed AYUV.
     static HRESULT AlphaBltHighDepth(SubPicDesc& dst, const CRect& rect,
-                                    const BYTE* src, int pitch, bool argb);
+                                    const BYTE* src, int pitch, ColorConvTable::PreMulArgbToAyuv convert);
 
     static void AlphaBltYv12Luma(byte* dst, int dst_pitch, int w, int h, const byte* sub, const byte* alpha, int sub_pitch);
     static void AlphaBltYv12LumaC(byte* dst, int dst_pitch, int w, int h, const byte* sub, const byte* alpha, int sub_pitch);

@@ -37,6 +37,7 @@
 
 #include <initguid.h>
 #include "..\..\..\..\include\moreuuids.h"
+#include "VideoFrame.h"
 
 #include "CAutoTiming.h"
 
@@ -1795,8 +1796,9 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
                 color_type = CompositionObject::YUV_Rec2020;
             }
 
-            m_video_yuv_matrix_decided_by_sub = (m_w > m_bt601Width || m_h > m_bt601Height) ? ColorConvTable::BT709 : 
-                ColorConvTable::BT601;
+            if(!IsHighDepthYuvTarget(m_spd.type))
+                m_video_yuv_matrix_decided_by_sub = (m_w > m_bt601Width || m_h > m_bt601Height)
+                    ? ColorConvTable::BT709 : ColorConvTable::BT601;
             sub->SetYuvType(color_type, range_type);
         }
     }
@@ -2167,11 +2169,20 @@ void CDirectVobSubFilter::SetYuvMatrix()
     ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
     ColorConvTable::YuvRangeType yuv_range = ColorConvTable::RANGE_TV;
 
+    // Preserve explicit script and user choices. Prefer signalled video
+    // colors over guessing from resolution for high-bit-depth input.
+    const auto video = IsHighDepthYuvTarget(m_spd.type)
+        ? VideoYuvColor(m_pInput->CurrentMediaType()) : VideoYuvColor();
+
     if ( m_xy_int_opt[INT_COLOR_SPACE]==CDirectVobSub::YuvMatrix_AUTO )
     {
         if (m_video_yuv_matrix_decided_by_sub!=ColorConvTable::NONE)
         {
             yuv_matrix = m_video_yuv_matrix_decided_by_sub;
+        }
+        else if(video.matrix != ColorConvTable::NONE)
+        {
+            yuv_matrix = video.matrix;
         }
         else
         {
@@ -2219,6 +2230,8 @@ void CDirectVobSubFilter::SetYuvMatrix()
     {
         if (m_video_yuv_range_decided_by_sub!=ColorConvTable::RANGE_NONE)
             yuv_range = m_video_yuv_range_decided_by_sub;
+        else if(video.range != ColorConvTable::RANGE_NONE)
+            yuv_range = video.range;
         else
             yuv_range = ColorConvTable::RANGE_TV;
     }

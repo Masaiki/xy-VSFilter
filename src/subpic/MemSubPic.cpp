@@ -538,13 +538,13 @@ struct SubtitleYuv
     BYTE v, u, y, a;
 };
 
-SubtitleYuv ReadSubtitle(const BYTE* pixel, bool argb)
+SubtitleYuv ReadSubtitle(const BYTE* pixel, ColorConvTable::PreMulArgbToAyuv convert)
 {
     if(pixel[3] == 255)
         return {0, 0, 0, 255};
-    if(!argb)
+    if(!convert)
         return {pixel[0], pixel[1], pixel[2], pixel[3]};
-    DWORD ayuv = ColorConvTable::PreMulArgb2Ayuv(pixel[3], pixel[2], pixel[1], pixel[0]);
+    DWORD ayuv = convert(pixel[3], pixel[2], pixel[1], pixel[0]);
     return {BYTE(ayuv), BYTE(ayuv >> 8), BYTE(ayuv >> 16), pixel[3]};
 }
 
@@ -555,44 +555,65 @@ WORD Blend16(WORD background, int color, int alpha)
 }
 }
 
-// AYUV has full-resolution chroma. For P21x each horizontal pair shares U/V,
-// including pairs that only partly overlap the subtitle.
+// Packed AYUV has full-resolution chroma. The video shares U/V across
+// 2x2 pixels for P01x and 2x1 for P21x.
 HRESULT CMemSubPic::AlphaBltHighDepth(SubPicDesc& dst, const CRect& rect,
-                                      const BYTE* src, int pitch, bool argb)
+                                      const BYTE* src, int pitch, ColorConvTable::PreMulArgbToAyuv convert)
 {
     const int height = abs(dst.h);
     const CRect clip = rect & CRect(0, 0, dst.w, height);
     if(clip.IsRectEmpty()) return S_FALSE;
-    const bool planar = dst.type == MSP_P210 || dst.type == MSP_P216;
-    if(planar && (dst.w & 1)) return E_INVALIDARG;
+    const bool is420 = dst.type == MSP_P010 || dst.type == MSP_P016;
+    if(is420 || dst.type == MSP_P210 || dst.type == MSP_P216)
+    {
+        if((dst.w & 1) || (is420 && (height & 1))) return E_INVALIDARG;
+        const int rows = is420 ? 2 : 1;
+        const WORD mask = dst.type == MSP_P010 || dst.type == MSP_P210 ? 0xffc0 : 0xffff;
+        const int top = dst.h < 0 ? height - clip.bottom : clip.top;
+        const int bottom = dst.h < 0 ? height - clip.top : clip.bottom;
+        BYTE* chroma = dst.bits + height * dst.pitch;
+        for(int y = top - top % rows; y < bottom; y += rows)
+        {
+            WORD* uv = reinterpret_cast<WORD*>(chroma + (y / rows) * dst.pitch);
+            for(int x = clip.left & ~1; x < clip.right; x += 2)
+            {
+                // Accumulate one physical chroma cell. Clipped and transparent
+                // pixels contribute zero coverage, including on flipped frames.
+                int coverage = 0, u = 0, v = 0;
+                for(int dy = 0; dy < rows; ++dy)
+                {
+                    const int sy = y + dy;
+                    if(sy < top || sy >= bottom) continue;
+                    const int row = dst.h < 0 ? height - 1 - sy : sy;
+                    const BYTE* pixels = src + (row - rect.top) * pitch;
+                    WORD* luma = reinterpret_cast<WORD*>(dst.bits + sy * dst.pitch);
+                    for(int col = max(x, clip.left); col < min(x + 2, clip.right); ++col)
+                    {
+                        const auto p = ReadSubtitle(pixels + (col - rect.left) * 4, convert);
+                        if(p.a == 255) continue;
+                        luma[col] = Blend16(luma[col], p.y, p.a) & mask;
+                        coverage += 256 - p.a;
+                        u += p.u;
+                        v += p.v;
+                    }
+                }
+                if(!coverage) continue;
+                const int samples = 2 * rows;
+                const int alpha = 256 - (coverage + rows) / samples;
+                uv[x] = Blend16(uv[x], (u + rows) / samples, alpha) & mask;
+                uv[x+1] = Blend16(uv[x+1], (v + rows) / samples, alpha) & mask;
+            }
+        }
+        return S_OK;
+    }
 
     for(int y = clip.top; y < clip.bottom; ++y)
     {
         const BYTE* row = src + (y - rect.top) * pitch;
         BYTE* line = dst.bits + (dst.h < 0 ? height - 1 - y : y) * dst.pitch;
-        if(planar)
-        {
-            WORD* luma = reinterpret_cast<WORD*>(line);
-            WORD* uv = reinterpret_cast<WORD*>(line + height * dst.pitch);
-            const WORD mask = dst.type == MSP_P210 ? 0xffc0 : 0xffff;
-            const SubtitleYuv clear = {0, 0, 0, 255};
-            for(int x = clip.left & ~1; x < clip.right; x += 2)
-            {
-                const auto a = x < clip.left ? clear : ReadSubtitle(row + (x - rect.left) * 4, argb);
-                const auto b = x + 1 >= clip.right ? clear : ReadSubtitle(row + (x + 1 - rect.left) * 4, argb);
-                if(a.a == 255 && b.a == 255) continue;
-                if(a.a != 255) luma[x] = Blend16(luma[x], a.y, a.a) & mask;
-                if(b.a != 255) luma[x+1] = Blend16(luma[x+1], b.y, b.a) & mask;
-                const int alpha = (a.a + b.a + 1) / 2;
-                uv[x] = Blend16(uv[x], (a.u + b.u + 1) / 2, alpha) & mask;
-                uv[x+1] = Blend16(uv[x+1], (a.v + b.v + 1) / 2, alpha) & mask;
-            }
-            continue;
-        }
-
         for(int x = clip.left; x < clip.right; ++x)
         {
-            const auto p = ReadSubtitle(row + (x - rect.left) * 4, argb);
+            const auto p = ReadSubtitle(row + (x - rect.left) * 4, convert);
             if(p.a == 255) continue;
             if(dst.type == MSP_Y410)
             {
@@ -630,7 +651,7 @@ STDMETHODIMP CMemSubPic::AlphaBlt( const RECT* pSrc, const RECT* pDst, SubPicDes
         if(source.Size() != dest.Size() || m_alpha_blt_dst_type != MSP_AYUV)
             return E_INVALIDARG;
         return AlphaBltHighDepth(*pTarget, dest, m_spd.bits + source.top * m_spd.pitch
-            + source.left * 4, m_spd.pitch, false);
+            + source.left * 4, m_spd.pitch, nullptr);
     }
 
     if( (src_type==MSP_RGBA && (dst_type == MSP_RGB32 ||

@@ -49,7 +49,8 @@ STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
         {
             const Bitmap& bitmap = m_bitmap.GetAt(i);
             hr = CMemSubPic::AlphaBltHighDepth(*target, CRect(bitmap.pos, bitmap.size),
-                static_cast<const BYTE*>(bitmap.pixels), bitmap.pitch, colorSpace == XY_CS_ARGB);
+                static_cast<const BYTE*>(bitmap.pixels), bitmap.pitch,
+                colorSpace == XY_CS_ARGB ? ColorConvTable::PreMulArgb2Ayuv : nullptr);
         }
         else switch(target->type)
         {

@@ -95,6 +95,7 @@
     <ClInclude Include="csri_wrapper.h" />
     <ClInclude Include="DirectVobSub.h" />
     <ClInclude Include="DirectVobSubFilter.h" />
+    <ClInclude Include="VideoFrame.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
     <ClInclude Include="IDirectVobSub.h" />
     <ClInclude Include="IDirectVobSubXy.h" />

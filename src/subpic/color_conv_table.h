@@ -39,6 +39,8 @@ struct ColorConvTable
     static DWORD Argb2Auyv(DWORD argb);
     static DWORD Ayuv2Auyv(DWORD ayuv);
     static DWORD Rgb2Y(int r8, int g8, int b8);
+    using PreMulArgbToAyuv = DWORD (*)(int a8, int r8, int g8, int b8);
+    static PreMulArgbToAyuv GetPreMulArgbToAyuv(YuvMatrixType matrix, YuvRangeType range);
     static DWORD PreMulArgb2Ayuv( int a8, int r8, int g8, int b8 );
 
     static DWORD Ayuv2Argb(DWORD ayuv);
