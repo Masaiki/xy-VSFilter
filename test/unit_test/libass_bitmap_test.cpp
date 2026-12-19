@@ -9,6 +9,7 @@
 
 #include "xy_malloc.h"
 #include "xy_bitmap.h"
+#include "libass_compositor.h"
 
 namespace
 {
@@ -93,10 +94,7 @@ namespace
         {
             ass_set_storage_size(subtitle_->m_ass_context.m_renderer.get(), kFrameSize.cx, kFrameSize.cy);
             ass_set_frame_size(subtitle_->m_ass_context.m_renderer.get(), kFrameSize.cx, kFrameSize.cy);
-            int changed = 0;
-            ASS_Image *images = ass_render_frame(subtitle_->m_ass_context.m_renderer.get(),
-                                                 subtitle_->m_ass_context.m_track.get(),
-                                                 time / 10000, &changed);
+            ASS_Image *images = subtitle_->m_ass_context.RenderImages(time / 10000);
             int count = 0;
             for (ASS_Image *image = images; image; image = image->next)
                 ++count;
@@ -107,10 +105,7 @@ namespace
         {
             ass_set_storage_size(subtitle_->m_ass_context.m_renderer.get(), kFrameSize.cx, kFrameSize.cy);
             ass_set_frame_size(subtitle_->m_ass_context.m_renderer.get(), kFrameSize.cx, kFrameSize.cy);
-            int changed = 0;
-            ASS_Image *images = ass_render_frame(subtitle_->m_ass_context.m_renderer.get(),
-                                                 subtitle_->m_ass_context.m_track.get(),
-                                                 time / 10000, &changed);
+            ASS_Image *images = subtitle_->m_ass_context.RenderImages(time / 10000);
             if (!images) {
                 ADD_FAILURE() << "libass returned no images";
                 return RECT{};
@@ -130,9 +125,6 @@ namespace
         CComPtr<IXySubRenderFrame> Render(REFERENCE_TIME time, int spd_type, int max_bitmap_count)
         {
             EXPECT_HRESULT_SUCCEEDED(subtitle_->SetMaxBitmapCount(max_bitmap_count));
-            // Render each requested format instead of reusing libass's cached frame from a
-            // preceding call at the same timestamp.
-            subtitle_->m_last_frame = NULL;
             CComPtr<IXySubRenderFrame> frame;
             EXPECT_HRESULT_SUCCEEDED(subtitle_->RenderEx(&frame, spd_type, kFrameRect, kFrameRect,
                                                          kFrameSize, time, kFps));
@@ -357,11 +349,11 @@ TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
     first.bitmap = mask;
     ASS_Image last = first;
     first.next = &last;
-    AssBitmapCache cache;
+    LibassCompositor compositor;
     auto render = [&](int w, int h) {
         last.dst_x = w - 2;
         last.dst_y = h - 2;
-        CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&first, cfg, 1, cache);
+        CComPtr<IXySubRenderFrame> frame = compositor.Composite(&first, cfg, 1);
         EXPECT_EQ(1, BitmapCount(frame));
     };
 
@@ -378,7 +370,7 @@ TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
 {
     for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
         const XySubRenderFrameConfig cfg(space, kFrameRect, kFrameRect);
-        AssBitmapCache cache;
+        LibassCompositor compositor;
         BYTE coverage[44];
         ASS_Image tile = {};
         tile.bitmap = coverage;
@@ -388,9 +380,9 @@ TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
         for (int i = 0; i < 3; ++i) {
             memset(coverage, i == 2 ? 0 : 255, sizeof(coverage));
             coverage[23] = 128;
-            CComPtr<IXySubRenderFrame> frame = CompositeLibassImages(&tile, cfg, 8, cache);
-            AssBitmapCache cold;
-            CComPtr<IXySubRenderFrame> cleared = CompositeLibassImages(&tile, cfg, 1, cold);
+            CComPtr<IXySubRenderFrame> frame = compositor.Composite(&tile, cfg, 8);
+            LibassCompositor cold;
+            CComPtr<IXySubRenderFrame> cleared = cold.Composite(&tile, cfg, 1);
             ExpectPixelEquivalent(cleared, frame, "packed");
         }
     }
@@ -407,11 +399,25 @@ TEST_F(LibassBitmapTest, ReusedCanvasesPreserveHeldFramesAndClearOldPixels)
             Render(25000000, format.spd_type, limit);
             EXPECT_EQ(original.bytes, FlattenFrame(held).bytes);
             auto next = Render(35000000, format.spd_type, limit);
-            int changed = 0;
-            auto images = subtitle_->m_ass_context.RenderFrame(3500, &changed);
+            auto images = subtitle_->m_ass_context.RenderImages(3500);
             EXPECT_EQ(CompositeReference(images, format.color_space).bytes, FlattenFrame(next).bytes);
         }
     }
+}
+
+TEST_F(LibassBitmapTest, RawImageChangeInvalidatesPreviouslyCompositedFrame)
+{
+    auto held = Render(25000000, MSP_RGBA, 16);
+    ASSERT_TRUE(held != nullptr);
+    ASSERT_GT(BitmapCount(held), 1);
+    const auto original = FlattenFrame(held).bytes;
+
+    // A raw image request also advances libass's internal change detector.
+    ASSERT_TRUE(subtitle_->m_ass_context.RenderImages(7000) == nullptr);
+    auto empty = Render(70000000, MSP_RGBA, 16);
+    ASSERT_TRUE(empty != nullptr);
+    EXPECT_EQ(0, BitmapCount(empty));
+    EXPECT_EQ(original, FlattenFrame(held).bytes);
 }
 
 TEST_F(LibassBitmapTest, CachedOutputTracksFormatBitmapLimitAndRewind)
@@ -455,10 +461,7 @@ TEST_F(LibassBitmapTest, CompositeMatchesScalarReference)
         CComPtr<IXySubRenderFrame> frame = Render(time, format.spd_type, 1);
         const Canvas actual = FlattenFrame(frame);
 
-        int changed = 0;
-        ASS_Image *images = ass_render_frame(subtitle_->m_ass_context.m_renderer.get(),
-                                             subtitle_->m_ass_context.m_track.get(),
-                                             time / 10000, &changed);
+        ASS_Image *images = subtitle_->m_ass_context.RenderImages(time / 10000);
         ASSERT_TRUE(images != NULL);
         const Canvas expected = CompositeReference(images, format.color_space);
 
@@ -690,7 +693,6 @@ TEST(LibassBitmapScalingTest, ManyDisconnectedTilesCollapseCleanlyViaSpatialPrec
     const REFERENCE_TIME time = 10000000;
     auto render_with_limit = [&](int limit) {
         EXPECT_HRESULT_SUCCEEDED(subtitle->SetMaxBitmapCount(limit));
-        subtitle->m_last_frame = NULL;
         CComPtr<IXySubRenderFrame> frame;
         EXPECT_HRESULT_SUCCEEDED(subtitle->RenderEx(&frame, MSP_RGBA, kFrameRect, kFrameRect,
                                                     kFrameSize, time, kFps));
@@ -759,7 +761,6 @@ TEST(LibassBitmapScalingTest, SweepLineHandlesNestedTallAndDisconnectedTiles)
     const REFERENCE_TIME time = 10000000;
     auto render_with_limit = [&](int limit) {
         EXPECT_HRESULT_SUCCEEDED(subtitle->SetMaxBitmapCount(limit));
-        subtitle->m_last_frame = NULL;
         CComPtr<IXySubRenderFrame> frame;
         EXPECT_HRESULT_SUCCEEDED(subtitle->RenderEx(&frame, MSP_RGBA, frame_rect, frame_rect,
                                                     frame_size, time, kFps));

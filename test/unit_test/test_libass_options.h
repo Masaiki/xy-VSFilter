@@ -161,7 +161,7 @@ void OpenOptionsScript(CRenderedTextSubtitle& renderer)
 ASS_Image* RenderOptionsFrame(ASS_Context& context, int time)
 {
     ass_set_frame_size(context.m_renderer.get(), 640, 360);
-    return context.RenderFrame(time, nullptr);
+    return context.RenderImages(time);
 }
 }
 

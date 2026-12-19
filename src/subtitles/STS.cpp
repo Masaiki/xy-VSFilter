@@ -2541,7 +2541,6 @@ bool CSimpleTextSubtitle::SetDefaultStyle(STSStyle& s)
     }
     if (m_ass_context.m_options.style_override == LIBASS_STYLE_OVERRIDE_FORCE) {
         m_ass_context.ApplyDefaultStyle();
-        m_last_frame.Release();
     }
     return true;
 }
@@ -2942,7 +2941,6 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
 {
     Empty();
     m_ass_context.UnloadASS();
-    m_last_frame.Release();
 
     CWebTextFile f(CTextFile::UTF8);
     if(!f.Open(fn)) return(false);

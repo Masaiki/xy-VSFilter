@@ -194,6 +194,7 @@ void ASS_Context::ApplyDefaultStyle()
     style.Blur = sts.fGaussianBlur;
 #endif
     ass_set_selective_style_override(m_renderer.get(), &style);
+    m_last_frame.Release();
 }
 
 void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
@@ -231,6 +232,7 @@ void ASS_Context::SetExtraStyleOverrides(std::vector<CStringA> extra)
 
 void ASS_Context::ConfigureRendering()
 {
+    m_last_frame.Release();
     ConfigureRenderer(m_renderer.get(), m_options);
     ApplyDefaultStyle();
 
@@ -303,7 +305,7 @@ bool ASS_Context::BuildTrack()
     m_renderer = std::move(renderer);
     m_ass = std::move(library);
     ConfigureRendering();
-    m_assfontloaded = !m_packets;
+    m_fonts_loaded = !m_packets;
     m_assloaded = true;
     return true;
 }
@@ -318,7 +320,8 @@ bool ASS_Context::LoadASSFile(CString path)
     return m_source && BuildTrack();
 }
 
-bool ASS_Context::LoadASSTrack(char* data, int size, std::vector<AssPacket>& packets)
+bool ASS_Context::LoadASSTrack(char* data, int size, std::vector<AssPacket>& packets,
+    IPin* pin, IFilterGraph* graph)
 {
     UnloadASS();
     if (size < 0 || (size && !data)) return false;
@@ -326,6 +329,8 @@ bool ASS_Context::LoadASSTrack(char* data, int size, std::vector<AssPacket>& pac
     if (size) memcpy(m_source.get(), data, size);
     m_source_size = size;
     m_packets = &packets;
+    m_pin = pin;
+    m_graph = graph;
     return BuildTrack();
 }
 
@@ -337,15 +342,19 @@ void ASS_Context::ProcessChunk(const AssPacket& packet)
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
+    m_last_frame.Release();
 }
 
-ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
+ASS_Image* ASS_Context::RenderImages(long long time_ms)
 {
     const int count = m_track->n_events;
-    ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
+    int changed = 0;
+    ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time_ms, &changed);
+    // Even a raw image query consumes libass's change notification.
+    if (changed) m_last_frame.Release();
     if (m_packets && m_track->n_events < count) {
         // Mirror libass's strict deadline, including its rounding to milliseconds.
-        const auto deadline = time - static_cast<long long>(m_options.prune_delay * 1000.0);
+        const auto deadline = time_ms - static_cast<long long>(m_options.prune_delay * 1000.0);
         auto& packets = *m_packets;
         packets.erase(std::remove_if(packets.begin(), packets.end(), [deadline](const AssPacket& p) {
             return p.StartMs() + p.DurationMs() < deadline;
@@ -354,10 +363,44 @@ ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
     return image;
 }
 
+void ASS_Context::SetMaxBitmapCount(int limit)
+{
+    limit = (std::max)(1, limit);
+    if (m_max_bitmap_count == limit) return;
+    m_max_bitmap_count = limit;
+    m_last_frame.Release();
+}
+
+void ASS_Context::ResetFrameCache()
+{
+    m_last_frame.Release();
+    m_compositor = {};
+}
+
+HRESULT ASS_Context::RenderSubtitleFrame(IXySubRenderFrame** output, long long time_ms,
+    const SIZE& storage, const XySubRenderFrameConfig& config)
+{
+    if (!m_fonts_loaded) LoadASSFont();
+    ass_set_storage_size(m_renderer.get(), storage.cx, storage.cy);
+    ass_set_frame_size(m_renderer.get(), config.output_rect.Width(), config.output_rect.Height());
+
+    const ASS_Image* images = RenderImages(time_ms);
+    // libass tracks its images, not the consumer's geometry or color conversion.
+    if (!m_last_frame || m_last_storage != storage || !(m_last_config == config)) {
+        m_last_frame = m_compositor.Composite(images, config, m_max_bitmap_count);
+        m_last_config = config;
+        m_last_storage = storage;
+    }
+    return m_last_frame.CopyTo(output);
+}
+
 void ASS_Context::UnloadASS()
 {
     m_assloaded = false;
-    m_assfontloaded = false;
+    ResetFrameCache();
+    m_fonts_loaded = false;
+    m_pin = nullptr;
+    m_graph = nullptr;
     m_source.reset();
     m_packets = nullptr;
     m_extra_style_overrides.clear();
@@ -369,18 +412,16 @@ void ASS_Context::UnloadASS()
 #include <DSMPropertyBag.h>
 #include <comdef.h>
 
-void ASS_Context::LoadASSFont(IPin *pPin, IFilterGraph *pGraph)
+void ASS_Context::LoadASSFont()
 {
-    if (!m_options.use_embedded_fonts) {
-        m_assfontloaded = true;
-        return;
-    }
+    m_fonts_loaded = true;
+    if (!m_options.use_embedded_fonts || !m_graph || !m_pin) return;
 
     // Try to load fonts in the container
     CComPtr<IAMGraphStreams> graphStreams;
     CComPtr<IDSMResourceBag> bag;
-    if (SUCCEEDED(pGraph->QueryInterface(IID_PPV_ARGS(&graphStreams))) &&
-        SUCCEEDED(graphStreams->FindUpstreamInterface(pPin, IID_PPV_ARGS(&bag), AM_INTF_SEARCH_FILTER)))
+    if (SUCCEEDED(m_graph->QueryInterface(IID_PPV_ARGS(&graphStreams))) &&
+        SUCCEEDED(graphStreams->FindUpstreamInterface(m_pin, IID_PPV_ARGS(&bag), AM_INTF_SEARCH_FILTER)))
     {
         for (DWORD i = 0; i < bag->ResGetCount(); ++i)
         {

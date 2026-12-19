@@ -1,6 +1,7 @@
 #pragma once
 #include <ass/ass.h>
 #include "LibassRenderOptions.h"
+#include "libass_compositor.h"
 #include <memory>
 #include <vector>
 
@@ -36,7 +37,6 @@ struct ASS_Context
 {
     explicit ASS_Context(STSStyle& default_style);
     bool m_assloaded = false;
-    bool m_assfontloaded = false;
     LibassRenderOptions m_options;
     std::unique_ptr<ASS_Library, ASS_LibraryDeleter> m_ass;
     std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> m_renderer;
@@ -45,11 +45,15 @@ struct ASS_Context
     void ApplyDefaultStyle();
     void SetExtraStyleOverrides(std::vector<CStringA> extra);
     bool LoadASSFile(CString path);
-    bool LoadASSTrack(char *data, int size, std::vector<AssPacket>& packets);
+    bool LoadASSTrack(char* data, int size, std::vector<AssPacket>& packets,
+        IPin* pin = nullptr, IFilterGraph* graph = nullptr);
     void ProcessChunk(const AssPacket& packet);
     void FlushEvents();
-    ASS_Image* RenderFrame(long long time, int* changed);
-    void LoadASSFont(IPin *pPin, IFilterGraph *pGraph);
+    ASS_Image* RenderImages(long long time_ms);
+    void SetMaxBitmapCount(int limit);
+    void ResetFrameCache();
+    HRESULT RenderSubtitleFrame(IXySubRenderFrame** output, long long time_ms,
+        const SIZE& storage, const XySubRenderFrameConfig& config);
     void UnloadASS();
     // Valid until the track is replaced or unloaded. Style changes reuse these bytes.
     const char* FileSource(size_t& size) const
@@ -66,6 +70,18 @@ private:
     // Non-null only for an embedded track. The subtitle owns the packet list.
     std::vector<AssPacket>* m_packets = nullptr;
     std::vector<CStringA> m_extra_style_overrides;
+
+    // Borrowed from the input connection. Track rebuilds need the same fonts.
+    IPin* m_pin = nullptr;
+    IFilterGraph* m_graph = nullptr;
+    bool m_fonts_loaded = false;
+    void LoadASSFont();
+
+    LibassCompositor m_compositor;
+    CComPtr<IXySubRenderFrame> m_last_frame;
+    XySubRenderFrameConfig m_last_config{};
+    CSize m_last_storage{0, 0};
+    int m_max_bitmap_count = INT_MAX;
 
     bool BuildTrack();
     void ConfigureRendering();

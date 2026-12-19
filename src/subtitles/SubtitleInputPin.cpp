@@ -513,15 +513,14 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 pRTS->Open(mt1.pbFormat + dwOffset, mt1.cbFormat - dwOffset, DEFAULT_CHARSET, pRTS->m_name);
             }
 
-            pRTS->m_pPin = pReceivePin;
-            pRTS->m_pGraph = GetGraphFromFilter(m_pFilter);
             if (mt.subtype != MEDIASUBTYPE_UTF8) {
                 if (m_csri_loader) {
                     pRTS->m_csri_context.m_loader = m_csri_loader;
                 }
                 char* header = hasSubtitleHeader ? reinterpret_cast<char*>(mt.Format() + codecPrivateOffset) : nullptr;
                 const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - codecPrivateOffset) : 0;
-                pRTS->OpenEmbeddedAss(header, length, mt.subtype == MEDIASUBTYPE_ASS2);
+                pRTS->OpenEmbeddedAss(header, length, mt.subtype == MEDIASUBTYPE_ASS2,
+                    pReceivePin, GetGraphFromFilter(m_pFilter));
                 if (!hasSubtitleHeader) {
                     XY_LOG_WARN(L"Invalid ASS/SSA subtitle header for '" << pRTS->m_name.GetString() << L"'");
                 }

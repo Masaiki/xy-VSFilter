@@ -323,15 +323,12 @@ protected:
     std::vector<AssPacket> m_ass_packets;
 
 public:
-    IPin* m_pPin;
-    IFilterGraph *m_pGraph;
     ASS_Context m_ass_context{m_defaultStyle};
     CSRI_Context m_csri_context;
     SubtitleRenderBackend m_render_backend;
     TextRendererMode m_text_renderer_mode;
     VsFilterCompatibilityMode m_vsfilter_compatibility_mode;
     std::map<CStringW, STSStyle> m_original_styles;
-    CComPtr<IXySubRenderFrame> m_last_frame;
 };
 
 extern BYTE   CharSetList[];
