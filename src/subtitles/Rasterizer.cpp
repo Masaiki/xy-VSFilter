@@ -29,6 +29,7 @@
 #include "xy_logger.h"
 #include <boost/flyweight/key_value.hpp>
 #include "xy_bitmap.h"
+#include "subtitle_blend.h"
 #include "xy_widen_region.h"
 
 #ifndef _MAX	/* avoid collision with common (nonconforming) macros */
@@ -1411,261 +1412,7 @@ bool Rasterizer::BeBlur( const Overlay& input_overlay, float be_strength,
 
 ///////////////////////////////////////////////////////////////////////////
 
-static __forceinline void   pixmix_c   (DWORD *dst, DWORD color, DWORD alpha);
-static __forceinline void   pixmix_sse2(DWORD *dst, DWORD color, DWORD alpha);
-
-static __forceinline void pixmix_c(DWORD *dst, DWORD color, DWORD alpha)
-{
-    int a = alpha;
-    // Make sure both a and ia are in range 1..256 for the >>8 operations below to be correct
-    int ia = 256-a;
-    a+=1;
-    *dst = ((((*dst&0x00ff00ff)*ia + (color&0x00ff00ff)*a)&0xff00ff00)>>8)
-           | ((((*dst&0x0000ff00)*ia + (color&0x0000ff00)*a)&0x00ff0000)>>8)
-           | ((((*dst>>8)&0x00ff0000)*ia)&0xff000000);
-}
-
-static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha)
-{
-    //    alpha = (((alpha) * (color>>24)) >> 6) & 0xff;
-    color &= 0xffffff;
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((alpha+1) << 16) | (0x100 - alpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
-}
-
-///////////////////////////////////////////////////////////////////////////
-
-static __forceinline void pixmix2(DWORD *dst, DWORD color, DWORD shapealpha, DWORD clipalpha)
-{
-    int a = (((shapealpha)*(clipalpha)*(color>>24))>>12)&0xff;
-    int ia = 256-a;
-    a+=1;
-    *dst = ((((*dst&0x00ff00ff)*ia + (color&0x00ff00ff)*a)&0xff00ff00)>>8)
-           | ((((*dst&0x0000ff00)*ia + (color&0x0000ff00)*a)&0x00ff0000)>>8)
-           | ((((*dst>>8)&0x00ff0000)*ia)&0xff000000);
-}
-
-#include <xmmintrin.h>
-#include <emmintrin.h>
-
-static __forceinline void pixmix2_sse2(DWORD* dst, DWORD color, DWORD shapealpha, DWORD clipalpha)
-{
-    int alpha = (((shapealpha)*(clipalpha)*(color>>24))>>12)&0xff;
-    color &= 0xffffff;
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((alpha+1) << 16) | (0x100 - alpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
-}
-
-///////////////////////////////////////////////////////////////////////////
-
-static __forceinline void  packed_pix_mix_c   (BYTE* dst, const BYTE* alpha, int w, DWORD color);
-static __forceinline void  packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int w, DWORD color);
-
-static __forceinline void packed_pix_mix_c(BYTE* dst, const BYTE* alpha, int w, DWORD color)
-{
-    DWORD * dst_w = (DWORD *)dst;
-    for(int wt=0; wt<w; ++wt)
-        pixmix_c(&dst_w[wt], color, alpha[wt]);
-}
-
-static __forceinline __m128i packed_pix_mix_sse2(const __m128i& dst, 
-    const __m128i& c_r, const __m128i& c_g, const __m128i& c_b, const __m128i& a)
-{
-    __m128i d_a, d_r, d_g, d_b;
-
-    d_a = _mm_srli_epi32(dst, 24);
-
-    d_r = _mm_slli_epi32(dst, 8);
-    d_r = _mm_srli_epi32(d_r, 24);
-
-    d_g = _mm_slli_epi32(dst, 16);
-    d_g = _mm_srli_epi32(d_g, 24);
-
-    d_b = _mm_slli_epi32(dst, 24);
-    d_b = _mm_srli_epi32(d_b, 24);
-
-    //d_a = _mm_or_si128(d_a, c_a);
-    d_r = _mm_or_si128(d_r, c_r);
-    d_g = _mm_or_si128(d_g, c_g);
-    d_b = _mm_or_si128(d_b, c_b);
-
-    d_a = _mm_mullo_epi16(d_a, a);
-    d_r = _mm_madd_epi16(d_r, a);
-    d_g = _mm_madd_epi16(d_g, a);
-    d_b = _mm_madd_epi16(d_b, a);
-
-    d_a = _mm_srli_epi32(d_a, 8);
-    d_r = _mm_srli_epi32(d_r, 8);
-    d_g = _mm_srli_epi32(d_g, 8);
-    d_b = _mm_srli_epi32(d_b, 8);
-    
-    d_a = _mm_slli_epi32(d_a, 24);
-    d_r = _mm_slli_epi32(d_r, 16);
-    d_g = _mm_slli_epi32(d_g, 8);
-    
-    d_b = _mm_or_si128(d_b, d_g);
-    d_b = _mm_or_si128(d_b, d_r);
-    return _mm_or_si128(d_b, d_a);
-}
-
-static __forceinline void packed_pix_mix_sse2(BYTE* dst, const BYTE* alpha, int w, DWORD color)
-{
-    if (w <= 0)
-        return;
-
-    __m128i c_r = _mm_set1_epi32( (color & 0xFF0000) );
-    __m128i c_g = _mm_set1_epi32( (color & 0xFF00)<<8 );
-    __m128i c_b = _mm_set1_epi32( (color & 0xFF)<<16 );
-
-    __m128i zero = _mm_setzero_si128();
-
-    __m128i ones = _mm_set1_epi16(0x1);
-    const __m128i all_ones = _mm_cmpeq_epi32(zero, zero);
-
-    const BYTE *alpha_end0 = alpha + (w&~15);
-    const BYTE *alpha_end4 = alpha + (w&~3);
-    const BYTE *alpha_end = alpha + w;
-    for ( ; alpha<alpha_end0; alpha+=16, dst+=16*4 )
-    {
-        __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(alpha));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) == 0xFFFF)
-            continue;
-
-        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
-        __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
-        __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
-        __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+48));
-
-        __m128i ra = _mm_xor_si128(all_ones, a);
-        __m128i a1 = _mm_unpacklo_epi8(ra, a);
-        __m128i a2 = _mm_unpackhi_epi8(a1, zero);
-        a1 = _mm_unpacklo_epi8(a1, zero);
-        a1 = _mm_add_epi16(a1, ones);
-        a2 = _mm_add_epi16(a2, ones);
-
-        __m128i a3 = _mm_unpackhi_epi8(ra, a);
-        __m128i a4 = _mm_unpackhi_epi8(a3,zero);
-        a3 = _mm_unpacklo_epi8(a3,zero);
-        a3 = _mm_add_epi16(a3, ones);
-        a4 = _mm_add_epi16(a4, ones);
-
-        d1 = packed_pix_mix_sse2(d1, c_r, c_g, c_b, a1);
-        d2 = packed_pix_mix_sse2(d2, c_r, c_g, c_b, a2);
-        d3 = packed_pix_mix_sse2(d3, c_r, c_g, c_b, a3);
-        d4 = packed_pix_mix_sse2(d4, c_r, c_g, c_b, a4);
-
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), d1);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+16), d2);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+32), d3);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+48), d4);
-    }
-    for ( ; alpha<alpha_end4; alpha+=4, dst+=4*4 )
-    {
-        const uint32_t raw4 = *reinterpret_cast<const uint32_t*>(alpha);
-        if (raw4 == 0)
-            continue;
-        __m128i a = _mm_cvtsi32_si128(static_cast<int>(raw4));
-        __m128i ra = _mm_xor_si128(all_ones, a);
-        __m128i a1 = _mm_unpacklo_epi8(ra, a);
-        a1 = _mm_unpacklo_epi8(a1, zero);
-        a1 = _mm_add_epi16(a1, ones);
-        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
-        d1 = packed_pix_mix_sse2(d1, c_r, c_g, c_b, a1);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), d1);
-    }
-    DWORD * dst_w = reinterpret_cast<DWORD*>(dst);
-    for ( ; alpha<alpha_end; alpha++, dst_w++ )
-    {
-        if (*alpha == 0)
-            continue;
-        pixmix_sse2(dst_w, color, *alpha);
-    }
-}
-
-static __forceinline void  packed_pix_mix_c              (BYTE* dst, BYTE alpha, int w, DWORD color);
-static __forceinline void  packed_pix_mix_sse2           (BYTE* dst, BYTE alpha, int w, DWORD color);
-
-static __forceinline void  packed_pix_mix_c              (BYTE* dst, BYTE alpha, int w, DWORD color)
-{
-    const BYTE *dst_end = dst + 4*w;
-    for ( ; dst<dst_end; dst+=4 )
-    {
-        pixmix_c(reinterpret_cast<DWORD*>(dst), color, alpha);
-    }
-}
-
-static __forceinline void packed_pix_mix_sse2(BYTE* dst, BYTE alpha, int w, DWORD color)
-{
-    __m128i c_r = _mm_set1_epi32( (color & 0xFF0000) );
-    __m128i c_g = _mm_set1_epi32( (color & 0xFF00)<<8 );
-    __m128i c_b = _mm_set1_epi32( (color & 0xFF)<<16 );
-    __m128i a = _mm_set1_epi32(((alpha+1) << 16) | (0x100 - alpha));
-
-    __m128i zero = _mm_setzero_si128();
-
-    __m128i ones = _mm_set1_epi16(0x1);
-
-    const BYTE *dst_end0 = dst + ((4*w)&~63);
-    const BYTE *dst_end = dst + 4*w;
-    for ( ; dst<dst_end0; dst+=16*4 )
-    {
-        __m128i d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
-        __m128i d2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+16));
-        __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+32));
-        __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst+48));
-
-        d1 = packed_pix_mix_sse2(d1, c_r, c_g, c_b, a);
-        d2 = packed_pix_mix_sse2(d2, c_r, c_g, c_b, a);
-        d3 = packed_pix_mix_sse2(d3, c_r, c_g, c_b, a);
-        d4 = packed_pix_mix_sse2(d4, c_r, c_g, c_b, a);
-
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), d1);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+16), d2);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+32), d3);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst+48), d4);
-    }
-    for ( ; dst<dst_end; dst+=4 )
-    {
-        pixmix_sse2(reinterpret_cast<DWORD*>(dst), color, alpha);
-    }
-}
-
-///////////////////////////////////////////////////////////////////////////
-
 #include <mmintrin.h>
-
-// Calculate a - b clamping to 0 instead of underflowing
-static __forceinline DWORD safe_subtract(DWORD a, DWORD b)
-{
-#ifndef _WIN64
-    __m64 ap = _mm_cvtsi32_si64(a);
-    __m64 bp = _mm_cvtsi32_si64(b);
-    __m64 rp = _mm_subs_pu16(ap, bp);
-    DWORD r = (DWORD)_mm_cvtsi64_si32(rp);
-    _mm_empty();
-    return r;
-#else
-    return (b > a) ? 0 : a - b;
-#endif
-}
-
-///////////////////////////////////////////////////////////////////////////
 
 static __forceinline void packed_pix_add_c(BYTE* dst, const BYTE* alpha, int w, DWORD color)
 {
@@ -1786,201 +1533,6 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
 
 ///////////////////////////////////////////////////////////////////////////
 
-typedef void (*AlphaBlt8bppFunc)(byte* pY, const byte* am, const byte Y, int h, int w, int src_stride, int dst_stride);
-void           AlphaBlt8bppC    (byte* pY, const byte* am, const byte Y, int h, int w, int src_stride, int dst_stride);
-void           AlphaBlt8bppSse2 (byte* pY, const byte* am, const byte Y, int h, int w, int src_stride, int dst_stride);
-
-void AlphaBlt8bppC(byte* pY,
-    const byte* pAlphaMask, 
-    const byte Y, 
-    int h, int w, int src_stride, int dst_stride)
-{
-    for( ; h>0; h--, pAlphaMask += src_stride, pY += dst_stride )
-    {
-        const BYTE* sa = pAlphaMask;
-        BYTE* dy = pY;
-        const BYTE* dy_end = pY + w;
-
-        for(;dy < dy_end; sa++, dy++)
-        {
-            *dy = (*dy * (256 - *sa)+ Y*(*sa+1))>>8;
-        }
-    }
-}
-
-/***
- * No aligned requirement
- * 
- **/
-void AlphaBlt8bppSse2(byte* pY,
-    const byte* pAlphaMask, 
-    const byte Y, 
-    int h, int w, int src_stride, int dst_stride)
-{   
-    __m128i zero = _mm_setzero_si128();
-    __m128i s = _mm_set1_epi16(Y);               //s = c  0  c  0  c  0  c  0  c  0  c  0  c  0  c  0    
-
-    __m128i ones = _mm_cmpeq_epi32(zero, zero);
-    ones = _mm_srli_epi16(ones, 15);
-    ones = _mm_slli_epi16(ones, 8);
-
-    if( w>16 )//IMPORTANT! The result of the following code is undefined with w<15.
-    {
-        for( ; h>0; h--, pAlphaMask += src_stride, pY += dst_stride )
-        {
-            const BYTE* sa = pAlphaMask;      
-            BYTE* dy = pY;
-            const BYTE* dy_first_mod16 = reinterpret_cast<BYTE*>((reinterpret_cast<intptr_t>(pY)+15)&~15);  //IMPORTANT! w must >= 15
-            const BYTE* dy_end_mod16 = reinterpret_cast<BYTE*>(reinterpret_cast<intptr_t>(pY+w)&~15);
-            const BYTE* dy_end = pY + w;   
-
-            for(;dy < dy_first_mod16; sa++, dy++)
-            {
-                *dy = (*dy * (256 - *sa)+ Y*(*sa+1))>>8;
-            }
-            for(; dy < dy_end_mod16; sa+=8, dy+=16)
-            {
-                const __m128i a16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sa));
-                if (_mm_movemask_epi8(_mm_cmpeq_epi8(a16, zero)) == 0xFFFF)
-                {
-                    sa += 8;
-                    continue;
-                }
-                __m128i a = a16;
-
-                //Y
-                __m128i d = _mm_load_si128((__m128i*)dy);
-
-                a = _mm_unpacklo_epi8(a,zero);               //a= a0 0  a1 0  a2 0  a3 0  a4 0  a5 0  a6 0  a7 0
-                __m128i ia = _mm_sub_epi16(ones,a);         //ia   = 256-a0 ... 256-a7
-
-                __m128i dl = _mm_unpacklo_epi8(d,zero);               //d    = b0 0  b1 0  b2 0  b3 0  b4 0  b5 0  b6 0  b7 0 
-                __m128i sl = _mm_mullo_epi16(s,a);            //sl   = c0*a0  c1*a1  ... c7*a7
-                sl = _mm_add_epi16(sl,s);
-
-                dl = _mm_mullo_epi16(dl,ia);                   //d    = b0*~a0 b1*~a1 ... b7*~a7
-
-                dl = _mm_add_epi16(dl,sl);                     //d   = (256-a)*d + s + a*s
-                dl = _mm_srli_epi16(dl,8);                    //d   = d>>8
-
-                sa += 8;
-                a = _mm_loadl_epi64((__m128i*)sa);
-
-                a = _mm_unpacklo_epi8(a,zero);
-                ia = _mm_sub_epi16(ones,a);
-
-                d = _mm_unpackhi_epi8(d,zero);
-                sl = _mm_mullo_epi16(s,a);
-                sl = _mm_add_epi16(sl,s);
-
-                d = _mm_mullo_epi16(d,ia);
-                d = _mm_add_epi16(d,sl);
-                d = _mm_srli_epi16(d, 8);
-
-                dl = _mm_packus_epi16(dl,d);
-
-                _mm_store_si128((__m128i*)dy, dl);
-            }
-            for(;dy < dy_end; sa++, dy++)
-            {
-                *dy = (*dy * (256 - *sa)+ Y*(*sa+1))>>8;
-            }
-        }
-    }
-    else
-    {
-        AlphaBlt8bppC(pY, pAlphaMask, Y, h, w, src_stride, dst_stride);
-    }
-}
-
-typedef 
-void (*AlphaBlt8bppSingleAlphaFunc)(byte* pY, const byte alpha, const byte Y, int h, int w, int dst_stride);
-void   AlphaBlt8bppSingleAlphaC    (byte* pY, const byte alpha, const byte Y, int h, int w, int dst_stride);
-void   AlphaBlt8bppSingleAlphaSse2 (byte* pY, const byte alpha, const byte Y, int h, int w, int dst_stride);
-
-void AlphaBlt8bppSingleAlphaC(byte* pY,
-    const byte alpha, 
-    const byte Y, 
-    int h, int w, int dst_stride)
-{   
-    int yPremul = Y*(alpha+1);
-    int dstAlpha = 0x100 - alpha;
-
-    for( ; h>0; h--, pY += dst_stride )
-    {
-        BYTE* dy = pY;
-        const BYTE* dy_end = pY + w;
-
-        for(;dy < dy_end; dy++)
-        {
-            *dy = (*dy * dstAlpha + yPremul)>>8;
-        }
-    }
-}
-
-/***
- * No aligned requirement
- * 
- **/
-void AlphaBlt8bppSingleAlphaSse2(byte* pY,
-    const byte alpha, 
-    const byte Y, 
-    int h, int w, int dst_stride)
-{   
-    int yPremul = Y*(alpha+1);
-    int dstAlpha = 0x100 - alpha;
-    if( w>32 )//IMPORTANT! The result of the following code is undefined with w<15.
-    {
-        __m128i zero = _mm_setzero_si128();
-        __m128i s = _mm_set1_epi16(yPremul);    //s = c  0  c  0  c  0  c  0  c  0  c  0  c  0  c  0            
-        __m128i ia = _mm_set1_epi16(dstAlpha);
-        for( ; h>0; h--, pY += dst_stride )
-        {   
-            BYTE* dy = pY;
-            const BYTE* dy_first_mod16 = reinterpret_cast<BYTE*>((reinterpret_cast<intptr_t>(pY)+15)&~15);  //IMPORTANT! w must >= 15
-            const BYTE* dy_end_mod16 = reinterpret_cast<BYTE*>(reinterpret_cast<intptr_t>(pY+w)&~15);
-            const BYTE* dy_end = pY + w;   
-
-            for(;dy < dy_first_mod16; dy++)
-            {
-                *dy = (*dy * dstAlpha + yPremul)>>8;
-            }
-            for(; dy < dy_end_mod16; dy+=16)
-            {
-                //Y
-                __m128i d = _mm_load_si128(reinterpret_cast<const __m128i*>(dy));
-                __m128i dl = _mm_unpacklo_epi8(d,zero);        //d    = b0 0  b1 0  b2 0  b3 0  b4 0  b5 0  b6 0  b7 0                 
-
-                dl = _mm_mullo_epi16(dl,ia);                   //d    = b0*~a0 b1*~a1 ... b7*~a7
-                dl = _mm_adds_epu16(dl,s);                     //d   = d + s
-                dl = _mm_srli_epi16(dl, 8);                    //d   = d>>8
-                
-                d = _mm_unpackhi_epi8(d,zero);                
-                d = _mm_mullo_epi16(d,ia);
-                d = _mm_adds_epu16(d,s);
-                d = _mm_srli_epi16(d, 8);
-
-                dl = _mm_packus_epi16(dl,d);
-                
-                _mm_store_si128(reinterpret_cast<__m128i*>(dy), dl);
-            }
-            for(;dy < dy_end; dy++)
-            {
-                *dy = (*dy * dstAlpha + yPremul)>>8;
-            }
-        }
-    }
-    else
-    {
-        AlphaBlt8bppSingleAlphaC(pY, alpha, Y, h, w, dst_stride);
-    }
-}
-
-///////////////////////////////////////////////////////////////////////////
-
-// For CPUID usage in Rasterizer::Draw
-#include "../dsutil/vd.h"
-
 static void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy, tSpanBuffer& temp)
 {
     temp.clear();
@@ -2095,22 +1647,13 @@ CRect Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip
             int shape = coverage[src];
             if (!body) shape -= overlay.mBody.get()[src];
             if (shape <= 0) continue;
-            int alpha = (shape * (color >> 24) + 32) >> 6;
-            if (target.type == XyBitmap::PACK)
-            {
-                pixmix_c(reinterpret_cast<DWORD*>(target.plans[0] + dst) + x - target.x, color, alpha);
-            }
-            else
-            {
-                int off = dst + x - target.x;
-                int ia = 256 - alpha;
-                target.plans[0][off] = (target.plans[0][off] * ia) >> 8;
-                for (int i = 1; i < 4; ++i)
-                {
-                    int component = (color >> (8 * (3 - i))) & 255;
-                    BYTE& pixel = target.plans[i][off];
-                    pixel = (pixel * ia + component * (alpha + 1)) >> 8;
-                }
+            const BYTE alpha = static_cast<BYTE>((shape * (color >> 24) + 32) >> 6);
+            if (target.type == XyBitmap::PACK) {
+                SubtitleBlend::PackedPixel(target.plans[0] + dst + 4 * (x - target.x), color, alpha);
+            } else {
+                const int off = dst + x - target.x;
+                SubtitleBlend::PlanarPixel(target.plans[0] + off, target.plans[1] + off,
+                    target.plans[2] + off, target.plans[3] + off, color, alpha);
             }
         }
     }
@@ -2287,50 +1830,6 @@ SharedPtrByte Rasterizer::CompositeModAlphaMask(const SharedPtrOverlay& overlay,
 
 ///////////////////////////////////////////////////////////////////////////
 
-void DrawSingleColorPackPix(      DWORD *dst,
-                            const BYTE  *src, 
-                            DWORD        color, 
-                            int          w, 
-                            int          h,
-                            int          src_pitch,
-                            int          dst_pitch)
-{
-    while(h--)
-    {
-        packed_pix_mix_sse2((BYTE*)dst, src, w, color);
-        src += src_pitch;
-        dst = (unsigned long *)((char *)dst + dst_pitch);
-    }
-}
-
-///////////////////////////////////////////////////////////////////////////
-
-void DrawMultiColorPackPix(     DWORD *dst,
-                          const BYTE  *src, 
-                          const DWORD *switchpts, 
-                          int          xo, /*fix me: remove this parameter*/
-                          int          w, 
-                          int          h,
-                          int          src_pitch,
-                          int          dst_pitch)
-{
-    DWORD color = switchpts[0];
-    while(h--)
-    {
-        const DWORD *sw = switchpts;
-        for(int wt=0; wt<w; ++wt)
-        {
-            if(wt+xo >= sw[1]) {while(wt+xo >= sw[1]) sw += 2; color = sw[-2];}
-            pixmix_sse2(&dst[wt], color, src[wt]);
-        }
-        src += src_pitch;
-        dst = (DWORD *)((BYTE *)dst + dst_pitch);
-    }
-}
-
-// 
-// draw overlay[clipRect] to bitmap[0,0,w,h]
-// 
 void Rasterizer::Draw(XyBitmap* bitmap, SharedPtrOverlay overlay, const CRect& clipRect, byte* s_base, 
     int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder)
 {
@@ -2361,123 +1860,47 @@ void Rasterizer::Draw(XyBitmap* bitmap, SharedPtrOverlay overlay, const CRect& c
     // must have enough space to draw into
     ASSERT(x >= bitmap->x && y >= bitmap->y && x+w <= bitmap->x + bitmap->w && y+h <= bitmap->y + bitmap->h );
 
-    bool fSingleColor = (switchpts[1]==0xffffffff);
-    bool PLANAR = (bitmap->type==XyBitmap::PLANNA);
-    int draw_method = 0;
-    if(fSingleColor)
-        draw_method |= DM::SINGLE_COLOR;
-    if(PLANAR)
-        draw_method |= DM::AYUV_PLANAR;
-
-    // draw
-    // Grab the first colour
-    DWORD color = switchpts[0];
-    const byte* s = s_base + overlay->mOverlayPitch*yo + xo;
-    
-    int dst_offset = 0;
-    if (bitmap->type==XyBitmap::PLANNA)
-        dst_offset = bitmap->pitch*(y-bitmap->y) + x - bitmap->x;
-    else
-        dst_offset = bitmap->pitch*(y-bitmap->y) + (x - bitmap->x)*4;
-    unsigned long* dst = (unsigned long*)((BYTE*)bitmap->plans[0] + dst_offset);
-
-    // Every remaining line in the bitmap to be rendered...
-    switch(draw_method)
-    {
-    case   DM::SINGLE_COLOR | 0*DM::AYUV_PLANAR :
-    {
-        DrawSingleColorPackPix(dst, s, color, w, h, overlayPitch, bitmap->pitch);
-    }
-    break;
-    case 0*DM::SINGLE_COLOR | 0*DM::AYUV_PLANAR :
-    {
-        DrawMultiColorPackPix(dst, s, switchpts, xo, w, h, overlayPitch, bitmap->pitch);
-    }
-    break;
-    case   DM::SINGLE_COLOR |   DM::AYUV_PLANAR :
-    {
-        unsigned char* dst_A = bitmap->plans[0] + dst_offset;
-        unsigned char* dst_Y = bitmap->plans[1] + dst_offset;
-        unsigned char* dst_U = bitmap->plans[2] + dst_offset;
-        unsigned char* dst_V = bitmap->plans[3] + dst_offset;
-
-        AlphaBlt8bppSse2(dst_Y, s, ((color)>>16)&0xff, h, w, overlayPitch, bitmap->pitch);
-        AlphaBlt8bppSse2(dst_U, s, ((color)>>8 )&0xff, h, w, overlayPitch, bitmap->pitch);
-        AlphaBlt8bppSse2(dst_V, s, ((color)    )&0xff, h, w, overlayPitch, bitmap->pitch);
-        AlphaBlt8bppSse2(dst_A, s,                  0, h, w, overlayPitch, bitmap->pitch);
-    }
-    break;
-    case 0*DM::SINGLE_COLOR |   DM::AYUV_PLANAR :
-    {
-        unsigned char* dst_A = bitmap->plans[0] + dst_offset;
-        unsigned char* dst_Y = bitmap->plans[1] + dst_offset;
-        unsigned char* dst_U = bitmap->plans[2] + dst_offset;
-        unsigned char* dst_V = bitmap->plans[3] + dst_offset;
-
-        const DWORD *sw = switchpts;
-        int last_x = xo;
-        color = sw[0];
-        while(last_x<w+xo)
-        {
-            int new_x = sw[3] < w+xo ? sw[3] : w+xo;
-            color = sw[0];
-            sw += 2;
-            if( new_x < last_x )
-                continue;
-            AlphaBlt8bppSse2(dst_Y, s + last_x - xo, (color>>16)&0xff, h, new_x-last_x, overlayPitch, bitmap->pitch);
-            AlphaBlt8bppSse2(dst_U, s + last_x - xo, (color>>8 )&0xff, h, new_x-last_x, overlayPitch, bitmap->pitch);
-            AlphaBlt8bppSse2(dst_V, s + last_x - xo, (color    )&0xff, h, new_x-last_x, overlayPitch, bitmap->pitch);
-            AlphaBlt8bppSse2(dst_A, s + last_x - xo,                0, h, new_x-last_x, overlayPitch, bitmap->pitch);
-
-            dst_A += new_x - last_x;
-            dst_Y += new_x - last_x;
-            dst_U += new_x - last_x;
-            dst_V += new_x - last_x;
-            last_x = new_x;
+    // Each color starts at sw[1] and ends at the next switch point.
+    // CompositeAlphaMask already incorporated the corresponding opacity.
+    const bool planar = bitmap->type == XyBitmap::PLANNA;
+    const BYTE* mask = s_base + overlayPitch * yo + xo;
+    const int left = x - bitmap->x;
+    int start = 0;
+    for (const DWORD* sw = switchpts; start < w; sw += 2) {
+        const int end = sw[1] == 0xffffffff || sw[3] >= static_cast<DWORD>(xo + w)
+            ? w : static_cast<int>(sw[3]) - xo;
+        if (end <= start) continue;
+        for (int row = 0; row < h; ++row) {
+            const BYTE* alpha = mask + row * overlayPitch + start;
+            const int offset = (y - bitmap->y + row) * bitmap->pitch;
+            if (planar) {
+                const int pos = offset + left + start;
+                SubtitleBlend::PlanarRow(bitmap->plans[0] + pos, bitmap->plans[1] + pos,
+                    bitmap->plans[2] + pos, bitmap->plans[3] + pos, alpha, end - start, sw[0]);
+            } else {
+                BYTE* dst = bitmap->plans[0] + offset + 4 * (left + start);
+                SubtitleBlend::PackedRow(dst, alpha, end - start, sw[0]);
+            }
         }
+        start = end;
     }
-    break;
-    }
-    return;
 }
 
-void Rasterizer::FillSolidRect(SubPicDesc& spd, int x, int y, int nWidth, int nHeight, DWORD argb)
+void Rasterizer::FillSolidRect(SubPicDesc& spd, int x, int y, int width, int height, DWORD argb)
 {
-    bool AYUV_PLANAR = (spd.type==MSP_AYUV_PLANAR);
-    int draw_method = 0;
-    if(AYUV_PLANAR)
-        draw_method |= DM::AYUV_PLANAR;
-
-    switch (draw_method)
-    {
-    case 0*DM::AYUV_PLANAR :
-    {
-        BYTE *dst = ((BYTE*)spd.bits + spd.pitch * y) + x*4;
-        for (int wy=y; wy<y+nHeight; wy++) {
-            packed_pix_mix_sse2(dst, argb>>24, nWidth, argb);
-            dst += spd.pitch;
+    const BYTE opacity = static_cast<BYTE>(argb >> 24);
+    for (int row = 0; row < height; ++row) {
+        BYTE* dst = static_cast<BYTE*>(spd.bits) + (y + row) * spd.pitch;
+        if (spd.type == MSP_AYUV_PLANAR) {
+            const int plane = spd.pitch * spd.h;
+            dst += x;
+            SubtitleBlend::PlanarRow(dst, dst + plane, dst + 2 * plane, dst + 3 * plane,
+                nullptr, width, argb, opacity);
+        } else {
+            SubtitleBlend::PackedRow(dst + 4 * x, nullptr, width, argb, opacity);
         }
     }
-    break;
-    case   DM::AYUV_PLANAR :
-    {
-        BYTE* dst = reinterpret_cast<BYTE*>(spd.bits) + spd.pitch * y + x;
-        BYTE* dst_A = dst;
-        BYTE* dst_Y = dst_A + spd.pitch*spd.h;
-        BYTE* dst_U = dst_Y + spd.pitch*spd.h;
-        BYTE* dst_V = dst_U + spd.pitch*spd.h;
-        AlphaBlt8bppSingleAlphaSse2(dst_Y, argb>>24, ((argb)>>16)&0xff, nHeight, nWidth, spd.pitch);
-        AlphaBlt8bppSingleAlphaSse2(dst_U, argb>>24, ((argb)>>8)&0xff , nHeight, nWidth, spd.pitch);
-        AlphaBlt8bppSingleAlphaSse2(dst_V, argb>>24, ((argb))&0xff    , nHeight, nWidth, spd.pitch);
-        AlphaBlt8bppSingleAlphaSse2(dst_A, argb>>24,                 0, nHeight, nWidth, spd.pitch);
-    }
-    break;
-    }
 }
-
-///////////////////////////////////////////////////////////////
-
-typedef void (*MixLineFunc)(BYTE* dst, const BYTE* alpha, int w, DWORD color);
 
 typedef void (*DoAdditionDrawFunc)(BYTE* dst, const BYTE* src, DWORD color, int w, int h, int src_pitch, int dst_pitch);
 typedef void (*DoAdditionDrawMultiColorFunc)(      BYTE  *dst, 

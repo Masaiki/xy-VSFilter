@@ -131,6 +131,7 @@
     <ClInclude Include="hdmv_subtitle_provider.h" />
     <ClInclude Include="libass_context.h" />
     <ClInclude Include="libass_compositor.h" />
+    <ClInclude Include="subtitle_blend.h" />
     <ClInclude Include="LibassHinting.h" />
     <ClInclude Include="LibassRenderOptions.h" />
     <ClInclude Include="LibassLog.h" />
