@@ -106,6 +106,7 @@
     <ClInclude Include="XySubRenderIntf.h" />
     <ClInclude Include="xy_logger.h" />
     <ClInclude Include="xy_sub_filter_consumer.h" />
+    <ClInclude Include="VideoFrame.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="res\Icon_147.ico" />

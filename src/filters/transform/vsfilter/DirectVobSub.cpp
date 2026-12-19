@@ -1213,9 +1213,6 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
-    BYTE* pData = NULL;
-    UINT nSize = 0;
-
     m_supported_filter_verion = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SUPPORTED_VERSION), 0);
     m_config_info_version = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_VERSION), 0);
 
@@ -1342,53 +1339,40 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = CSize(0,0);
 
     m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USE_UPSTREAM_PREFERRED_ORDER), true);
-    // get output colorspace config
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-    if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_OUTPUT_COLORFORMATS), &pData, &nSize)
-        && pData && nSize == 2*GetOutputColorSpaceNumber())
-    {
-        for (unsigned i=0;i<nSize/2;i++)
+    // Saved entries are (format ID, enabled) pairs in user preference order.
+    // Only the 13/17-entry layout has the same IDs. Older versions predate
+    // AYUV at index 8, so their RGB entries would select different formats.
+    auto loadFormats = [](UINT key, ColorSpaceOpt* formats, UINT count, UINT previousCount) {
+        BYTE* data = nullptr;
+        UINT size = 0;
+        UINT saved = 0;
+        if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(key), &data, &size)
+            && data && (size == 2 * count || size == 2 * previousCount))
         {
-            m_outputColorSpace[i].color_space = static_cast<ColorSpaceId>(pData[2*i]);
-            m_outputColorSpace[i].selected = !!pData[2*i+1];
+            saved = size / 2;
+            bool seen[MAX_COLOR_SPACE] = {};
+            for(UINT i = 0; i < saved; ++i)
+            {
+                const BYTE id = data[2*i];
+                if(id >= saved || seen[id])
+                {
+                    saved = 0;
+                    break;
+                }
+                seen[id] = true;
+                formats[i].color_space = id;
+                formats[i].selected = data[2*i+1] != 0;
+            }
         }
-    }
-    else
-    {
-        for (unsigned i=0;i<GetOutputColorSpaceNumber();i++)
+        delete [] data;
+        for(UINT i = saved; i < count; ++i)
         {
-            m_outputColorSpace[i].color_space = static_cast<ColorSpaceId>(i);
-            m_outputColorSpace[i].selected = true;
+            formats[i].color_space = i;
+            formats[i].selected = true;
         }
-    }
-
-    // get input colorspace config
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-    if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_INPUT_COLORFORMATS), &pData, &nSize)
-        && pData && nSize == 2*GetInputColorSpaceNumber())
-    {
-        for (unsigned i=0;i<nSize/2;i++)
-        {
-            m_inputColorSpace[i].color_space = static_cast<ColorSpaceId>(pData[2*i]);
-            m_inputColorSpace[i].selected = !!pData[2*i+1];
-        }        
-    }
-    else
-    {
-        for (unsigned i=0;i<GetOutputColorSpaceNumber();i++)
-        {
-            m_inputColorSpace[i].color_space = static_cast<ColorSpaceId>(i);
-            m_inputColorSpace[i].selected = true;
-        }
-    }
+    };
+    loadFormats(IDS_RG_OUTPUT_COLORFORMATS, m_outputColorSpace, GetOutputColorSpaceNumber(), 17);
+    loadFormats(IDS_RG_INPUT_COLORFORMATS, m_inputColorSpace, GetInputColorSpaceNumber(), 13);
 
     //
     m_ZoomRect.left = m_ZoomRect.top = 0;
@@ -1461,13 +1445,6 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_xy_bool_opt[BOOL_ENABLE_ZP_ICON] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_ENABLEZPICON), 0);
 
     LoadKnownSourceFilters(&m_known_source_filters_guid, &m_known_source_filters_name);
-
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-
 }
 
 STDMETHODIMP CDirectVobSub::UpdateRegistry()

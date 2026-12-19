@@ -37,6 +37,7 @@
 
 #include <initguid.h>
 #include "..\..\..\..\include\moreuuids.h"
+#include "VideoFrame.h"
 
 #include "CAutoTiming.h"
 
@@ -135,7 +136,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
 
     memset(&m_CurrentVIH2, 0, sizeof(VIDEOINFOHEADER2));
 
-    m_donot_follow_upstream_preferred_order = !m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
+    m_followUpstreamOrder = m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
 
     m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
     m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
@@ -201,63 +202,6 @@ void CDirectVobSubFilter::GetOutputSize(int& w, int& h, int& arx, int& ary)
 	}
 }
 
-HRESULT CDirectVobSubFilter::TryNotCopy(IMediaSample* pIn, const CMediaType& mt, const BITMAPINFOHEADER& bihIn )
-{
-    CSize sub(m_w, m_h);
-    CSize in(bihIn.biWidth, bihIn.biHeight);
-    BYTE* pDataIn = NULL;
-    if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn)
-        return S_FALSE;
-    if( sub==in )
-    {
-        m_spd.bits = pDataIn;
-    }
-    else
-    {
-        m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
-        bool fYV12 = (mt.subtype == MEDIASUBTYPE_YV12 || mt.subtype == MEDIASUBTYPE_I420 || mt.subtype == MEDIASUBTYPE_IYUV);	
-        bool fNV12 = (mt.subtype == MEDIASUBTYPE_NV12 || mt.subtype == MEDIASUBTYPE_NV21);        
-        bool fP010 = (mt.subtype == MEDIASUBTYPE_P010 || mt.subtype == MEDIASUBTYPE_P016);
-
-        int bpp = fP010 ? 16 : (fYV12||fNV12) ? 8 : bihIn.biBitCount;
-        DWORD black = fP010 ? 0x10001000 : (fYV12||fNV12) ? 0x10101010 : (bihIn.biCompression == '2YUY') ? 0x80108010 : 0;
-
-
-        if(FAILED(Copy((BYTE*)m_pTempPicBuff, pDataIn, sub, in, bpp, mt.subtype, black)))
-            return E_FAIL;
-
-        if(fYV12)
-        {
-            BYTE* pSubV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cx >>= 1; sub.cy >>= 1; in.cx >>= 1; in.cy >>= 1;
-            BYTE* pSubU = pSubV + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInU = pInV + (in.cx*bpp>>3)*in.cy;
-            if(FAILED(Copy(pSubV, pInV, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-            if(FAILED(Copy(pSubU, pInU, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-        }
-        else if (fP010)
-        {
-            BYTE* pSubUV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInUV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cy >>= 1; in.cy >>= 1;
-            if(FAILED(Copy(pSubUV, pInUV, sub, in, bpp, mt.subtype, 0x80008000)))
-                return E_FAIL;
-        }
-        else if(fNV12) {
-            BYTE* pSubUV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInUV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cy >>= 1;
-            in.cy >>= 1;
-            if(FAILED(Copy(pSubUV, pInUV, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-        }
-    }    
-    return S_OK;
-}
-
 HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 {
 	HRESULT hr;
@@ -300,15 +244,9 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	BITMAPINFOHEADER bihIn;
 	ExtractBIH(&mt, &bihIn);
 
-    hr = TryNotCopy(pIn, mt, bihIn); 
-    if( hr!=S_OK )
-    {
-        //fix me: log error
-        return hr;
-    }
-	//
-
-	SubPicDesc spd = m_spd;
+    SubPicDesc spd = m_spd;
+    hr = PrepareVideoFrame(pIn, bihIn, m_pTempPicBuff, spd.bits);
+    if(hr != S_OK) return hr;
 
 	CComPtr<IMediaSample> pOut;
 	BYTE* pDataOut = NULL;
@@ -354,7 +292,8 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
             }
         }
     }
-    CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    hr = CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    if(FAILED(hr)) return hr;
 
     PrintMessages(pDataOut);
     return m_pOutput->Deliver(pOut);
@@ -504,84 +443,9 @@ HRESULT CDirectVobSubFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePi
     else if(dir == PINDIR_OUTPUT)
     {
         DumpGraph(m_pGraph,0);
-        const CMediaType* mtIn = &(m_pInput->CurrentMediaType());
-        const CMediaType* mtOut = &(m_pOutput->CurrentMediaType());
-        CMediaType desiredMt;
-        int position = 0;
-        HRESULT hr;
-
-        bool can_reconnect = false;
-        bool can_transform = (CheckTransform(mtIn, mtOut)==S_OK);
-        if( mtIn->subtype!=mtOut->subtype )
-        {
-            position = GetOutputSubtypePosition(mtOut->subtype);
-            if(position>=0)
-            {
-                hr = GetMediaType(position, &desiredMt);
-                if (hr!=S_OK)
-                {
-                    XY_LOG_ERROR("Unexpected error when GetMediaType."<<XY_LOG_VAR_2_STR(position));
-                }
-                else
-                {
-                    hr = CheckTransform(&desiredMt, mtOut);
-                    if (hr!=S_OK)
-                    {
-                        DbgLog((LOG_TRACE, 3, TEXT("Transform not accept:")));
-                        DisplayType(0,&desiredMt);
-                        DisplayType(0,mtOut);
-                    }
-                    else
-                    {
-                        hr = m_pInput->GetConnected()->QueryAccept(&desiredMt);
-                        if(hr!=S_OK)
-                        {
-                            DbgLog((LOG_TRACE, 3, TEXT("Upstream not accept:")));
-                            DisplayType(0, &desiredMt);
-                        }
-                        else
-                        {
-                            can_reconnect = true;
-                            XY_LOG_ERROR("Can use the same subtype!");
-                        }
-                    }
-                }
-            }
-            else
-            {
-                XY_LOG_ERROR("Cannot use the same subtype!");
-            }
-        }
-        if ( can_reconnect )
-        {
-            if (SUCCEEDED(ReconnectPin(m_pInput, &desiredMt)))
-            {
-                reconnected = true;
-                //m_pInput->SetMediaType(&desiredMt);
-                XY_LOG_INFO(_T("Reconnect succeeded!")<<GuidNames[desiredMt.subtype]);
-            }
-            else
-            {
-                XY_LOG_ERROR("Failed to reconnect input pin!"<<GuidNames[desiredMt.subtype]);
-                return E_FAIL;
-            }
-        }
-        else if(!can_transform)
-        {
-            XY_LOG_ERROR("Can neither transform with the current in/out media type or reconnect with out media type!"
-                <<XY_LOG_VAR_2_STR(GuidNames[mtIn->subtype])<<XY_LOG_VAR_2_STR(GuidNames[mtOut->subtype]));
-            if(m_pInput->IsConnected())
-            {
-                m_pInput->GetConnected()->Disconnect();
-                m_pInput->Disconnect();
-            }
-            if(m_pOutput->IsConnected())
-            {
-                m_pOutput->GetConnected()->Disconnect();
-                m_pOutput->Disconnect();
-            }
-            return VFW_E_TYPE_NOT_ACCEPTED;
-        }
+        const HRESULT hr = ReconnectInputIfNeeded();
+        if(FAILED(hr)) return hr;
+        reconnected = hr == S_OK;
     }
     if (!reconnected && m_pOutput->IsConnected())
     {
@@ -697,35 +561,7 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	BITMAPINFOHEADER bihIn;
 	ExtractBIH(&m_pInput->CurrentMediaType(), &bihIn);
 
-	m_spd.type = -1;
-
-	if(subtype == MEDIASUBTYPE_YV12) m_spd.type = MSP_YV12;
-    else if(subtype == MEDIASUBTYPE_P010) m_spd.type = MSP_P010;
-    else if(subtype == MEDIASUBTYPE_P016) m_spd.type = MSP_P016;
-	else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) m_spd.type = MSP_IYUV;
-	else if(subtype == MEDIASUBTYPE_YUY2) m_spd.type = MSP_YUY2;
-	else if(subtype == MEDIASUBTYPE_RGB32) m_spd.type = MSP_RGB32;
-	else if(subtype == MEDIASUBTYPE_RGB24) m_spd.type = MSP_RGB24;
-	else if(subtype == MEDIASUBTYPE_RGB565) m_spd.type = MSP_RGB16;
-	else if(subtype == MEDIASUBTYPE_RGB555) m_spd.type = MSP_RGB15;
-    else if(subtype == MEDIASUBTYPE_NV12) m_spd.type = MSP_NV12;
-    else if(subtype == MEDIASUBTYPE_NV21) m_spd.type = MSP_NV21;
-    else if(subtype == MEDIASUBTYPE_AYUV) m_spd.type = MSP_AYUV;
-
-	m_spd.w = m_w;
-	m_spd.h = m_h;
-	m_spd.bpp = (m_spd.type == MSP_P010 || m_spd.type == MSP_P016) ? 16 :
-        (m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21) ? 8 : bihIn.biBitCount;
-	m_spd.pitch = m_spd.w*m_spd.bpp>>3;
-
-    m_pTempPicBuff.Free();
-    if(m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21)
-        m_pTempPicBuff.Allocate(4*m_spd.pitch*m_spd.h);//fix me: can be smaller
-    else if(m_spd.type == MSP_P010 || m_spd.type == MSP_P016)
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h+m_spd.pitch*m_spd.h/2);
-    else
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h);
-	m_spd.bits = (BYTE*)m_pTempPicBuff;
+    InitVideoFrame(subtype, bihIn, CSize(m_w, m_h), m_spd, m_pTempPicBuff);
 
 	CSize video(bihIn.biWidth, bihIn.biHeight), window = video;
 	if(AdjustFrameSize(window)) video += video;
@@ -736,7 +572,9 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	//m_pSubPicQueue = m_fDoPreBuffering
 	//	? (ISubPicQueue*)new CSubPicQueue(MAX_SUBPIC_QUEUE_LENGTH, pSubPicAllocator, &hr)
 	//	: (ISubPicQueue*)new CSubPicQueueNoThread(pSubPicAllocator, &hr);
-    m_simple_provider = new SimpleSubPicProvider2(m_spd.type, CSize(m_w, m_h), window, video_rect, this, &hr);
+    // Keep subtitles in packed AYUV until they are blended into the high-depth video.
+    const int subtitleTarget = IsHighDepth422Or444(m_spd.type) ? MSP_AYUV : m_spd.type;
+    m_simple_provider = new SimpleSubPicProvider2(subtitleTarget, CSize(m_w, m_h), window, video_rect, this, &hr);
 
 	if(FAILED(hr)) m_simple_provider = NULL;
 
@@ -749,7 +587,8 @@ void CDirectVobSubFilter::InitSubPicQueue()
 bool CDirectVobSubFilter::AdjustFrameSize(CSize& s)
 {
 	int horizontal, vertical, resx2, resx2minw, resx2minh;
-	get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh);
+	if(FAILED(get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh)))
+        return false;
 
 	bool fRet = (resx2 == 1) || (resx2 == 2 && s.cx*s.cy <= resx2minw*resx2minh);
 
@@ -1851,8 +1690,9 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
                 color_type = CompositionObject::YUV_Rec2020;
             }
 
-            m_video_yuv_matrix_decided_by_sub = (m_w > m_bt601Width || m_h > m_bt601Height) ? ColorConvTable::BT709 : 
-                ColorConvTable::BT601;
+            if(!IsHighDepthYuvTarget(m_spd.type))
+                m_video_yuv_matrix_decided_by_sub = (m_w > m_bt601Width || m_h > m_bt601Height)
+                    ? ColorConvTable::BT709 : ColorConvTable::BT601;
             sub->SetYuvType(color_type, range_type);
         }
     }
@@ -2223,11 +2063,20 @@ void CDirectVobSubFilter::SetYuvMatrix()
     ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
     ColorConvTable::YuvRangeType yuv_range = ColorConvTable::RANGE_TV;
 
+    // Preserve explicit script and user choices. Prefer signalled video
+    // colors over guessing from resolution for high-bit-depth input.
+    const auto video = IsHighDepthYuvTarget(m_spd.type)
+        ? VideoYuvColor(m_pInput->CurrentMediaType()) : VideoYuvColor();
+
     if ( m_xy_int_opt[INT_COLOR_SPACE]==CDirectVobSub::YuvMatrix_AUTO )
     {
         if (m_video_yuv_matrix_decided_by_sub!=ColorConvTable::NONE)
         {
             yuv_matrix = m_video_yuv_matrix_decided_by_sub;
+        }
+        else if(video.matrix != ColorConvTable::NONE)
+        {
+            yuv_matrix = video.matrix;
         }
         else
         {
@@ -2275,6 +2124,8 @@ void CDirectVobSubFilter::SetYuvMatrix()
     {
         if (m_video_yuv_range_decided_by_sub!=ColorConvTable::RANGE_NONE)
             yuv_range = m_video_yuv_range_decided_by_sub;
+        else if(video.range != ColorConvTable::RANGE_NONE)
+            yuv_range = video.range;
         else
             yuv_range = ColorConvTable::RANGE_TV;
     }
@@ -2594,7 +2445,7 @@ STDMETHODIMP CDirectVobSubFilter::XySetBool( unsigned field, bool value )
     switch(field)
     {
     case DirectVobSubXyOptions::BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER:
-        m_donot_follow_upstream_preferred_order = !m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
+        m_followUpstreamOrder = m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
         break;
     case DirectVobSubXyOptions::BOOL_COMBINE_BITMAPS:
     case DirectVobSubXyOptions::BOOL_IS_MOVABLE:

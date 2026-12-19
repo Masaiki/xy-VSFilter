@@ -433,6 +433,10 @@ CString VIH2String(int i)
 
 CString Subtype2String(const GUID& subtype)
 {
+    if(subtype == MEDIASUBTYPE_P210) return _T("P210");
+    if(subtype == MEDIASUBTYPE_P216) return _T("P216");
+    if(subtype == MEDIASUBTYPE_Y410) return _T("Y410");
+    if(subtype == MEDIASUBTYPE_Y416) return _T("Y416");
 	CString ret = CString(GuidNames[subtype]);
 	if(!ret.Left(13).CompareNoCase(_T("MEDIASUBTYPE_"))) ret = ret.Mid(13);
 	if(subtype == MEDIASUBTYPE_I420) ret = _T("I420"); // FIXME

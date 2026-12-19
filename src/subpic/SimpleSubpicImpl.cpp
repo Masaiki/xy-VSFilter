@@ -35,10 +35,24 @@ STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
 {
     ASSERT(target!=NULL);
     HRESULT hr = S_FALSE;
+    int colorSpace = 0;
+    if(IsHighDepth422Or444(target->type))
+    {
+        hr = m_sub_render_frame->GetXyColorSpace(&colorSpace);
+        if(FAILED(hr)) return hr;
+        if(colorSpace != XY_CS_AYUV && colorSpace != XY_CS_ARGB) return E_INVALIDARG;
+    }
     int count = m_bitmap.GetCount();
     for(int i=0;i<count;i++)
     {
-        switch(target->type)
+        if(IsHighDepth422Or444(target->type))
+        {
+            const Bitmap& bitmap = m_bitmap.GetAt(i);
+            hr = CMemSubPic::AlphaBltHighDepth(*target, CRect(bitmap.pos, bitmap.size),
+                static_cast<const BYTE*>(bitmap.pixels), bitmap.pitch,
+                colorSpace == XY_CS_ARGB ? ColorConvTable::PreMulArgb2Ayuv : nullptr);
+        }
+        else switch(target->type)
         {
         case MSP_NV12:
         case MSP_NV21:

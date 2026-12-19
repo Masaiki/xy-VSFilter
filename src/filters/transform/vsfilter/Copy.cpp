@@ -57,6 +57,11 @@ void BltLineRGB32(DWORD* d, BYTE* sub, int w, const GUID& subtype)
             *db = (*db+*sub)>>1;
         }
     }
+    else if(subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216
+         || subtype == MEDIASUBTYPE_Y410 || subtype == MEDIASUBTYPE_Y416)
+    {
+        BlendHighDepthOsd(reinterpret_cast<BYTE*>(d), sub, w, subtype);
+    }
     else if(subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016)
     {
         //TODO: Fix ME!
@@ -139,70 +144,6 @@ void BltLineRGB32(DWORD* d, BYTE* sub, int w, const GUID& subtype)
             dt[2] = (dt[2]+*sub)>>1;
         }
     }
-}
-
-HRESULT Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black)
-{
-    int wIn = in.cx, hIn = in.cy, pitchIn = wIn*bpp>>3;
-    int wSub = sub.cx, hSub = sub.cy, pitchSub = wSub*bpp>>3;
-    bool fScale2x = wIn*2 <= wSub;
-
-    if(fScale2x) wIn <<= 1, hIn <<= 1;
-
-    int left = ((wSub - wIn)>>1)&~1;
-    int mid = wIn;
-    int right = left + ((wSub - wIn)&1);
-
-    int dpLeft = left*bpp>>3;
-    int dpMid = mid*bpp>>3;
-    int dpRight = right*bpp>>3;
-
-    ASSERT(wSub >= wIn);
-
-    {
-        int i = 0, j = 0;
-
-        j += (hSub - hIn) >> 1;
-
-        for(; i < j; i++, pSub += pitchSub)
-        {
-            memsetd(pSub, black, dpLeft+dpMid+dpRight);
-        }
-
-        j += hIn;
-
-        if(hIn > hSub)
-            pIn += pitchIn * ((hIn - hSub) >> (fScale2x?2:1));
-
-        if(fScale2x)
-        {
-            ASSERT(0);
-            return E_NOTIMPL;
-        }
-        else
-        {
-            for(int k = min(j, hSub); i < k; i++, pIn += pitchIn, pSub += pitchSub)
-            {
-                memsetd(pSub, black, dpLeft);
-                memcpy(pSub + dpLeft, pIn, dpMid);
-                memsetd(pSub + dpLeft+dpMid, black, dpRight);
-            }
-        }
-
-        j = hSub;
-
-        for(; i < j; i++, pSub += pitchSub)
-        {
-            memsetd(pSub, black, dpLeft+dpMid+dpRight);
-        }
-    }
-
-    return NOERROR;
-}
-
-HRESULT CDirectVobSubFilter::Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black)
-{
-    return ::Copy(pSub, pIn, sub, in, bpp, subtype, black);	
 }
 
 void CDirectVobSubFilter::PrintMessages(BYTE* pOut)
@@ -339,7 +280,8 @@ void CDirectVobSubFilter::PrintMessages(BYTE* pOut)
         || subtype== MEDIASUBTYPE_NV12 || subtype==MEDIASUBTYPE_NV21 ) {
         pitchOut = bihOut.biWidth;
     }
-    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016) {
+    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016
+          || subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216) {
         pitchOut = bihOut.biWidth * 2;
     }
 

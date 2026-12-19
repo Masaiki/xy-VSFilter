@@ -41,8 +41,22 @@ enum ColorType {
     MSP_P010,
     MSP_P016,
     MSP_NV12,
-    MSP_NV21
+    MSP_NV21,
+    MSP_P210,
+    MSP_P216,
+    MSP_Y410,
+    MSP_Y416
 };
+
+inline bool IsHighDepth422Or444(int type)
+{
+    return type == MSP_P210 || type == MSP_P216 || type == MSP_Y410 || type == MSP_Y416;
+}
+
+inline bool IsHighDepthYuvTarget(int type)
+{
+    return type == MSP_P010 || type == MSP_P016 || IsHighDepth422Or444(type);
+}
 
 #pragma pack(push, 1)
 struct SubPicDesc {
