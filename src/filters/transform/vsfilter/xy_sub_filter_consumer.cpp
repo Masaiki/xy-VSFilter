@@ -469,57 +469,14 @@ HRESULT XySubFilterConsumer::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePi
         const CMediaType* mtIn = &(m_pInput->CurrentMediaType());
         const CMediaType* mtOut = &(m_pOutput->CurrentMediaType());
         CMediaType desiredMt;
-        int position = 0;
-        HRESULT hr;
-
-        bool can_reconnect = false;
-        bool can_transform = (CheckTransform(mtIn, mtOut)==S_OK);
-        if( mtIn->subtype!=mtOut->subtype )
-        {
-            position = GetOutputSubtypePosition(mtOut->subtype);
-            if(position>=0)
-            {
-                hr = GetMediaType(position, &desiredMt);
-                if (hr!=S_OK)
-                {
-                    XY_LOG_ERROR("Unexpected error when GetMediaType."<<XY_LOG_VAR_2_STR(position));
-                }
-                else
-                {
-                    hr = CheckTransform(&desiredMt, mtOut);
-                    if (hr!=S_OK)
-                    {
-                        DbgLog((LOG_TRACE, 3, TEXT("Transform not accept:")));
-                        DisplayType(0,&desiredMt);
-                        DisplayType(0,mtOut);
-                    }
-                    else
-                    {
-                        hr = m_pInput->GetConnected()->QueryAccept(&desiredMt);
-                        if(hr!=S_OK)
-                        {
-                            DbgLog((LOG_TRACE, 3, TEXT("Upstream not accept:")));
-                            DisplayType(0, &desiredMt);
-                        }
-                        else
-                        {
-                            can_reconnect = true;
-                            XY_LOG_ERROR("Can use the same subtype!");
-                        }
-                    }
-                }
-            }
-            else
-            {
-                XY_LOG_ERROR("Cannot use the same subtype!");
-            }
-        }
+        const bool can_transform = CheckTransform(mtIn, mtOut) == S_OK;
+        const bool can_reconnect = mtIn->subtype != mtOut->subtype
+            && GetReconnectType(*mtOut, desiredMt) == S_OK;
         if ( can_reconnect )
         {
             if (SUCCEEDED(ReconnectPin(m_pInput, &desiredMt)))
             {
                 reconnected = true;
-                //m_pInput->SetMediaType(&desiredMt);
                 XY_LOG_INFO(_T("Reconnect succeeded!")<<GuidNames[desiredMt.subtype]);
             }
             else

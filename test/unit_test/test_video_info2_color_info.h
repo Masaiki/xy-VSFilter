@@ -29,16 +29,17 @@ public:
     HRESULT GetMediaType(int position, CMediaType *media_type)
     {
         if(position < 0) return E_INVALIDARG;
-        if(position > 2) return VFW_S_NO_MORE_ITEMS;
+        if(position > 3) return VFW_S_NO_MORE_ITEMS;
         *media_type = m_media_type;
-        if(position > 0) {
+        if(position != 1) {
             // Output priorities are restricted to formats advertised by the source.
-            // Advertise real YUV and RGB alternatives to exercise subtype changes.
-            media_type->subtype = position == 1 ? MEDIASUBTYPE_YUY2 : MEDIASUBTYPE_RGB32;
+            // Offer YUY2 before P010, then RGB32 and a second YUY2 entry.
+            const bool rgb = position == 2;
+            media_type->subtype = rgb ? MEDIASUBTYPE_RGB32 : MEDIASUBTYPE_YUY2;
             VIDEOINFOHEADER2 *video_info = (VIDEOINFOHEADER2 *)media_type->Format();
             video_info->bmiHeader.biPlanes = 1;
-            video_info->bmiHeader.biBitCount = position == 1 ? 16 : 32;
-            video_info->bmiHeader.biCompression = position == 1 ? 0x32595559 : BI_RGB;
+            video_info->bmiHeader.biBitCount = rgb ? 32 : 16;
+            video_info->bmiHeader.biCompression = rgb ? BI_RGB : 0x32595559;
             video_info->bmiHeader.biSizeImage =
                 video_info->bmiHeader.biWidth * video_info->bmiHeader.biHeight *
                 video_info->bmiHeader.biBitCount / 8;
@@ -56,22 +57,55 @@ private:
     CMediaType m_media_type;
 };
 
-class TestVideoSourceFilter : public CBaseFilter
+class TestVideoSinkPin : public CBaseInputPin
 {
 public:
-    TestVideoSourceFilter(const CMediaType& media_type, HRESULT *result)
-        : CBaseFilter(NAME("TestVideoSourceFilter"), NULL, &m_lock, CLSID_NULL)
+    TestVideoSinkPin(CBaseFilter *filter, CCritSec *lock, HRESULT *result,
+                     const CMediaType& preferred)
+        : CBaseInputPin(NAME("TestVideoSinkPin"), filter, lock, result, L"Input")
+        , m_preferred(preferred)
+    {
+    }
+
+    HRESULT CheckMediaType(const CMediaType *mt)
+    {
+        if (mt->subtype == m_preferred.subtype) return S_OK;
+        return accept_other_types ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+    }
+
+    HRESULT GetMediaType(int position, CMediaType *mt)
+    {
+        if (position != 0) return VFW_S_NO_MORE_ITEMS;
+        *mt = m_preferred;
+        return S_OK;
+    }
+
+    bool accept_other_types = true;
+
+private:
+    CMediaType m_preferred;
+};
+
+template<class Pin>
+class TestVideoPeer : public CBaseFilter
+{
+public:
+    TestVideoPeer(const CMediaType& media_type, HRESULT *result)
+        : CBaseFilter(NAME("TestVideoPeer"), NULL, &m_lock, CLSID_NULL)
         , m_pin(this, &m_lock, result, media_type)
     {
     }
 
     int GetPinCount() { return 1; }
-    CBasePin *GetPin(int position) { return position == 0 ? &m_pin : NULL; }
+    Pin *GetPin(int position) { return position == 0 ? &m_pin : NULL; }
 
 private:
     CCritSec m_lock;
-    TestVideoSourcePin m_pin;
+    Pin m_pin;
 };
+
+using TestVideoSourceFilter = TestVideoPeer<TestVideoSourcePin>;
+using TestVideoSinkFilter = TestVideoPeer<TestVideoSinkPin>;
 
 class TestBaseVideoFilter : public CBaseVideoFilter
 {
@@ -80,6 +114,8 @@ public:
         : CBaseVideoFilter(NAME("TestBaseVideoFilter"), NULL, result, CLSID_NULL)
     {
     }
+
+    using CBaseVideoFilter::GetDeliveryBuffer;
 
 protected:
     HRESULT Transform(IMediaSample *) { return E_NOTIMPL; }
@@ -168,7 +204,7 @@ TEST(BaseVideoFilterTest, IgnoresIncompleteVideoInfo2ColorFlags)
     EXPECT_EQ(S_OK, input->Disconnect());
 }
 
-TEST(BaseVideoFilterTest, PreservesValidColorInfoForSameSubtype)
+TEST(BaseVideoFilterTest, PrefersConnectedP010AndKeepsFirstUpstreamOrderForFallbacks)
 {
     const DWORD control_flags = 0xABCDEF00 | AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
     const CMediaType input_type = MakeP010VideoType(control_flags);
@@ -187,8 +223,129 @@ TEST(BaseVideoFilterTest, PreservesValidColorInfoForSameSubtype)
 
     CMediaType output_type;
     ASSERT_EQ(S_OK, filter->GetMediaType(0, &output_type));
+    EXPECT_EQ(input_type.subtype, output_type.subtype);
     EXPECT_EQ(control_flags, ((VIDEOINFOHEADER2 *)output_type.Format())->dwControlFlags);
+    ASSERT_EQ(S_OK, filter->GetMediaType(1, &output_type));
+    EXPECT_EQ(MEDIASUBTYPE_YUY2, output_type.subtype);
     EXPECT_EQ(S_OK, input->Disconnect());
+}
+
+class VideoConnectionTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        com_result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        ASSERT_TRUE(SUCCEEDED(com_result));
+        HRESULT result = S_OK;
+        filter = new TestBaseVideoFilter(&result);
+        ASSERT_EQ(S_OK, result);
+        const CMediaType input_type = MakeP010VideoType(0);
+        source = new TestVideoSourceFilter(input_type, &result);
+        ASSERT_EQ(S_OK, result);
+        CMediaType yuy2;
+        ASSERT_EQ(S_OK, source->GetPin(0)->GetMediaType(0, &yuy2));
+        sink = new TestVideoSinkFilter(yuy2, &result);
+        ASSERT_EQ(S_OK, result);
+        input = filter->GetPin(0);
+        output = filter->GetPin(1);
+        ASSERT_EQ(S_OK, input->ReceiveConnection(source->GetPin(0), &input_type));
+    }
+
+    void TearDown() override
+    {
+        if (output && output->IsConnected()) {
+            output->Inactive();
+            output->Disconnect();
+            sink->GetPin(0)->Disconnect();
+        }
+        if (input) input->Disconnect();
+        filter.Release();
+        source.Release();
+        sink.Release();
+        if (SUCCEEDED(com_result)) CoUninitialize();
+    }
+
+    HRESULT com_result = E_FAIL;
+    CComPtr<TestBaseVideoFilter> filter;
+    CComPtr<TestVideoSourceFilter> source;
+    CComPtr<TestVideoSinkFilter> sink;
+    CBasePin *input = NULL;
+    CBasePin *output = NULL;
+};
+
+TEST_F(VideoConnectionTest, TriesHighDepthBeforeRendererPreferenceAndAllowsFallback)
+{
+    const CMediaType input_type = MakeP010VideoType(0);
+    for (bool allow_p010 : {true, false}) {
+        sink->GetPin(0)->accept_other_types = allow_p010;
+        ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), NULL));
+        CMediaType negotiated;
+        ASSERT_EQ(S_OK, output->ConnectionMediaType(&negotiated));
+        EXPECT_EQ(allow_p010 ? input_type.subtype : MEDIASUBTYPE_YUY2, negotiated.subtype);
+        EXPECT_EQ(S_OK, output->Disconnect());
+        EXPECT_EQ(S_OK, sink->GetPin(0)->Disconnect());
+    }
+}
+
+TEST_F(VideoConnectionTest, DeliversColorChangesOnceWithoutResizing)
+{
+    const CMediaType input_type = MakeP010VideoType(0);
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), &input_type));
+    ASSERT_EQ(S_OK, output->Active());
+
+    const DWORD flags[] = {0x79021000 | AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT, 0};
+    for (DWORD value : flags) {
+        const CMediaType changed = MakeP010VideoType(value);
+        ASSERT_EQ(S_OK, input->SetMediaType(&changed));
+        for (int frame = 0; frame < 2; ++frame) {
+            CComPtr<IMediaSample> sample;
+            ASSERT_EQ(S_OK, filter->GetDeliveryBuffer(1280, 720, &sample));
+            AM_MEDIA_TYPE *mt = NULL;
+            EXPECT_EQ(frame == 0 ? S_OK : S_FALSE, sample->GetMediaType(&mt));
+            if (mt) {
+                EXPECT_EQ(value, reinterpret_cast<VIDEOINFOHEADER2*>(mt->pbFormat)->dwControlFlags);
+                DeleteMediaType(mt);
+            }
+            CMediaType current;
+            ASSERT_EQ(S_OK, output->ConnectionMediaType(&current));
+            EXPECT_EQ(value, reinterpret_cast<VIDEOINFOHEADER2*>(current.Format())->dwControlFlags);
+        }
+    }
+}
+
+TEST_F(VideoConnectionTest, AllowsYuy2FallbackWithLegacyVideoInfoInput)
+{
+    CMediaType legacy = MakeP010VideoType(0);
+    VIDEOINFOHEADER video = {};
+    video.bmiHeader = reinterpret_cast<VIDEOINFOHEADER2*>(legacy.Format())->bmiHeader;
+    video.AvgTimePerFrame = 416667;
+    legacy.SetFormatType(&FORMAT_VideoInfo);
+    ASSERT_TRUE(legacy.SetFormat(reinterpret_cast<BYTE*>(&video), sizeof(video)));
+    ASSERT_EQ(S_OK, input->SetMediaType(&legacy));
+    sink->GetPin(0)->accept_other_types = false;
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), NULL));
+    CMediaType negotiated;
+    ASSERT_EQ(S_OK, output->ConnectionMediaType(&negotiated));
+    EXPECT_EQ(MEDIASUBTYPE_YUY2, negotiated.subtype);
+}
+
+TEST_F(VideoConnectionTest, KeepsNegotiatedTypeIfRendererDeclinesColorChange)
+{
+    const CMediaType initial = MakeP010VideoType(0);
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), &initial));
+    ASSERT_EQ(S_OK, output->Active());
+    sink->GetPin(0)->accept_other_types = false;
+    const CMediaType hdr = MakeP010VideoType(0x7a421581);
+    ASSERT_EQ(S_OK, input->SetMediaType(&hdr));
+    CComPtr<IMediaSample> sample;
+    ASSERT_EQ(S_OK, filter->GetDeliveryBuffer(1280, 720, &sample));
+    AM_MEDIA_TYPE *mt = NULL;
+    EXPECT_EQ(S_FALSE, sample->GetMediaType(&mt));
+    if (mt) DeleteMediaType(mt);
+    CMediaType current;
+    ASSERT_EQ(S_OK, output->ConnectionMediaType(&current));
+    EXPECT_EQ(0u, reinterpret_cast<VIDEOINFOHEADER2*>(current.Format())->dwControlFlags);
 }
 
 TEST(BaseVideoFilterTest, ClearsYuvOnlyMetadataForDifferentOutputSubtypes)

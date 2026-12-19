@@ -44,6 +44,9 @@ class CBaseVideoFilter : public CTransformFilter
 private:
     HRESULT Receive(IMediaSample* pIn);
 	HRESULT ReconnectOutput(int w, int h);
+    HRESULT BuildOutputType(int index, bool videoInfo2, CMediaType* pmt);
+    HRESULT UpdateColorInfo(IMediaSample* sample);
+    bool m_checkColorInfo = false;
 
 	// these are private for a reason, don't bother them
 	DWORD m_win, m_hin, m_arxin, m_aryin;
@@ -78,6 +81,7 @@ protected:
     virtual void GetOutputColorspaces(ColorSpaceId *preferredOrder, UINT *count);
     HRESULT GetUpstreamOutputPriority(int *priorities, UINT count);
     HRESULT CombineOutputPriority( ColorSpaceId *preferredOrder, UINT *count );
+    HRESULT GetReconnectType(const CMediaType& output, CMediaType& desired);
     int GetInputSubtypePosition(const GUID& subtype);
     int GetOutputSubtypePosition( const GUID& subtype, int startPos =0 );    
 public:
@@ -90,7 +94,6 @@ public:
     HRESULT CheckInputType(const CMediaType* mtIn);
 	HRESULT CheckOutputType(const CMediaType& mtOut);
     HRESULT CheckTransform(const CMediaType* mtIn, const CMediaType* mtOut);
-    HRESULT CheckReconnect(const CMediaType* mtIn, const CMediaType* mtOut);
     HRESULT DecideBufferSize(IMemAllocator* pAllocator, ALLOCATOR_PROPERTIES* pProperties);
     HRESULT GetMediaType(int iPosition, CMediaType* pMediaType);    
 	HRESULT SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt);
@@ -128,6 +131,7 @@ class CBaseVideoOutputPin : public CTransformOutputPin
 public:
 	CBaseVideoOutputPin(TCHAR* pObjectName, CBaseVideoFilter* pFilter, HRESULT* phr, LPCWSTR pName);
 
+    STDMETHODIMP Connect(IPin* receivePin, const AM_MEDIA_TYPE* type) override;
     HRESULT CheckMediaType(const CMediaType* mtOut);
     //STDMETHODIMP EnumMediaTypes( IEnumMediaTypes **ppEnum );
 

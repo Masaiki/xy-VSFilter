@@ -59,10 +59,14 @@ const VIDEOINFOHEADER2* GetVideoInfoHeader2(const CMediaType& mt)
     return reinterpret_cast<const VIDEOINFOHEADER2*>(mt.Format());
 }
 
+bool IsHighDepthYuv(const GUID& subtype)
+{
+    return subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016;
+}
+
 bool IsYuvSubtype(const GUID& subtype)
 {
-    return subtype == MEDIASUBTYPE_P010
-        || subtype == MEDIASUBTYPE_P016
+    return IsHighDepthYuv(subtype)
         || subtype == MEDIASUBTYPE_NV12
         || subtype == MEDIASUBTYPE_NV21
         || subtype == MEDIASUBTYPE_YV12
@@ -273,8 +277,9 @@ HRESULT CBaseVideoFilter::Receive(IMediaSample* pIn)
 	if(SUCCEEDED(pIn->GetMediaType(&pmt)) && pmt)
 	{
 		CMediaType mt(*pmt);
-		m_pInput->SetMediaType(&mt);
+		hr = m_pInput->SetMediaType(&mt);
 		DeleteMediaType(pmt);
+		if(FAILED(hr)) return hr;
 	}
 
 	if(FAILED(hr = Transform(pIn)))
@@ -299,8 +304,17 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
 	if(SUCCEEDED((*ppOut)->GetMediaType(&pmt)) && pmt)
 	{
 		CMediaType mt = *pmt;
-		m_pOutput->SetMediaType(&mt);
-		DeleteMediaType(pmt);
+        hr = m_pOutput->SetMediaType(&mt);
+        DeleteMediaType(pmt);
+        if(FAILED(hr)) return hr;
+    }
+
+    // Apply a decoder's late color information after any allocator stride change.
+    if(m_checkColorInfo)
+    {
+        hr = UpdateColorInfo(*ppOut);
+        if(FAILED(hr)) return hr;
+        m_checkColorInfo = false;
 	}
 
 	(*ppOut)->SetDiscontinuity(FALSE);
@@ -312,6 +326,36 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
 		(*ppOut)->SetDiscontinuity(TRUE);
 
 	return S_OK;
+}
+
+HRESULT CBaseVideoFilter::UpdateColorInfo(IMediaSample* sample)
+{
+    const CMediaType& input = m_pInput->CurrentMediaType();
+    const CMediaType& output = m_pOutput->CurrentMediaType();
+    const VIDEOINFOHEADER2* header = GetVideoInfoHeader2(output);
+    if(!header || !GetVideoInfoHeader2(input))
+        return S_OK;
+
+    const DWORD flags = ColorControlFlagsForOutput(input, output);
+    if(header->dwControlFlags == flags)
+        return S_OK;
+
+    // Color changes do not alter the buffer layout. Send the new type on the
+    // first affected sample, keeping the negotiated type if the renderer declines.
+    CMediaType updated;
+    HRESULT hr = updated.Set(output);
+    if(FAILED(hr)) return hr;
+    reinterpret_cast<VIDEOINFOHEADER2*>(updated.Format())->dwControlFlags = flags;
+    hr = m_pOutput->GetConnected()->QueryAccept(&updated);
+    if(hr != S_OK)
+    {
+        XY_LOG_DEBUG("Renderer declined VideoInfo2 color change: " << hr);
+        return S_FALSE;
+    }
+
+    hr = sample->SetMediaType(&updated);
+    if(FAILED(hr)) return hr;
+    return m_pOutput->SetMediaType(&updated);
 }
 
 HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
@@ -613,49 +657,21 @@ HRESULT CBaseVideoFilter::CheckTransform(const CMediaType* mtIn, const CMediaTyp
     return VFW_E_TYPE_NOT_ACCEPTED;
 }
 
-HRESULT CBaseVideoFilter::CheckReconnect( const CMediaType* mtIn, const CMediaType* mtOut )
+HRESULT CBaseVideoFilter::GetReconnectType(const CMediaType& output, CMediaType& desired)
 {
-    bool can_reconnect = false;
-    CMediaType desiredMt;
-    int position = 0;
-    HRESULT hr;
+    const int index = GetOutputSubtypePosition(output.subtype);
+    if(index < 0)
+        return VFW_E_TYPE_NOT_ACCEPTED;
 
-    position = GetOutputSubtypePosition(mtOut->subtype);
-    if (position>=0)
-    {
-        hr = GetMediaType(position, &desiredMt);
-        if (hr!=S_OK)
-        {
-            XY_LOG_ERROR(_T("Unexpected error when GetMediaType.")<<XY_LOG_VAR_2_STR(position));
-        }
-        else
-        {
-            hr = CheckTransform(&desiredMt, mtOut);
-            if (hr!=S_OK)
-            {
-                XY_LOG_DEBUG(_T("Transform not accept.")<<XY_LOG_VAR_2_STR(GuidNames[desiredMt.subtype])
-                    <<XY_LOG_VAR_2_STR(GuidNames[mtOut->subtype]));
-            }
-            else
-            {
-                hr = m_pInput->GetConnected()->QueryAccept(&desiredMt);
-                if(hr!=S_OK)
-                {
-                    XY_LOG_DEBUG(_T("Upstream not accept.")<<XY_LOG_VAR_2_STR(GuidNames[desiredMt.subtype]));
-                }
-                else
-                {
-                    can_reconnect = true;
-                }
-            }
-        }
-    }
-
-    if ( can_reconnect )
-    {
-        return S_OK;
-    }
-    return VFW_E_TYPE_NOT_ACCEPTED;
+    // This is a format index, not a GetMediaType enumeration position. Legacy
+    // inputs enumerate both VideoInfo2 and VideoInfo for each format.
+    const bool videoInfo2 = m_pInput->CurrentMediaType().formattype == FORMAT_VideoInfo2;
+    HRESULT hr = BuildOutputType(index, videoInfo2, &desired);
+    if(FAILED(hr)) return hr;
+    if(CheckTransform(&desired, &output) != S_OK
+    || m_pInput->GetConnected()->QueryAccept(&desired) != S_OK)
+        return VFW_E_TYPE_NOT_ACCEPTED;
+    return S_OK;
 }
 
 HRESULT CBaseVideoFilter::CheckOutputType(const CMediaType& mtOut)
@@ -712,16 +728,18 @@ HRESULT CBaseVideoFilter::GetMediaType(int iPosition, CMediaType* pmt)
 	for(; !fFoundDVDNavigator && (pBF = GetUpStreamFilter(pBF, pPin)); pPin = GetFirstPin(pBF))
         fFoundDVDNavigator = ((GetCLSID(pBF) == CLSID_DVDNavigator)==TRUE);
 
-	if(fFoundDVDNavigator || m_pInput->CurrentMediaType().formattype == FORMAT_VideoInfo2)
-		iPosition = iPosition*2;
+    const bool onlyVideoInfo2 = fFoundDVDNavigator
+        || m_pInput->CurrentMediaType().formattype == FORMAT_VideoInfo2;
+    if(iPosition < 0) return E_INVALIDARG;
+    const int index = onlyVideoInfo2 ? iPosition : iPosition / 2;
+    if(index >= m_outputFmtCount) return VFW_S_NO_MORE_ITEMS;
+    return BuildOutputType(index, onlyVideoInfo2 || iPosition % 2 == 0, pmt);
+}
 
-	//
-
-	if(iPosition < 0) return E_INVALIDARG;
-	if(iPosition >= 2*m_outputFmtCount) return VFW_S_NO_MORE_ITEMS;
-
+HRESULT CBaseVideoFilter::BuildOutputType(int index, bool videoInfo2, CMediaType* pmt)
+{
 	pmt->majortype = MEDIATYPE_Video;
-	pmt->subtype = *m_outputFmt[iPosition/2]->subtype;
+	pmt->subtype = *m_outputFmt[index]->subtype;
 
 	int w = m_win, h = m_hin, arx = m_arxin, ary = m_aryin;
 	GetOutputSize(w, h, arx, ary);
@@ -731,12 +749,12 @@ HRESULT CBaseVideoFilter::GetMediaType(int iPosition, CMediaType* pmt)
 	bihOut.biSize = sizeof(bihOut);
 	bihOut.biWidth = w;
 	bihOut.biHeight = h;
-	bihOut.biPlanes = m_outputFmt[iPosition/2]->biPlanes;
-	bihOut.biBitCount = m_outputFmt[iPosition/2]->biBitCount;
-	bihOut.biCompression = m_outputFmt[iPosition/2]->biCompression;
+	bihOut.biPlanes = m_outputFmt[index]->biPlanes;
+	bihOut.biBitCount = m_outputFmt[index]->biBitCount;
+	bihOut.biCompression = m_outputFmt[index]->biCompression;
 	bihOut.biSizeImage = w*h*bihOut.biBitCount>>3;
 
-	if(iPosition&1)
+	if(!videoInfo2)
 	{
 		pmt->formattype = FORMAT_VideoInfo;
 		VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)pmt->AllocFormatBuffer(sizeof(VIDEOINFOHEADER));
@@ -838,6 +856,7 @@ HRESULT CBaseVideoFilter::SetMediaType(PIN_DIRECTION dir, const CMediaType* pmt)
 		}
 	}
 
+    m_checkColorInfo = true;
 	return __super::SetMediaType(dir, pmt);
 }
 
@@ -897,6 +916,12 @@ HRESULT CBaseVideoFilter::GetUpstreamOutputPriority( int *priorities, UINT count
         return VFW_E_ALREADY_CONNECTED;
 
     int priority = count;
+    // A connected high-depth type is already known to work upstream. Try it
+    // before candidates that require reconnecting the decoder at lower depth.
+    const GUID& input = m_pInput->CurrentMediaType().subtype;
+    if(IsHighDepthYuv(input))
+        priorities[Subtype2OutputColorSpaceId(input)] = priority--;
+
     CComPtr<IEnumMediaTypes> pEnumMediaTypes = NULL;
     HRESULT hr;
     hr = m_pInput->GetConnected()->EnumMediaTypes( &pEnumMediaTypes );
@@ -935,8 +960,9 @@ HRESULT CBaseVideoFilter::GetUpstreamOutputPriority( int *priorities, UINT count
         ColorSpaceId pos = Subtype2OutputColorSpaceId(pMediaType->subtype, 0);
         while(pos>=0 && pos<count)
         {
-            priorities[pos] = priority;
-            priority--;
+            // Decoders can enumerate VideoInfo and VideoInfo2 for one subtype.
+            if(priorities[pos] == 0)
+                priorities[pos] = priority--;
             pos = Subtype2OutputColorSpaceId(pMediaType->subtype, pos+1);
         }
 
@@ -1157,6 +1183,16 @@ CBaseVideoOutputPin::CBaseVideoOutputPin(TCHAR* pObjectName, CBaseVideoFilter* p
 {
 }
 
+STDMETHODIMP CBaseVideoOutputPin::Connect(IPin* receivePin, const AM_MEDIA_TYPE* type)
+{
+    CAutoLock lock(m_pLock);
+    // Otherwise AgreeMediaType tries the renderer's list first and can trigger
+    // an upstream 8-bit reconnect before it ever considers our current format.
+    m_bTryMyTypesFirst = m_pFilter->m_pInput->IsConnected()
+        && IsHighDepthYuv(m_pFilter->m_pInput->CurrentMediaType().subtype);
+    return __super::Connect(receivePin, type);
+}
+
 HRESULT CBaseVideoOutputPin::CheckMediaType(const CMediaType* mtOut)
 {
     HRESULT hr = S_OK;
@@ -1176,7 +1212,8 @@ HRESULT CBaseVideoOutputPin::CheckMediaType(const CMediaType* mtOut)
         mtOut);
     if (FAILED(hr))
     {
-        hr = m_pFilter->CheckReconnect(&m_pFilter->m_pInput->CurrentMediaType(), mtOut);
+        CMediaType desired;
+        hr = m_pFilter->GetReconnectType(*mtOut, desired);
     }
     return hr;
 }
