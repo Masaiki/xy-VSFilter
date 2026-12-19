@@ -254,10 +254,10 @@ namespace
                 canvas.bytes[i] = 0xFF;
         }
 
-        XySubRenderFrameCreater *frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
+        const XySubRenderFrameConfig config(color_space, kFrameRect, kFrameRect);
         for (ASS_Image *image = images; image; image = image->next) {
             const DWORD argb = (image->color << 24) ^ (image->color >> 8) ^ 0xFF000000;
-            const DWORD color = frame_creater->TransColor(argb);
+            const DWORD color = config.TransColor(argb);
             const BYTE color_a = static_cast<BYTE>(color >> 24);
 
             for (int y = 0; y < image->h; ++y) {
@@ -350,7 +350,7 @@ namespace
 TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
 {
     const CRect full(0, 0, 3840, 2160);
-    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, full, full);
+    const XySubRenderFrameConfig cfg(XY_CS_ARGB, full, full);
     BYTE mask[4] = {255, 255, 255, 255};
     ASS_Image first = {};
     first.w = first.h = first.stride = 2;
@@ -377,8 +377,7 @@ TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
 TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
 {
     for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
-        auto creator = XySubRenderFrameCreater::GetDefaultCreater();
-        const auto cfg = creator->SnapshotConfig(space, kFrameRect, kFrameRect);
+        const XySubRenderFrameConfig cfg(space, kFrameRect, kFrameRect);
         AssBitmapCache cache;
         BYTE coverage[44];
         ASS_Image tile = {};
@@ -586,6 +585,54 @@ TEST_F(LibassBitmapTest, SingleYuvBitmapNormalizesOddOffset)
         EXPECT_EQ(raw.top - 1, position.y);
         EXPECT_EQ(raw_width + 2, size.cx);
         EXPECT_EQ(raw_height + 2, size.cy);
+    }
+}
+
+TEST_F(LibassBitmapTest, EmbeddedSwitchRetainsCurrentAndFutureEventsUntilSeek)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    LibassRenderOptions options;
+    options.use_embedded_fonts = false;
+    subtitle_->SetLibassRenderOptions(options);
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    subtitle_->ResetEmbeddedEvents();
+
+    subtitle_->ReceiveAssPacket({"1,0,Default,,0,0,0,,{\\p1\\pos(20,30)}m 0 0 l 35 0 35 25 0 25",
+                                 10000000, 30000000});
+    subtitle_->ReceiveAssPacket({"2,0,Default,,0,0,0,,{\\p1\\pos(180,130)}m 0 0 l 35 0 35 25 0 25",
+                                 40000000, 60000000});
+    for (auto backend : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER,
+                         SUBTITLE_RENDER_BACKEND_LIBASS}) {
+        subtitle_->SetRenderBackend(backend);
+        ASSERT_EQ(backend, subtitle_->ActualRenderBackend());
+        for (auto t : {15000000LL, 45000000LL}) {
+            auto frame = Render(t, MSP_RGBA, 1);
+            ASSERT_TRUE(frame != nullptr);
+            EXPECT_EQ(1, BitmapCount(frame));
+        }
+    }
+    subtitle_->ResetEmbeddedEvents();
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    EXPECT_TRUE(subtitle_->GetStartPosition(15000000, kFps) == nullptr);
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+    auto empty = Render(45000000, MSP_RGBA, 1);
+    ASSERT_TRUE(empty != nullptr);
+    EXPECT_EQ(0, BitmapCount(empty));
+}
+
+TEST_F(LibassBitmapTest, LegacyIntervalUsesDirectShowTimeForBothTimeBases)
+{
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    for (auto mode : {TIME, FRAME}) {
+        if (mode == FRAME) subtitle_->ConvertToFrameBased(kFps);
+        const auto pos = subtitle_->GetStartPosition(15000000, kFps);
+        ASSERT_TRUE(pos != nullptr);
+        REFERENCE_TIME start, stop;
+        subtitle_->GetStartStop(pos, kFps, start, stop);
+        EXPECT_EQ(10000000LL, start);
+        EXPECT_EQ(20000000LL, stop);
+        EXPECT_EQ(subtitle_->GetStart(pos, kFps), start);
+        EXPECT_EQ(subtitle_->GetStop(pos, kFps), stop);
     }
 }
 

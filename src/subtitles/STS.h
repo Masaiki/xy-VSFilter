@@ -281,7 +281,6 @@ public:
 
     int  TranslateSegmentStart   (int i, double fps);
     int  TranslateSegmentEnd     (int i, double fps);
-    void TranslateSegmentStartEnd(int i, double fps, /*out*/int& start, /*out*/int& end);
 
     //find the first STSSegment with stop time > @t
     //@iSegment: return the index, 0 based, of the STSSegment found, return STSSegments count if all STSSegments' stop time are NOT bigger than @t
@@ -318,6 +317,10 @@ private:
     bool m_legacy_events_deferred;
     int  m_deferred_charset;
     bool m_opening_from_memory;
+
+protected:
+    // Declared before the context so its non-owning view survives until teardown.
+    std::vector<AssPacket> m_ass_packets;
 
 public:
     IPin* m_pPin;

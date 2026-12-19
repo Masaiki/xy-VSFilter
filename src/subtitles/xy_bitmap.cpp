@@ -218,32 +218,6 @@ void XyBitmap::FlipAlphaValue( LPVOID pixels, int w, int h, int pitch )
     return;
 }
 
-void XyBitmap::BltPack( SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch )
-{
-    ASSERT( spd.type!=MSP_AYUV_PLANAR );
-    CRect r(0, 0, spd.w, spd.h);
-
-    int x = pos.x;
-    int y = pos.y;
-    int w = size.cx;
-    int h = size.cy;
-    int x_src = 0, y_src = 0;
-
-    if(x < r.left) {x_src = r.left-x; w -= r.left-x; x = r.left;}
-    if(y < r.top) {y_src = r.top-y; h -= r.top-y; y = r.top;}
-    if(x+w > r.right) w = r.right-x;
-    if(y+h > r.bottom) h = r.bottom-y;
-
-    const BYTE* src = reinterpret_cast<const BYTE*>(pixels) + y_src*pitch + x_src*4;
-
-    BYTE* dst = reinterpret_cast<BYTE*>(spd.bits) + spd.pitch * y + ((x*spd.bpp)>>3);
-
-    for(int i=0;i<h;i++, src += pitch, dst += spd.pitch)
-    {
-        memcpy(dst, src, w*4);
-    }
-}
-
 //////////////////////////////////////////////////////////////////////////
 //
 // SubRenderFrame
@@ -372,71 +346,17 @@ STDMETHODIMP XySubRenderFrame::GetBitmapExtra( int index, LPVOID extra_info )
 
 //////////////////////////////////////////////////////////////////////////
 //
-// XySubRenderFrameCreater
+// XySubRenderFrameConfig
 // 
 
-XySubRenderFrameCreater* XySubRenderFrameCreater::GetDefaultCreater()
+XySubRenderFrameConfig::XySubRenderFrameConfig(XyColorSpace space, const RECT& output,
+    const RECT& clip, XyRgbOutput rgb)
+    : output_rect(output), clip_rect(clip), xy_color_space(space)
+    , bitmap_layout(space == XY_CS_AYUV_PLANAR ? XyBitmap::PLANNA : XyBitmap::PACK)
+    , vsfilter_compact_rgb_correction(rgb.compact_correction), rgb_output_tv_level(rgb.tv_level)
 {
-    static XySubRenderFrameCreater s_default_creater;
-    return &s_default_creater;
-}
-
-HRESULT XySubRenderFrameCreater::SetColorSpace( XyColorSpace color_space )
-{
-    m_xy_color_space = color_space;
-    switch (m_xy_color_space)
-    {
-    case XY_CS_AYUV_PLANAR:
-        m_bitmap_layout = XyBitmap::PLANNA;
-        break;
-    default:
-        m_bitmap_layout = XyBitmap::PACK;
-        break;
-    }
-    return S_OK;
-}
-
-HRESULT XySubRenderFrameCreater::SetVsfilterCompactRgbCorrection( bool value )
-{
-    if (m_vsfilter_compact_rgb_correction != value) {
-        m_vsfilter_compact_rgb_correction = value;
-        return S_OK;
-    }
-    return S_FALSE;
-}
-
-HRESULT XySubRenderFrameCreater::SetRgbOutputTvLevel( bool value )
-{
-    if (m_rgb_output_tv_level!=value)
-    {
-        m_rgb_output_tv_level = value;
-        return S_OK;
-    }
-    return S_FALSE;
-}
-
-HRESULT XySubRenderFrameCreater::GetColorSpace( XyColorSpace *color_space )
-{
-    if (!color_space)
-    {
-        return S_FALSE;
-    }
-    *color_space = m_xy_color_space;
-    return S_OK;
-}
-
-XySubRenderFrameConfig XySubRenderFrameCreater::SnapshotConfig( XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect ) const
-{
-    XySubRenderFrameConfig cfg;
-    cfg.output_rect = output_rect;
-    cfg.clip_rect = clip_rect;
-    cfg.xy_color_space = color_space;
-    cfg.bitmap_layout = (color_space == XY_CS_AYUV_PLANAR) ? XyBitmap::PLANNA : XyBitmap::PACK;
-    cfg.vsfilter_compact_rgb_correction = m_vsfilter_compact_rgb_correction;
-    cfg.rgb_output_tv_level = m_rgb_output_tv_level;
-    if (color_space != XY_CS_ARGB && color_space != XY_CS_ARGB_F)
-        cfg.rgb_to_yuv = ColorConvTable::GetRgbToYuv(color_space == XY_CS_AUYV);
-    return cfg;
+    if (space != XY_CS_ARGB && space != XY_CS_ARGB_F)
+        rgb_to_yuv = ColorConvTable::GetRgbToYuv(space == XY_CS_AUYV);
 }
 
 // New libass/CSRI pixels must not reuse timestamp IDs after reconfiguration.
@@ -450,7 +370,7 @@ static void AssignNewBitmapIds(XySubRenderFrame* frame, UINT bitmap_count)
     }
 }
 
-XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRenderFrameConfig& cfg, UINT bitmap_count )
+XySubRenderFrame* XySubRenderFrame::Create( const XySubRenderFrameConfig& cfg, UINT bitmap_count )
 {
     XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
     ASSERT(result);
@@ -463,20 +383,20 @@ XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( const XySubRende
     return result;
 }
 
-DWORD XySubRenderFrameCreater::TransColor( const XySubRenderFrameConfig& cfg, DWORD argb )
+DWORD XySubRenderFrameConfig::TransColor(DWORD argb) const
 {
-    switch(cfg.xy_color_space)
+    switch(xy_color_space)
     {
     case XY_CS_AYUV_PLANAR:
     case XY_CS_AYUV:
     case XY_CS_AUYV:
-        return (argb & 0xff000000) | cfg.rgb_to_yuv((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+        return (argb & 0xff000000) | rgb_to_yuv((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
     case XY_CS_ARGB:
     case XY_CS_ARGB_F:
-        if (cfg.vsfilter_compact_rgb_correction) {
-            return ColorConvTable::VSFilterCompactCorretion(argb, cfg.rgb_output_tv_level);
+        if (vsfilter_compact_rgb_correction) {
+            return ColorConvTable::VSFilterCompactCorretion(argb, rgb_output_tv_level);
         }
-        else if (!cfg.rgb_output_tv_level)
+        else if (!rgb_output_tv_level)
         {
             return argb;
         }
@@ -487,63 +407,3 @@ DWORD XySubRenderFrameCreater::TransColor( const XySubRenderFrameConfig& cfg, DW
     }
     return argb;
 }
-
-XySubRenderFrame* XySubRenderFrameCreater::NewXySubRenderFrame( UINT bitmap_count )
-{
-    XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
-    ASSERT(result);
-    result->m_xy_color_space = m_xy_color_space;
-    result->m_bitmap_ids.SetCount(bitmap_count);
-    result->m_bitmaps.SetCount(bitmap_count);
-    AssignNewBitmapIds(result, bitmap_count);
-    return result;
-}
-
-XyBitmap* XySubRenderFrameCreater::CreateBitmap( const RECT& target_rect, bool inverted_alpha )
-{
-    return XyBitmap::CreateBitmap(target_rect, m_bitmap_layout, inverted_alpha);
-}
-
-DWORD XySubRenderFrameCreater::TransColor( DWORD argb )
-{
-    switch(m_xy_color_space)
-    {
-    case XY_CS_AYUV_PLANAR:
-    case XY_CS_AYUV:
-        return ColorConvTable::Argb2Ayuv(argb);
-        break;
-    case XY_CS_AUYV:
-        return ColorConvTable::Argb2Auyv(argb);
-        break;
-    case XY_CS_ARGB:
-    case XY_CS_ARGB_F:
-        if (m_vsfilter_compact_rgb_correction) {
-            return ColorConvTable::VSFilterCompactCorretion(argb, m_rgb_output_tv_level);
-        }
-        else
-        {
-            if (!m_rgb_output_tv_level)
-            {
-                return argb;
-            }
-            else
-            {
-                return ColorConvTable::RGB_PC_TO_TV(argb);
-            }
-        }
-        break;
-    }
-    return argb;
-}
-
-bool XySubRenderFrameCreater::GetVsfilterCompactRgbCorrection()
-{
-    return m_vsfilter_compact_rgb_correction;
-}
-
-bool XySubRenderFrameCreater::GetRgbOutputTvLevel()
-{
-    return m_rgb_output_tv_level;
-}
-
-

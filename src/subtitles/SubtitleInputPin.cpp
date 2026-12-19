@@ -145,14 +145,7 @@ CTextSubtitleInputPinHepler::CTextSubtitleInputPinHepler( CRenderedTextSubtitle 
 
 STDMETHODIMP CTextSubtitleInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate )
 {
-    m_pRTS->RemoveAllEntries();
-    m_pRTS->CreateSegments();
-    if (m_pRTS->m_ass_context.m_assloaded) {
-        m_pRTS->m_ass_context.FlushEvents();
-    }
-    if (m_pRTS->m_csri_context.m_csri_loaded) {
-        m_pRTS->m_csri_context.discard(1);
-    }
+    m_pRTS->ResetEmbeddedEvents();
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
@@ -258,48 +251,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
         }
         else if(m_mt.subtype == MEDIASUBTYPE_SSA || m_mt.subtype == MEDIASUBTYPE_ASS || m_mt.subtype == MEDIASUBTYPE_ASS2)
         {
-            if (m_pRTS->m_ass_context.m_assloaded && m_pRTS->m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
-                m_pRTS->m_ass_context.ProcessChunk(reinterpret_cast<const char*>(pData), len,
-                    tStart / 10000, (tStop - tStart) / 10000);
-                return S_OK;
-            }
-            if (m_pRTS->m_csri_context.m_csri_loaded && m_pRTS->m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI) {
-                m_pRTS->m_csri_context.push_packet(pData, len, tStart / 1e7, tStop / 1e7);
-                return S_OK;
-            }
-            CStringW str = UTF8To16(CStringA((LPCSTR)pData, len)).Trim();
-            if(!str.IsEmpty())
-            {
-                STSEntry stse;
-
-                int fields = m_mt.subtype == MEDIASUBTYPE_ASS2 ? 10 : 9;
-
-                CAtlList<CStringW> sl;
-                Explode(str, sl, ',', fields);
-                if(sl.GetCount() == fields)
-                {
-                    stse.readorder = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.layer = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.style = sl.RemoveHead();
-                    stse.actor = sl.RemoveHead();
-                    stse.marginRect.left = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.marginRect.right = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.marginRect.top = stse.marginRect.bottom = wcstol(sl.RemoveHead(), NULL, 10);
-                    if(fields == 10) stse.marginRect.bottom = wcstol(sl.RemoveHead(), NULL, 10);
-                    stse.effect = sl.RemoveHead();
-                    stse.str = sl.RemoveHead();
-                }
-
-                if(!stse.str.IsEmpty())
-                {
-                    m_pRTS->Add(stse.str, true, (int)(tStart / 10000), (int)(tStop / 10000), 
-                        stse.style, stse.actor, stse.effect, stse.marginRect, stse.layer, stse.readorder);
-                }
-            }
-            else
-            {
-                XY_LOG_WARN("Empty data");
-            }
+            m_pRTS->ReceiveAssPacket({CStringA(reinterpret_cast<const char*>(pData), len), tStart, tStop});
         }
         else
         {
@@ -567,14 +519,10 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 if (m_csri_loader) {
                     pRTS->m_csri_context.m_loader = m_csri_loader;
                 }
-                if (hasSubtitleHeader) {
-                    BYTE *header = mt.Format() + codecPrivateOffset;
-                    const size_t headerLength = mt.FormatLength() - codecPrivateOffset;
-                    pRTS->m_ass_context.LoadASSTrack(reinterpret_cast<char *>(header), (int)headerLength);
-                    if (m_csri_loader) {
-                        pRTS->m_csri_context.csri_load_memory(header, headerLength);
-                    }
-                } else {
+                char* header = hasSubtitleHeader ? reinterpret_cast<char*>(mt.Format() + codecPrivateOffset) : nullptr;
+                const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - codecPrivateOffset) : 0;
+                pRTS->OpenEmbeddedAss(header, length, mt.subtype == MEDIASUBTYPE_ASS2);
+                if (!hasSubtitleHeader) {
                     XY_LOG_WARN(L"Invalid ASS/SSA subtitle header for '" << pRTS->m_name.GetString() << L"'");
                 }
             }
@@ -644,6 +592,7 @@ STDMETHODIMP CSubtitleInputPin::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME
     if(m_helper)
     {
         m_helper->NewSegment(tStart, tStop, dRate);
+        InvalidateSubtitle(-1, m_helper->GetSubStream());
     }
     else
     {

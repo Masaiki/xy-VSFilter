@@ -2253,6 +2253,7 @@ bool CSimpleTextSubtitle::CopyStyles(const CSTSStyleMap& styles, bool fAppend)
 
 void CSimpleTextSubtitle::Empty()
 {
+    m_ass_packets.clear();
     m_dstScreenSize = CSize(0, 0);
     m_mod_resource_path.Empty();
     m_mod_image_cache.Clear();
@@ -2755,29 +2756,6 @@ int CSimpleTextSubtitle::TranslateSegmentEnd(int i, double fps)
         m_mode == TIME ? m_segments[i].end :
         m_mode == FRAME ? (int)(m_segments[i].end*1000/fps) :
         0);
-}
-
-void CSimpleTextSubtitle::TranslateSegmentStartEnd(int i, double fps, /*out*/int& start, /*out*/int& end)
-{
-    int n = m_segments.GetCount();
-    if(i < 0 || n <= i)
-    {
-        start=-1;
-        end=-1;
-    }
-    else
-    {
-        if(m_mode == TIME)
-        {
-            start = m_segments[i].start;
-            end = m_segments[i].end;
-        }
-        else //m_mode == FRAME
-        {
-            start = (int)(m_segments[i].start*1000/fps);
-            end = (int)(m_segments[i].end*1000/fps);
-        }
-    }
 }
 
 STSStyle* CSimpleTextSubtitle::GetStyle(int i)

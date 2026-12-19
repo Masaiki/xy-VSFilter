@@ -419,7 +419,8 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
     }
 }
 
-void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList, bool allowAddition )
+void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList,
+    const XySubRenderFrameConfig& config, bool allowAddition )
 {
     if (!output)
     {
@@ -430,9 +431,7 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     CAtlArray<GroupedDrawItems> grouped_draw_items;
     BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, allowAddition);
 
-    XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-
-    *output = render_frame_creater->NewXySubRenderFrame(grouped_draw_items.GetCount());
+    *output = XySubRenderFrame::Create(config, grouped_draw_items.GetCount());
     XySubRenderFrame& frame = **output;
     BitmapMruCache* cache = CacheManager::GetBitmapMruCache();
     std::vector<size_t> new_bitmaps;
@@ -443,7 +442,7 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
         if (POSITION pos = cache->Lookup(id)) {
             frame.m_bitmaps[i] = cache->GetAt(pos);
         } else {
-            frame.m_bitmaps[i].reset(render_frame_creater->CreateBitmap(group.clip_rect));
+            frame.m_bitmaps[i].reset(XyBitmap::CreateBitmap(group.clip_rect, config.bitmap_layout));
             group.PrepareMasks();
             new_bitmaps.push_back(i);
         }

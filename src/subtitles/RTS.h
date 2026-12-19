@@ -297,7 +297,8 @@ public:
     void PaintAll(CompositeDrawItemList* output, const CRectCoor2& clipRect,
         const CPointCoor2& margin,
         const SharedPtrCClipperPaintMachine &clipper,
-        CPoint p, const CPoint& org, const int time, const int alpha, REFERENCE_TIME rt);
+        CPoint p, const CPoint& org, const int time, const int alpha, REFERENCE_TIME rt,
+        const XySubRenderFrameConfig& config);
 };
 
 class CSubtitle: private CAtlList<CLine*>
@@ -576,6 +577,9 @@ private:
         CText::PendingPath pending;
     } m_lookahead;
     void ResetLegacyCache();
+    void ResetDecodedEvents();
+    void DecodeAssPacket(const AssPacket& packet);
+    bool m_ass2 = false;
     void EvictInactive(int now, double fps);
     void PrepareUpcoming(int now, double fps, double elapsedMs);
 
@@ -628,6 +632,13 @@ public:
     bool Init(const CRectCoor2& video_rect, const CRectCoor2& subtitle_target_rect,
         const SIZE& original_video_size); // will call Deinit()
     void Deinit();
+    XyRgbOutput m_rgb_output;
+    SubtitleRenderBackend ActualRenderBackend() const;
+    void SetRenderBackend(SubtitleRenderBackend backend);
+    void OpenEmbeddedAss(char* header, int size, bool ass2);
+    void ResetEmbeddedEvents();
+    void ReceiveAssPacket(AssPacket packet);
+    void ReplayAssPackets();
     void SetTextRendererMode(TextRendererMode mode);
     void SetVsFilterCompatibilityMode(VsFilterCompatibilityMode mode);
     void SetLibassRenderOptions(const LibassRenderOptions &options);
@@ -659,11 +670,11 @@ public:
     static void DoRender( const SIZECoor2& output_size, 
         const POINTCoor2& video_org, const RECTCoor2& margin_rect, 
         const CSubtitle2List& sub2List, 
-        CompositeDrawItemListList *compDrawItemListList /*output*/);
+        CompositeDrawItemListList *compDrawItemListList /*output*/, const XySubRenderFrameConfig& config);
     static void RenderOneSubtitle(const SIZECoor2& output_size, 
         const POINTCoor2& video_org, const RECTCoor2& margin_rect, 
         const CSubtitle2& sub2, 
-        CompositeDrawItemList* compDrawItemList /*output*/);
+        CompositeDrawItemList* compDrawItemList /*output*/, const XySubRenderFrameConfig& config);
     STDMETHODIMP_(bool) IsColorTypeSupported(int type);
     STDMETHODIMP_(bool) IsMovable();
     STDMETHODIMP_(bool) IsSimple();

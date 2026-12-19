@@ -229,6 +229,7 @@ TEST(LibassOptionsTest, RemovingOverridesRestoresOriginalTrack)
 TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
 {
     STSStyle style;
+    std::vector<AssPacket> packets;
     ASS_Context context(style);
     char header[] =
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
@@ -238,12 +239,14 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     LibassRenderOptions options;
     options.prune_delay = 0;
     context.ApplyRenderOptions(options);
-    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
+    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1, packets));
     char old[] = "1,0,,Default,0,0,0,,Expired";
     char live[] = "2,1,Actor,Default,5,6,7,,Still, visible";
-    context.ProcessChunk(old, sizeof(old) - 1, 0, 1000);
-    context.ProcessChunk(live, sizeof(live) - 1, 2000, 2000);
+    packets.push_back({old, 0, 10000000});
+    packets.push_back({live, 20000000, 40000000});
+    for (const auto& packet : packets) context.ProcessChunk(packet);
     ASSERT_NE(nullptr, RenderOptionsFrame(context, 2500));
+    ASSERT_EQ(1u, packets.size());
     ASSERT_EQ(1, context.m_track->n_events);
     options.style_overrides = L"FontSize=80";
     context.ApplyRenderOptions(options);

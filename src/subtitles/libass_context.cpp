@@ -2,6 +2,7 @@
 #include "libass_context.h"
 #include "STS.h"
 #include "LibassLog.h"
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -234,9 +235,15 @@ void ASS_Context::ConfigureRendering()
     ApplyDefaultStyle();
 
     // Only a demuxer can supply old events again after a backward seek.
-    if (m_streaming) {
+    if (m_packets) {
         ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
     }
+}
+
+static void ProcessPacket(ASS_Track* track, const AssPacket& packet)
+{
+    ass_process_chunk(track, packet.data.GetString(), packet.data.GetLength(),
+                      packet.StartMs(), packet.DurationMs());
 }
 
 bool ASS_Context::BuildTrack()
@@ -253,7 +260,7 @@ bool ASS_Context::BuildTrack()
     ass_set_extract_fonts(library.get(), m_options.use_embedded_fonts);
 
     decltype(m_track) track;
-    if (m_streaming) {
+    if (m_packets) {
         track.reset(ass_new_track(library.get()));
         if (!track) return false;
         ass_process_codec_private(track.get(), m_source.get(), static_cast<int>(m_source_size));
@@ -285,16 +292,9 @@ bool ASS_Context::BuildTrack()
         ass_process_force_style(track.get());
     }
 
-    if (m_streaming && m_track) {
-        // Packet field order is defined by the codec header. Do not serialize
-        // ASS_Event back into a guessed format, or resurrect pruned events.
-        for (int i = 0; i < m_track->n_events; ++i) {
-            const ASS_Event& e = m_track->events[i];
-            const auto packet = m_packets.find(e.ReadOrder);
-            if (packet == m_packets.end()) continue; // already in the codec header
-            ass_process_chunk(track.get(), packet->second.GetString(), packet->second.GetLength(),
-                              e.Start, e.Duration);
-        }
+    if (m_packets && m_track && m_track->n_events) {
+        for (const auto& packet : *m_packets)
+            ProcessPacket(track.get(), packet);
         if (track->n_events != m_track->n_events) return false;
     }
 
@@ -303,7 +303,7 @@ bool ASS_Context::BuildTrack()
     m_renderer = std::move(renderer);
     m_ass = std::move(library);
     ConfigureRendering();
-    m_assfontloaded = !m_streaming;
+    m_assfontloaded = !m_packets;
     m_assloaded = true;
     return true;
 }
@@ -315,47 +315,41 @@ bool ASS_Context::LoadASSFile(CString path)
     FILE* fp = _wfopen(path.GetString(), L"rb");
     if (!fp) return false;
     m_source = read_file_bytes(fp, &m_source_size);
-    m_streaming = false;
     return m_source && BuildTrack();
 }
 
-bool ASS_Context::LoadASSTrack(char* data, int size)
+bool ASS_Context::LoadASSTrack(char* data, int size, std::vector<AssPacket>& packets)
 {
     UnloadASS();
     if (size < 0 || (size && !data)) return false;
     m_source = std::make_unique<char[]>(size_t(size) + 1);
     if (size) memcpy(m_source.get(), data, size);
     m_source_size = size;
-    m_streaming = true;
+    m_packets = &packets;
     return BuildTrack();
 }
 
-void ASS_Context::ProcessChunk(const char* data, int size, long long start, long long duration)
+void ASS_Context::ProcessChunk(const AssPacket& packet)
 {
-    const int index = m_track->n_events;
-    ass_process_chunk(m_track.get(), data, size, start, duration);
-    if (m_track->n_events > index)
-        m_packets.emplace(m_track->events[index].ReadOrder, CStringA(data, size));
+    ProcessPacket(m_track.get(), packet);
 }
 
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
-    m_packets.clear();
 }
 
 ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
 {
     const int count = m_track->n_events;
     ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
-    if (m_streaming && m_track->n_events < count) {
-        // libass prunes at the end of rendering. Keep exactly its survivors.
-        decltype(m_packets) retained;
-        for (int i = 0; i < m_track->n_events; ++i) {
-            auto packet = m_packets.find(m_track->events[i].ReadOrder);
-            if (packet != m_packets.end()) retained.emplace(packet->first, std::move(packet->second));
-        }
-        m_packets.swap(retained);
+    if (m_packets && m_track->n_events < count) {
+        // Mirror libass's strict deadline, including its rounding to milliseconds.
+        const auto deadline = time - static_cast<long long>(m_options.prune_delay * 1000.0);
+        auto& packets = *m_packets;
+        packets.erase(std::remove_if(packets.begin(), packets.end(), [deadline](const AssPacket& p) {
+            return p.StartMs() + p.DurationMs() < deadline;
+        }), packets.end());
     }
     return image;
 }
@@ -365,7 +359,7 @@ void ASS_Context::UnloadASS()
     m_assloaded = false;
     m_assfontloaded = false;
     m_source.reset();
-    m_packets.clear();
+    m_packets = nullptr;
     m_extra_style_overrides.clear();
     m_track.reset();
     m_renderer.reset();

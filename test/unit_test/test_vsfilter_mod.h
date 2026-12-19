@@ -77,27 +77,6 @@ private:
     CStringW m_path;
 };
 
-class ScopedColorSpace
-{
-public:
-    ScopedColorSpace()
-        : m_creator(XySubRenderFrameCreater::GetDefaultCreater())
-        , m_previous(XY_CS_ARGB)
-    {
-        m_creator->GetColorSpace(&m_previous);
-        m_creator->SetColorSpace(XY_CS_ARGB);
-    }
-
-    ~ScopedColorSpace()
-    {
-        m_creator->SetColorSpace(m_previous);
-    }
-
-private:
-    XySubRenderFrameCreater* m_creator;
-    XyColorSpace m_previous;
-};
-
 SharedPtrCWord FindTextWord(CSubtitle* subtitle, int index)
 {
     if (!subtitle) {
@@ -164,7 +143,6 @@ TEST(VsFilterModTest, NegativeImageResultPersistsUntilResourceInvalidation)
 
 TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
 {
-    ScopedColorSpace color_space;
 
     ModStyleState gradient_state;
     gradient_state.paint[0].mode = MOD_PAINT_GRADIENT;
@@ -174,7 +152,7 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
     gradient_state.paint[0].colors[3] = 0x00ffffff;
     const DWORD solid_colors[2] = {0xffffffff, 0};
     const SharedPtrConstModPaintSource gradient =
-        CreateModPaintSource(gradient_state, 0, -1, solid_colors, 0);
+        CreateModPaintSource(gradient_state, 0, -1, solid_colors, 0, {});
 
     ASSERT_NE(nullptr, gradient.get());
     EXPECT_EQ(0xfe7f7f7f, gradient->GetColor(0, 1, 1, 2, 2, 0, 0, 0));
@@ -186,7 +164,7 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
         new ModImageResource(1, 1, rgba, sizeof(rgba), L"memory.png"));
     const DWORD image_solid_colors[2] = {0x80112233, 0};
     const SharedPtrConstModPaintSource image =
-        CreateModPaintSource(image_state, 0, -1, image_solid_colors, 0);
+        CreateModPaintSource(image_state, 0, -1, image_solid_colors, 0, {});
 
     ASSERT_NE(nullptr, image.get());
     EXPECT_NE(gradient->GetHash(), image->GetHash());
@@ -195,7 +173,7 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
     ModStyleState changed_gradient_state(gradient_state);
     changed_gradient_state.paint[0].colors[3] ^= 0x00010101;
     const SharedPtrConstModPaintSource changed_gradient =
-        CreateModPaintSource(changed_gradient_state, 0, -1, solid_colors, 0);
+        CreateModPaintSource(changed_gradient_state, 0, -1, solid_colors, 0, {});
     ASSERT_NE(nullptr, changed_gradient.get());
     EXPECT_NE(gradient->GetHash(), changed_gradient->GetHash());
 }
@@ -494,7 +472,6 @@ static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
 
 TEST(VsFilterModTest, BitmapCacheDistinguishesAlphaFormats)
 {
-    ScopedColorSpace color_space;
     for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
         SCOPED_TRACE(mode);
         CCritSec lock;

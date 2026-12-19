@@ -6,6 +6,8 @@
 #include "../subpic/color_conv_table.h"
 #include "XySubRenderIntf.h"
 
+struct SubPicDesc;
+
 class XyBitmap
 {
 public:
@@ -35,11 +37,12 @@ public:
     static void AlphaBltPack(SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch);
     static void AlphaBltPlannar(SubPicDesc& spd, POINT pos, SIZE size, const XyPlannerFormatExtra& pixels, int pitch);
 
-    static void BltPack( SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch );
 private:
     size_t capacity = 0;
     static void ClearBitmap(XyBitmap *bitmap, bool inverted_alpha);
 };
+
+struct XySubRenderFrameConfig;
 
 class XySubRenderFrame: public CUnknown, public IXySubRenderFrame
 {
@@ -54,6 +57,7 @@ public:
     STDMETHODIMP GetBitmap(int index, ULONGLONG *id, POINT *position, SIZE *size, LPCVOID *pixels, int *pitch);
     STDMETHODIMP GetBitmapExtra(int index, LPVOID extra_info);
 public:
+    static XySubRenderFrame* Create(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
     XySubRenderFrame();
     ~XySubRenderFrame();
 
@@ -68,8 +72,18 @@ public:
 
 typedef ::boost::shared_ptr<XySubRenderFrame> SharedPtrXySubRenderFrame;
 
+struct XyRgbOutput
+{
+    bool compact_correction = false;
+    bool tv_level = false;
+};
+
 struct XySubRenderFrameConfig
 {
+    XySubRenderFrameConfig() = default;
+    XySubRenderFrameConfig(XyColorSpace space, const RECT& output, const RECT& clip, XyRgbOutput rgb = {});
+    DWORD TransColor(DWORD argb) const;
+
     CRect output_rect;
     CRect clip_rect;
     XyColorSpace xy_color_space = XY_CS_ARGB;
@@ -86,37 +100,5 @@ struct XySubRenderFrameConfig
             vsfilter_compact_rgb_correction == other.vsfilter_compact_rgb_correction;
     }
 };
-
-class XySubRenderFrameCreater
-{
-public:
-    static XySubRenderFrameCreater* GetDefaultCreater();
-
-    HRESULT SetColorSpace(XyColorSpace color_space);
-    HRESULT SetVsfilterCompactRgbCorrection(bool value);
-    HRESULT SetRgbOutputTvLevel(bool value);
-
-    HRESULT GetColorSpace(XyColorSpace *color_space);
-    bool GetVsfilterCompactRgbCorrection();
-    bool GetRgbOutputTvLevel();
-
-    XySubRenderFrameConfig SnapshotConfig(XyColorSpace color_space, const RECT& output_rect, const RECT& clip_rect) const;
-
-    static XySubRenderFrame* NewXySubRenderFrame(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
-    static DWORD TransColor(const XySubRenderFrameConfig& cfg, DWORD argb);
-
-    XySubRenderFrame* NewXySubRenderFrame(UINT bitmap_count);
-    XyBitmap* CreateBitmap(const RECT& target_rect, bool inverted_alpha = true);
-    DWORD TransColor(DWORD argb);
-
-    XySubRenderFrameCreater():m_xy_color_space(XY_CS_ARGB), m_bitmap_layout(XyBitmap::PACK)
-        , m_vsfilter_compact_rgb_correction(false), m_rgb_output_tv_level(false){}
-private:
-    XyColorSpace m_xy_color_space;
-    bool m_vsfilter_compact_rgb_correction;
-    bool m_rgb_output_tv_level;
-    XyBitmap::MemLayout m_bitmap_layout;
-};
-
 
 #endif // __XY_BITMAP_674EB983_2A49_432D_A750_62C3B3E9DA67_H__
