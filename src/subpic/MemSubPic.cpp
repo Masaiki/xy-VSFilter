@@ -530,6 +530,91 @@ void CMemSubPic::SubsampleAndInterlace( const CRect& cRect, bool u_first )
     }
 }
 
+namespace
+{
+// Subtitle components are premultiplied, with inverse alpha (255 is transparent).
+struct SubtitleYuv
+{
+    BYTE v, u, y, a;
+};
+
+SubtitleYuv ReadSubtitle(const BYTE* pixel, bool argb)
+{
+    if(pixel[3] == 255)
+        return {0, 0, 0, 255};
+    if(!argb)
+        return {pixel[0], pixel[1], pixel[2], pixel[3]};
+    DWORD ayuv = ColorConvTable::PreMulArgb2Ayuv(pixel[3], pixel[2], pixel[1], pixel[0]);
+    return {BYTE(ayuv), BYTE(ayuv >> 8), BYTE(ayuv >> 16), pixel[3]};
+}
+
+WORD Blend16(WORD background, int color, int alpha)
+{
+    if(alpha == 255) return background;
+    return WORD(min(65535, (background * alpha >> 8) + (color << 8)));
+}
+}
+
+// AYUV has full-resolution chroma. For P21x each horizontal pair shares U/V,
+// including pairs that only partly overlap the subtitle.
+HRESULT CMemSubPic::AlphaBltHighDepth(SubPicDesc& dst, const CRect& rect,
+                                      const BYTE* src, int pitch, bool argb)
+{
+    const int height = abs(dst.h);
+    const CRect clip = rect & CRect(0, 0, dst.w, height);
+    if(clip.IsRectEmpty()) return S_FALSE;
+    const bool planar = dst.type == MSP_P210 || dst.type == MSP_P216;
+    if(planar && (dst.w & 1)) return E_INVALIDARG;
+
+    for(int y = clip.top; y < clip.bottom; ++y)
+    {
+        const BYTE* row = src + (y - rect.top) * pitch;
+        BYTE* line = dst.bits + (dst.h < 0 ? height - 1 - y : y) * dst.pitch;
+        if(planar)
+        {
+            WORD* luma = reinterpret_cast<WORD*>(line);
+            WORD* uv = reinterpret_cast<WORD*>(line + height * dst.pitch);
+            const WORD mask = dst.type == MSP_P210 ? 0xffc0 : 0xffff;
+            const SubtitleYuv clear = {0, 0, 0, 255};
+            for(int x = clip.left & ~1; x < clip.right; x += 2)
+            {
+                const auto a = x < clip.left ? clear : ReadSubtitle(row + (x - rect.left) * 4, argb);
+                const auto b = x + 1 >= clip.right ? clear : ReadSubtitle(row + (x + 1 - rect.left) * 4, argb);
+                if(a.a == 255 && b.a == 255) continue;
+                if(a.a != 255) luma[x] = Blend16(luma[x], a.y, a.a) & mask;
+                if(b.a != 255) luma[x+1] = Blend16(luma[x+1], b.y, b.a) & mask;
+                const int alpha = (a.a + b.a + 1) / 2;
+                uv[x] = Blend16(uv[x], (a.u + b.u + 1) / 2, alpha) & mask;
+                uv[x+1] = Blend16(uv[x+1], (a.v + b.v + 1) / 2, alpha) & mask;
+            }
+            continue;
+        }
+
+        for(int x = clip.left; x < clip.right; ++x)
+        {
+            const auto p = ReadSubtitle(row + (x - rect.left) * 4, argb);
+            if(p.a == 255) continue;
+            if(dst.type == MSP_Y410)
+            {
+                DWORD& pixel = reinterpret_cast<DWORD*>(line)[x];
+                const auto blend = [&](int shift, BYTE color) {
+                    WORD channel = WORD(((pixel >> shift) & 1023) << 6);
+                    return DWORD(Blend16(channel, color, p.a) >> 6) << shift;
+                };
+                pixel = (pixel & 0xc0000000) | blend(0, p.u) | blend(10, p.y) | blend(20, p.v);
+            }
+            else
+            {
+                WORD* pixel = reinterpret_cast<WORD*>(line) + x * 4;
+                pixel[0] = Blend16(pixel[0], p.u, p.a);
+                pixel[1] = Blend16(pixel[1], p.y, p.a);
+                pixel[2] = Blend16(pixel[2], p.v, p.a);
+            }
+        }
+    }
+    return S_OK;
+}
+
 STDMETHODIMP CMemSubPic::AlphaBlt( const RECT* pSrc, const RECT* pDst, SubPicDesc* pTarget )
 {    
     if(!pSrc || !pDst || !pTarget) {
@@ -537,6 +622,16 @@ STDMETHODIMP CMemSubPic::AlphaBlt( const RECT* pSrc, const RECT* pDst, SubPicDes
     }
     int src_type = m_spd.type;
     int dst_type = pTarget->type;
+
+    if(IsHighDepth422Or444(dst_type))
+    {
+        // The legacy allocator prepares packed AYUV during UnlockEx.
+        const CRect source(*pSrc), dest(*pDst);
+        if(source.Size() != dest.Size() || m_alpha_blt_dst_type != MSP_AYUV)
+            return E_INVALIDARG;
+        return AlphaBltHighDepth(*pTarget, dest, m_spd.bits + source.top * m_spd.pitch
+            + source.left * 4, m_spd.pitch, false);
+    }
 
     if( (src_type==MSP_RGBA && (dst_type == MSP_RGB32 ||
                                 dst_type == MSP_RGB24 ||

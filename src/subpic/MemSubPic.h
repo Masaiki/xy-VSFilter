@@ -30,6 +30,9 @@ typedef const UINT8 CUINT8, *PCUINT8;
 class CMemSubPic : public CSubPicExImpl
 {
 public:
+    static HRESULT AlphaBltHighDepth(SubPicDesc& dst, const CRect& rect,
+                                    const BYTE* src, int pitch, bool argb);
+
     static void AlphaBltYv12Luma(byte* dst, int dst_pitch, int w, int h, const byte* sub, const byte* alpha, int sub_pitch);
     static void AlphaBltYv12LumaC(byte* dst, int dst_pitch, int w, int h, const byte* sub, const byte* alpha, int sub_pitch);
 

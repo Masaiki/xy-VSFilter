@@ -57,6 +57,11 @@ void BltLineRGB32(DWORD* d, BYTE* sub, int w, const GUID& subtype)
             *db = (*db+*sub)>>1;
         }
     }
+    else if(subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216
+         || subtype == MEDIASUBTYPE_Y410 || subtype == MEDIASUBTYPE_Y416)
+    {
+        BlendHighDepthOsd(reinterpret_cast<BYTE*>(d), sub, w, subtype);
+    }
     else if(subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016)
     {
         //TODO: Fix ME!
@@ -339,7 +344,8 @@ void CDirectVobSubFilter::PrintMessages(BYTE* pOut)
         || subtype== MEDIASUBTYPE_NV12 || subtype==MEDIASUBTYPE_NV21 ) {
         pitchOut = bihOut.biWidth;
     }
-    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016) {
+    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016
+          || subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216) {
         pitchOut = bihOut.biWidth * 2;
     }
 

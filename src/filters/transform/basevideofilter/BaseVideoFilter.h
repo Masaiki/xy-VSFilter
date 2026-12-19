@@ -35,6 +35,7 @@ enum ColorSpaceDir
     OUTPUT_COLOR_SPACE = 1
 };
 CString GetColorSpaceName(ColorSpaceId colorSpace, ColorSpaceDir inputOrOutput);
+void BlendHighDepthOsd(BYTE* line, const BYTE* text, int width, const GUID& subtype);
 UINT GetOutputColorSpaceNumber();
 UINT GetInputColorSpaceNumber();
 ColorSpaceId Subtype2OutputColorSpaceId( const GUID& subtype, ColorSpaceId startPos =0 );
@@ -75,6 +76,7 @@ protected:
 	virtual HRESULT Transform(IMediaSample* pIn) = 0;
 	virtual HRESULT IsVideoInterlaced() {return false;}
 
+    HRESULT CopyExtendedYuv(BYTE* dst, const BYTE* src, const BITMAPINFOHEADER& in);
     void InitInputColorSpaces();
     void InitOutputColorSpaces();
     virtual void GetInputColorspaces(ColorSpaceId *preferredOrder, UINT *count);

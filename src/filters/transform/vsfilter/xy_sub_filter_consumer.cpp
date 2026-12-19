@@ -34,6 +34,8 @@
 #include "..\..\..\..\include\moreuuids.h"
 #include "../../../subtitles/xy_bitmap.h"
 #include "../../../subpic/alpha_blender.h"
+#include "../../../subpic/MemSubPic.h"
+#include "../basevideofilter/MediaSideData.h"
 
 #if ENABLE_XY_LOG_RENDERER_REQUEST
 #  define TRACE_RENDERER_REQUEST(msg) XY_LOG_TRACE(msg)
@@ -165,6 +167,17 @@ HRESULT XySubFilterConsumer::TryNotCopy(IMediaSample* pIn, const CMediaType& mt,
     BYTE* pDataIn = NULL;
     if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn)
         return S_FALSE;
+    if(IsHighDepth422Or444(m_spd.type))
+    {
+        const LONGLONG size = LONGLONG(in.cx) * in.cy * (bihIn.biBitCount / 8);
+        if(pIn->GetSize() < size) return VFW_E_BUFFER_UNDERFLOW;
+        if(sub != in)
+        {
+            m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
+            if(!m_spd.bits) return E_OUTOFMEMORY;
+            return CopyExtendedYuv(m_spd.bits, pDataIn, bihIn);
+        }
+    }
     if( sub==in )
     {
         m_spd.bits = pDataIn;
@@ -276,6 +289,7 @@ HRESULT XySubFilterConsumer::Transform(IMediaSample* pIn)
     pOut->SetDiscontinuity(pIn->IsDiscontinuity() == S_OK);
     pOut->SetSyncPoint(pIn->IsSyncPoint() == S_OK);
     pOut->SetPreroll(pIn->IsPreroll() == S_OK);
+    CopyHDRMediaSideData(pIn, pOut);
     //
 
     bool fInputFlipped = bihIn.biHeight >= 0 && bihIn.biCompression <= 3;
@@ -306,7 +320,8 @@ HRESULT XySubFilterConsumer::Transform(IMediaSample* pIn)
             TRACE_RENDERER_REQUEST("AlphaBlt finished");
         }
     }
-    CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    hr = CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    if(FAILED(hr)) return hr;
 
     PrintMessages(pDataOut);
     return m_pOutput->Deliver(pOut);
@@ -334,7 +349,13 @@ HRESULT XySubFilterConsumer::AlphaBlt(SubPicDesc& spd)
         }
         sub.w = size.cx;
         sub.h = size.cy;
-        BaseAlphaBlender::DefaultAlphaBlend(&sub, &dst, pos, size);
+        if(IsHighDepth422Or444(spd.type))
+        {
+            hr = CMemSubPic::AlphaBltHighDepth(spd, CRect(pos, size), sub.bits, sub.pitch, true);
+            if(FAILED(hr)) return hr;
+        }
+        else
+            BaseAlphaBlender::DefaultAlphaBlend(&sub, &dst, pos, size);
     }
     if (FAILED(hr))
     {
@@ -578,35 +599,7 @@ void XySubFilterConsumer::InitConsumerFields()
     BITMAPINFOHEADER bihIn;
     ExtractBIH(&m_pInput->CurrentMediaType(), &bihIn);
 
-    m_spd.type = -1;
-
-    if(subtype == MEDIASUBTYPE_YV12) m_spd.type = MSP_YV12;
-    else if(subtype == MEDIASUBTYPE_P010) m_spd.type = MSP_P010;
-    else if(subtype == MEDIASUBTYPE_P016) m_spd.type = MSP_P016;
-    else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) m_spd.type = MSP_IYUV;
-    else if(subtype == MEDIASUBTYPE_YUY2) m_spd.type = MSP_YUY2;
-    else if(subtype == MEDIASUBTYPE_RGB32) m_spd.type = MSP_RGB32;
-    else if(subtype == MEDIASUBTYPE_RGB24) m_spd.type = MSP_RGB24;
-    else if(subtype == MEDIASUBTYPE_RGB565) m_spd.type = MSP_RGB16;
-    else if(subtype == MEDIASUBTYPE_RGB555) m_spd.type = MSP_RGB15;
-    else if(subtype == MEDIASUBTYPE_NV12) m_spd.type = MSP_NV12;
-    else if(subtype == MEDIASUBTYPE_NV21) m_spd.type = MSP_NV21;
-    else if(subtype == MEDIASUBTYPE_AYUV) m_spd.type = MSP_AYUV;
-
-    m_spd.w = m_w;
-    m_spd.h = m_h;
-    m_spd.bpp = (m_spd.type == MSP_P010 || m_spd.type == MSP_P016) ? 16 :
-        (m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21) ? 8 : bihIn.biBitCount;
-    m_spd.pitch = m_spd.w*m_spd.bpp>>3;
-
-    m_pTempPicBuff.Free();
-    if(m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21)
-        m_pTempPicBuff.Allocate(4*m_spd.pitch*m_spd.h);//fix me: can be smaller
-    else if(m_spd.type == MSP_P010 || m_spd.type == MSP_P016)
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h+m_spd.pitch*m_spd.h/2);
-    else
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h);
-    m_spd.bits = (BYTE*)m_pTempPicBuff;
+    InitVideoFrame(subtype, bihIn, CSize(m_w, m_h), m_spd, m_pTempPicBuff);
 
     CSize video(bihIn.biWidth, bihIn.biHeight);
 
@@ -623,7 +616,8 @@ void XySubFilterConsumer::InitConsumerFields()
 bool XySubFilterConsumer::AdjustFrameSize(CSize& s)
 {
     int horizontal, vertical, resx2, resx2minw, resx2minh;
-    get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh);
+    if(FAILED(get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh)))
+        return false;
 
     bool fRet = (resx2 == 1) || (resx2 == 2 && s.cx*s.cy <= resx2minw*resx2minh);
 
@@ -1028,6 +1022,11 @@ void BltLineRGB32(DWORD* d, BYTE* sub, int w, const GUID& subtype)
             *db = (*db+*sub)>>1;
         }
     }
+    else if(subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216
+         || subtype == MEDIASUBTYPE_Y410 || subtype == MEDIASUBTYPE_Y416)
+    {
+        BlendHighDepthOsd(reinterpret_cast<BYTE*>(d), sub, w, subtype);
+    }
     else if(subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016)
     {
         //TODO: Fix ME!
@@ -1315,7 +1314,8 @@ void XySubFilterConsumer::PrintMessages(BYTE* pOut)
         || subtype== MEDIASUBTYPE_NV12 || subtype==MEDIASUBTYPE_NV21 ) {
         pitchOut = bihOut.biWidth;
     }
-    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016) {
+    else if (subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016
+          || subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216) {
         pitchOut = bihOut.biWidth * 2;
     }
 

@@ -59,9 +59,39 @@ const VIDEOINFOHEADER2* GetVideoInfoHeader2(const CMediaType& mt)
     return reinterpret_cast<const VIDEOINFOHEADER2*>(mt.Format());
 }
 
+bool IsPlanar422(const GUID& subtype)
+{
+    return subtype == MEDIASUBTYPE_P210 || subtype == MEDIASUBTYPE_P216;
+}
+
+bool IsPacked444(const GUID& subtype)
+{
+    return subtype == MEDIASUBTYPE_Y410 || subtype == MEDIASUBTYPE_Y416;
+}
+
+// These formats have a fixed number of bytes per pixel, including chroma.
+// Verify renderer-proposed types as well as decoder input before copying rows.
+bool ValidHighDepthLayout(const CMediaType& mt, LONG capacity = LONG_MAX)
+{
+    if(!IsPlanar422(mt.subtype) && !IsPacked444(mt.subtype)) return true;
+    if(!GetVideoInfoHeader2(mt) && !(mt.formattype == FORMAT_VideoInfo
+        && mt.Format() && mt.FormatLength() >= sizeof(VIDEOINFOHEADER))) return false;
+
+    BITMAPINFOHEADER bmi;
+    if(!ExtractBIH(&mt, &bmi)) return false;
+    const int bytes = mt.subtype == MEDIASUBTYPE_Y416 ? 8 : 4;
+    if(bmi.biWidth <= 0 || bmi.biHeight <= 0 || bmi.biCompression != mt.subtype.Data1
+    || bmi.biBitCount != bytes * 8 || (IsPlanar422(mt.subtype) && (bmi.biWidth & 1))
+    || bmi.biWidth > capacity / bytes / bmi.biHeight)
+        return false;
+
+    return !bmi.biSizeImage || bmi.biSizeImage >= DWORD(bmi.biWidth * bmi.biHeight * bytes);
+}
+
 bool IsHighDepthYuv(const GUID& subtype)
 {
-    return subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016;
+    return subtype == MEDIASUBTYPE_P010 || subtype == MEDIASUBTYPE_P016
+        || IsPlanar422(subtype) || IsPacked444(subtype);
 }
 
 bool IsYuvSubtype(const GUID& subtype)
@@ -126,7 +156,11 @@ const GUID* InputFmts[] =
     &MEDIASUBTYPE_RGB32,
     &MEDIASUBTYPE_RGB24,
     &MEDIASUBTYPE_RGB565, 
-    //&MEDIASUBTYPE_RGB555
+    // Format IDs are persisted in Colors. Append new entries in both tables.
+    &MEDIASUBTYPE_P210,
+    &MEDIASUBTYPE_P216,
+    &MEDIASUBTYPE_Y410,
+    &MEDIASUBTYPE_Y416,
 };
 
 const OutputFormatBase OutputFmts[] =
@@ -149,17 +183,16 @@ const OutputFormatBase OutputFmts[] =
     {&MEDIASUBTYPE_RGB32, 1, 32, BI_BITFIELDS},
     {&MEDIASUBTYPE_RGB24, 1, 24, BI_BITFIELDS},
     {&MEDIASUBTYPE_RGB565, 1, 16, BI_BITFIELDS},
-    //{&MEDIASUBTYPE_RGB555, 1, 16, BI_BITFIELDS},
+    {&MEDIASUBTYPE_P210, 1, 32, '012P'},
+    {&MEDIASUBTYPE_P216, 1, 32, '612P'},
+    {&MEDIASUBTYPE_Y410, 1, 32, '014Y'},
+    {&MEDIASUBTYPE_Y416, 1, 64, '614Y'},
 };
 
-//fixme: use the same function for by input and output
 CString OutputFmt2String(const OutputFormatBase& fmt)
 {
-    CString ret = CString(GuidNames[*fmt.subtype]);
-    if(!ret.Left(13).CompareNoCase(_T("MEDIASUBTYPE_"))) ret = ret.Mid(13);
-    if(fmt.biCompression == 3) ret += _T(" BITF");
-    if(*fmt.subtype == MEDIASUBTYPE_I420) ret = _T("I420"); // FIXME
-    else if(*fmt.subtype == MEDIASUBTYPE_NV21) ret = _T("NV21"); // FIXME
+    CString ret = Subtype2String(*fmt.subtype);
+    if(fmt.biCompression == BI_BITFIELDS) ret += _T(" BITF");
     return(ret);
 }
 
@@ -297,26 +330,35 @@ HRESULT CBaseVideoFilter::GetDeliveryBuffer(int w, int h, IMediaSample** ppOut)
 	if(FAILED(hr = ReconnectOutput(w, h)))
 		return hr;
 
-	if(FAILED(hr = m_pOutput->GetDeliveryBuffer(ppOut, NULL, NULL, 0)))
-		return hr;
+    CComPtr<IMediaSample> sample;
+    hr = m_pOutput->GetDeliveryBuffer(&sample, NULL, NULL, 0);
+    if(FAILED(hr)) return hr;
 
-	AM_MEDIA_TYPE* pmt;
-	if(SUCCEEDED((*ppOut)->GetMediaType(&pmt)) && pmt)
-	{
-		CMediaType mt = *pmt;
-        hr = m_pOutput->SetMediaType(&mt);
+    AM_MEDIA_TYPE* pmt = nullptr;
+    hr = sample->GetMediaType(&pmt);
+    if(FAILED(hr)) return hr;
+    if(pmt)
+    {
+        CMediaType mt(*pmt, &hr);
         DeleteMediaType(pmt);
         if(FAILED(hr)) return hr;
+        if(!ValidHighDepthLayout(mt, sample->GetSize()))
+            return VFW_E_BUFFER_OVERFLOW;
+        hr = m_pOutput->SetMediaType(&mt);
+        if(FAILED(hr)) return hr;
     }
+    else if(!ValidHighDepthLayout(m_pOutput->CurrentMediaType(), sample->GetSize()))
+        return VFW_E_BUFFER_OVERFLOW;
 
     // Apply a decoder's late color information after any allocator stride change.
     if(m_checkColorInfo)
     {
-        hr = UpdateColorInfo(*ppOut);
+        hr = UpdateColorInfo(sample);
         if(FAILED(hr)) return hr;
         m_checkColorInfo = false;
-	}
+    }
 
+    *ppOut = sample.Detach();
 	(*ppOut)->SetDiscontinuity(FALSE);
 	(*ppOut)->SetSyncPoint(TRUE);
 
@@ -471,9 +513,91 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 	return S_FALSE;
 }
 
+// Extension/cropping is done before subtitle composition. P21x has separate
+// full-height Y and UV planes. Y41x stores all channels in one packed pixel.
+HRESULT CBaseVideoFilter::CopyExtendedYuv(BYTE* dst, const BYTE* src, const BITMAPINFOHEADER& in)
+{
+    const GUID& subtype = m_pInput->CurrentMediaType().subtype;
+    const bool planar = IsPlanar422(subtype);
+    const int bytes = planar ? 2 : in.biBitCount / 8;
+    const int margin = (m_w - in.biWidth) / 2;
+    const int left = planar ? margin & ~1 : margin;
+    const int top = (m_h - in.biHeight) / 2;
+    if(m_w < in.biWidth || m_w >= 2 * in.biWidth) return E_NOTIMPL;
+
+    const auto* header = GetVideoInfoHeader2(m_pInput->CurrentMediaType());
+    const DWORD colorFlags = AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
+    const bool full = header && (header->dwControlFlags & colorFlags) == colorFlags
+        && (header->dwControlFlags & 0x7000) == 0x1000;
+    const WORD black = full ? 0 : 0x1000;
+    const DWORD black410 = 0xe0000200u | (DWORD(black >> 6) << 10);
+    const WORD black416[] = {0x8000, black, 0x8000, 0xffff};
+    for(int plane = 0; plane < (planar ? 2 : 1); ++plane)
+    {
+        for(int y = 0; y < m_h; ++y)
+        {
+            BYTE* row = dst + (plane * m_h + y) * m_w * bytes;
+            const int sy = y - top;
+            if(sy < 0 || sy >= in.biHeight || m_w != in.biWidth)
+            {
+                if(planar)
+                    std::fill_n(reinterpret_cast<WORD*>(row), m_w, plane ? 0x8000 : black);
+                else if(bytes == 4)
+                    std::fill_n(reinterpret_cast<DWORD*>(row), m_w, black410);
+                else
+                    for(int x = 0; x < m_w; ++x) memcpy(row + x * 8, black416, 8);
+            }
+            if(sy >= 0 && sy < in.biHeight)
+                memcpy(row + left * bytes, src + (plane * in.biHeight + sy) * in.biWidth * bytes,
+                       in.biWidth * bytes);
+        }
+    }
+    return S_OK;
+}
+
+void BlendHighDepthOsd(BYTE* line, const BYTE* text, int width, const GUID& subtype)
+{
+    for(int x = 0; x < width; ++x)
+    {
+        if(subtype == MEDIASUBTYPE_Y410)
+        {
+            DWORD& pixel = reinterpret_cast<DWORD*>(line)[x];
+            const DWORD y = (((pixel >> 10) & 1023) + (text[x] << 2)) / 2;
+            pixel = (pixel & ~(1023u << 10)) | (y << 10);
+        }
+        else
+        {
+            WORD& y = reinterpret_cast<WORD*>(line)[subtype == MEDIASUBTYPE_Y416 ? x * 4 + 1 : x];
+            y = (y + (text[x] << 8)) / 2;
+            if(subtype == MEDIASUBTYPE_P210) y &= 0xffc0;
+        }
+    }
+}
+
 HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE* pIn, int w, int h, int pitchIn, const GUID& subtype, bool fInterlaced)
 {
 	int abs_h = abs(h);
+    if(IsPlanar422(subtype) || IsPacked444(subtype))
+    {
+        BITMAPINFOHEADER out;
+        if(!ExtractBIH(&m_pOutput->CurrentMediaType(), &out)
+        || out.biCompression != subtype.Data1 || out.biWidth < w || out.biHeight != abs_h)
+            return VFW_E_TYPE_NOT_ACCEPTED;
+        // P21x has two full-height planes. Flip each plane independently.
+        const int planes = IsPlanar422(subtype) ? 2 : 1;
+        const int bytes = planes == 2 ? 2 : subtype == MEDIASUBTYPE_Y416 ? 8 : 4;
+        const int pitchOut = out.biWidth * bytes;
+        for(int plane = 0; plane < planes; ++plane)
+        {
+            for(int y = 0; y < abs_h; ++y)
+            {
+                const int srcY = h < 0 ? abs_h - 1 - y : y;
+                memcpy(pOut + (plane * abs_h + y) * pitchOut,
+                       pIn + (plane * abs_h + srcY) * pitchIn, w * bytes);
+            }
+        }
+        return S_OK;
+    }
 	BYTE* pInYUV[3] = {pIn, pIn + pitchIn*abs_h, pIn + pitchIn*abs_h + (pitchIn>>1)*(abs_h>>1)};
 	return CopyBuffer(pOut, pInYUV, w, h, pitchIn, subtype, fInterlaced);
 }
@@ -618,9 +742,9 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE** ppIn, int w, int h, int 
 
 HRESULT CBaseVideoFilter::CheckInputType(const CMediaType* mtIn)
 {
-	BITMAPINFOHEADER bih;
-	ExtractBIH(mtIn, &bih);
-    
+    if(!ValidHighDepthLayout(*mtIn)) return VFW_E_TYPE_NOT_ACCEPTED;
+    BITMAPINFOHEADER bih;
+    ExtractBIH(mtIn, &bih);
 	return mtIn->majortype == MEDIATYPE_Video 
 		&& GetInputSubtypePosition(mtIn->subtype)!=-1        
 		&& (mtIn->formattype == FORMAT_VideoInfo || mtIn->formattype == FORMAT_VideoInfo2)
@@ -631,6 +755,7 @@ HRESULT CBaseVideoFilter::CheckInputType(const CMediaType* mtIn)
 
 HRESULT CBaseVideoFilter::CheckTransform(const CMediaType* mtIn, const CMediaType* mtOut)
 {
+    if(!ValidHighDepthLayout(*mtOut)) return VFW_E_TYPE_NOT_ACCEPTED;
     if (GetInputSubtypePosition(mtIn->subtype)<0 || GetOutputSubtypePosition(mtOut->subtype)<0)
         return VFW_E_TYPE_NOT_ACCEPTED;
     bool can_transform = true;
@@ -774,7 +899,11 @@ HRESULT CBaseVideoFilter::BuildOutputType(int index, bool videoInfo2, CMediaType
 	bihOut.biPlanes = m_outputFmt[index]->biPlanes;
 	bihOut.biBitCount = m_outputFmt[index]->biBitCount;
 	bihOut.biCompression = m_outputFmt[index]->biCompression;
-	bihOut.biSizeImage = w*h*bihOut.biBitCount>>3;
+	const LONGLONG imageSize = static_cast<LONGLONG>(w) * h * bihOut.biBitCount / 8;
+    if(imageSize <= 0 || imageSize > LONG_MAX) return VFW_E_TYPE_NOT_ACCEPTED;
+    bihOut.biSizeImage = static_cast<DWORD>(imageSize);
+    if(IsPlanar422(pmt->subtype) || IsPacked444(pmt->subtype))
+        pmt->SetSampleSize(bihOut.biSizeImage);
 
 	if(!videoInfo2)
 	{

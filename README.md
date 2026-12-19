@@ -73,6 +73,13 @@ For **xy-VSFilter**, enable **DirectVobSub** in the player's DirectShow filter
 settings. During playback, check the active filters to see which one loaded.
 If subtitles appear twice, disable the player's own subtitle rendering.
 
+For high-bit-depth YUV video, DirectVobSub can keep P010/P016 (4:2:0),
+P210/P216 (4:2:2), or Y410/Y416 (4:4:4) when both ends support the format.
+On the **Colors** tab, leave **Follow preferred order of upstream filter**
+enabled to try the current high-bit-depth format first. A manual order can
+prefer an 8-bit format. New formats are appended and enabled on upgrade.
+Older versions may reset the list after you save it with a newer version.
+
 In **PotPlayer**, the auto-loading DirectVobSub filter can pick up embedded tracks
 with the built-in video decoder when embedded subtitle loading is enabled. Once
 DirectVobSub takes over, those tracks may disappear from PotPlayer's subtitle

@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
+#include "../../../subpic/ISubPic.h"
 #include "moreuuids.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 #include "../../../subtitles/TextRendererMode.h"
@@ -1208,13 +1209,58 @@ void DirectVobSubImpl::SaveLibassRenderOptionsToRegistry() const
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_LIBASS_BITMAP_CACHE_MAX_SIZE), m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE]);
 }
 
+void CDirectVobSub::InitVideoFrame(const GUID& subtype, const BITMAPINFOHEADER& input, CSize size,
+                                   SubPicDesc& frame, CAutoVectorPtr<BYTE>& scratch)
+{
+    frame.type = -1;
+
+    if(subtype == MEDIASUBTYPE_YV12) frame.type = MSP_YV12;
+    else if(subtype == MEDIASUBTYPE_P010) frame.type = MSP_P010;
+    else if(subtype == MEDIASUBTYPE_P016) frame.type = MSP_P016;
+    else if(subtype == MEDIASUBTYPE_P210) frame.type = MSP_P210;
+    else if(subtype == MEDIASUBTYPE_P216) frame.type = MSP_P216;
+    else if(subtype == MEDIASUBTYPE_Y410) frame.type = MSP_Y410;
+    else if(subtype == MEDIASUBTYPE_Y416) frame.type = MSP_Y416;
+    else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) frame.type = MSP_IYUV;
+    else if(subtype == MEDIASUBTYPE_YUY2) frame.type = MSP_YUY2;
+    else if(subtype == MEDIASUBTYPE_RGB32) frame.type = MSP_RGB32;
+    else if(subtype == MEDIASUBTYPE_RGB24) frame.type = MSP_RGB24;
+    else if(subtype == MEDIASUBTYPE_RGB565) frame.type = MSP_RGB16;
+    else if(subtype == MEDIASUBTYPE_RGB555) frame.type = MSP_RGB15;
+    else if(subtype == MEDIASUBTYPE_NV12) frame.type = MSP_NV12;
+    else if(subtype == MEDIASUBTYPE_NV21) frame.type = MSP_NV21;
+    else if(subtype == MEDIASUBTYPE_AYUV) frame.type = MSP_AYUV;
+
+    const bool yuv8 = frame.type == MSP_YV12 || frame.type == MSP_IYUV
+        || frame.type == MSP_NV12 || frame.type == MSP_NV21;
+    const bool p01x = frame.type == MSP_P010 || frame.type == MSP_P016;
+    const bool p21x = frame.type == MSP_P210 || frame.type == MSP_P216;
+    // SubPicDesc uses the pitch of one plane, while biBitCount covers the entire image.
+    frame.w = size.cx;
+    frame.h = size.cy;
+    frame.bpp = (p01x || p21x) ? 16 : yuv8 ? 8 : input.biBitCount;
+    frame.pitch = frame.w * (frame.bpp / 8);
+
+    scratch.Free();
+    const size_t plane = size_t(frame.pitch) * frame.h;
+    if(IsHighDepth422Or444(frame.type))
+    {
+        if(size != CSize(input.biWidth, input.biHeight))
+            scratch.Allocate(p21x ? 2 * plane : plane);
+    }
+    else if(yuv8)
+        scratch.Allocate(4 * plane);
+    else if(p01x)
+        scratch.Allocate(plane + plane / 2);
+    else
+        scratch.Allocate(plane);
+    frame.bits = scratch;
+}
+
 CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     : DirectVobSubImpl(options, pLock)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-    BYTE* pData = NULL;
-    UINT nSize = 0;
 
     m_supported_filter_verion = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SUPPORTED_VERSION), 0);
     m_config_info_version = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_VERSION), 0);
@@ -1342,53 +1388,40 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = CSize(0,0);
 
     m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USE_UPSTREAM_PREFERRED_ORDER), true);
-    // get output colorspace config
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-    if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_OUTPUT_COLORFORMATS), &pData, &nSize)
-        && pData && nSize == 2*GetOutputColorSpaceNumber())
-    {
-        for (unsigned i=0;i<nSize/2;i++)
+    // Saved entries are (format ID, enabled) pairs in user preference order.
+    // Only the 13/17-entry layout has the same IDs. Older versions predate
+    // AYUV at index 8, so their RGB entries would select different formats.
+    auto loadFormats = [](UINT key, ColorSpaceOpt* formats, UINT count, UINT previousCount) {
+        BYTE* data = nullptr;
+        UINT size = 0;
+        UINT saved = 0;
+        if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(key), &data, &size)
+            && data && (size == 2 * count || size == 2 * previousCount))
         {
-            m_outputColorSpace[i].color_space = static_cast<ColorSpaceId>(pData[2*i]);
-            m_outputColorSpace[i].selected = !!pData[2*i+1];
+            saved = size / 2;
+            bool seen[MAX_COLOR_SPACE] = {};
+            for(UINT i = 0; i < saved; ++i)
+            {
+                const BYTE id = data[2*i];
+                if(id >= saved || seen[id])
+                {
+                    saved = 0;
+                    break;
+                }
+                seen[id] = true;
+                formats[i].color_space = id;
+                formats[i].selected = data[2*i+1] != 0;
+            }
         }
-    }
-    else
-    {
-        for (unsigned i=0;i<GetOutputColorSpaceNumber();i++)
+        delete [] data;
+        for(UINT i = saved; i < count; ++i)
         {
-            m_outputColorSpace[i].color_space = static_cast<ColorSpaceId>(i);
-            m_outputColorSpace[i].selected = true;
+            formats[i].color_space = i;
+            formats[i].selected = true;
         }
-    }
-
-    // get input colorspace config
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-    if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_INPUT_COLORFORMATS), &pData, &nSize)
-        && pData && nSize == 2*GetInputColorSpaceNumber())
-    {
-        for (unsigned i=0;i<nSize/2;i++)
-        {
-            m_inputColorSpace[i].color_space = static_cast<ColorSpaceId>(pData[2*i]);
-            m_inputColorSpace[i].selected = !!pData[2*i+1];
-        }        
-    }
-    else
-    {
-        for (unsigned i=0;i<GetOutputColorSpaceNumber();i++)
-        {
-            m_inputColorSpace[i].color_space = static_cast<ColorSpaceId>(i);
-            m_inputColorSpace[i].selected = true;
-        }
-    }
+    };
+    loadFormats(IDS_RG_OUTPUT_COLORFORMATS, m_outputColorSpace, GetOutputColorSpaceNumber(), 17);
+    loadFormats(IDS_RG_INPUT_COLORFORMATS, m_inputColorSpace, GetInputColorSpaceNumber(), 13);
 
     //
     m_ZoomRect.left = m_ZoomRect.top = 0;
@@ -1461,13 +1494,6 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_xy_bool_opt[BOOL_ENABLE_ZP_ICON] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_ENABLEZPICON), 0);
 
     LoadKnownSourceFilters(&m_known_source_filters_guid, &m_known_source_filters_name);
-
-    if(pData)
-    {
-        delete [] pData;
-        pData = NULL;
-    }
-
 }
 
 STDMETHODIMP CDirectVobSub::UpdateRegistry()

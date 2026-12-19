@@ -208,6 +208,17 @@ HRESULT CDirectVobSubFilter::TryNotCopy(IMediaSample* pIn, const CMediaType& mt,
     BYTE* pDataIn = NULL;
     if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn)
         return S_FALSE;
+    if(IsHighDepth422Or444(m_spd.type))
+    {
+        const LONGLONG size = LONGLONG(in.cx) * in.cy * (bihIn.biBitCount / 8);
+        if(pIn->GetSize() < size) return VFW_E_BUFFER_UNDERFLOW;
+        if(sub != in)
+        {
+            m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
+            if(!m_spd.bits) return E_OUTOFMEMORY;
+            return CopyExtendedYuv(m_spd.bits, pDataIn, bihIn);
+        }
+    }
     if( sub==in )
     {
         m_spd.bits = pDataIn;
@@ -354,7 +365,8 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
             }
         }
     }
-    CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    hr = CopyBuffer(pDataOut, (BYTE*)spd.bits, spd.w, abs(spd.h)*(fFlip?-1:1), spd.pitch, mt.subtype);
+    if(FAILED(hr)) return hr;
 
     PrintMessages(pDataOut);
     return m_pOutput->Deliver(pOut);
@@ -654,35 +666,7 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	BITMAPINFOHEADER bihIn;
 	ExtractBIH(&m_pInput->CurrentMediaType(), &bihIn);
 
-	m_spd.type = -1;
-
-	if(subtype == MEDIASUBTYPE_YV12) m_spd.type = MSP_YV12;
-    else if(subtype == MEDIASUBTYPE_P010) m_spd.type = MSP_P010;
-    else if(subtype == MEDIASUBTYPE_P016) m_spd.type = MSP_P016;
-	else if(subtype == MEDIASUBTYPE_I420 || subtype == MEDIASUBTYPE_IYUV) m_spd.type = MSP_IYUV;
-	else if(subtype == MEDIASUBTYPE_YUY2) m_spd.type = MSP_YUY2;
-	else if(subtype == MEDIASUBTYPE_RGB32) m_spd.type = MSP_RGB32;
-	else if(subtype == MEDIASUBTYPE_RGB24) m_spd.type = MSP_RGB24;
-	else if(subtype == MEDIASUBTYPE_RGB565) m_spd.type = MSP_RGB16;
-	else if(subtype == MEDIASUBTYPE_RGB555) m_spd.type = MSP_RGB15;
-    else if(subtype == MEDIASUBTYPE_NV12) m_spd.type = MSP_NV12;
-    else if(subtype == MEDIASUBTYPE_NV21) m_spd.type = MSP_NV21;
-    else if(subtype == MEDIASUBTYPE_AYUV) m_spd.type = MSP_AYUV;
-
-	m_spd.w = m_w;
-	m_spd.h = m_h;
-	m_spd.bpp = (m_spd.type == MSP_P010 || m_spd.type == MSP_P016) ? 16 :
-        (m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21) ? 8 : bihIn.biBitCount;
-	m_spd.pitch = m_spd.w*m_spd.bpp>>3;
-
-    m_pTempPicBuff.Free();
-    if(m_spd.type == MSP_YV12 || m_spd.type == MSP_IYUV || m_spd.type == MSP_NV12 || m_spd.type == MSP_NV21)
-        m_pTempPicBuff.Allocate(4*m_spd.pitch*m_spd.h);//fix me: can be smaller
-    else if(m_spd.type == MSP_P010 || m_spd.type == MSP_P016)
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h+m_spd.pitch*m_spd.h/2);
-    else
-        m_pTempPicBuff.Allocate(m_spd.pitch*m_spd.h);
-	m_spd.bits = (BYTE*)m_pTempPicBuff;
+    InitVideoFrame(subtype, bihIn, CSize(m_w, m_h), m_spd, m_pTempPicBuff);
 
 	CSize video(bihIn.biWidth, bihIn.biHeight), window = video;
 	if(AdjustFrameSize(window)) video += video;
@@ -693,7 +677,9 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	//m_pSubPicQueue = m_fDoPreBuffering
 	//	? (ISubPicQueue*)new CSubPicQueue(MAX_SUBPIC_QUEUE_LENGTH, pSubPicAllocator, &hr)
 	//	: (ISubPicQueue*)new CSubPicQueueNoThread(pSubPicAllocator, &hr);
-    m_simple_provider = new SimpleSubPicProvider2(m_spd.type, CSize(m_w, m_h), window, video_rect, this, &hr);
+    // Keep subtitles in packed AYUV until they are blended into the high-depth video.
+    const int subtitleTarget = IsHighDepth422Or444(m_spd.type) ? MSP_AYUV : m_spd.type;
+    m_simple_provider = new SimpleSubPicProvider2(subtitleTarget, CSize(m_w, m_h), window, video_rect, this, &hr);
 
 	if(FAILED(hr)) m_simple_provider = NULL;
 
@@ -706,7 +692,8 @@ void CDirectVobSubFilter::InitSubPicQueue()
 bool CDirectVobSubFilter::AdjustFrameSize(CSize& s)
 {
 	int horizontal, vertical, resx2, resx2minw, resx2minh;
-	get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh);
+	if(FAILED(get_ExtendPicture(&horizontal, &vertical, &resx2, &resx2minw, &resx2minh)))
+        return false;
 
 	bool fRet = (resx2 == 1) || (resx2 == 2 && s.cx*s.cy <= resx2minw*resx2minh);
 

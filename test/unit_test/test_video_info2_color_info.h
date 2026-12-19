@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include "../../src/filters/BaseClasses/streams.h"
 #include <dvdmedia.h>
+#include "../../src/subpic/MemSubPic.h"
 #include "../../src/filters/transform/BaseVideoFilter/BaseVideoFilter.h"
 
 namespace {
@@ -141,6 +142,7 @@ public:
     }
 
     using CBaseVideoFilter::GetDeliveryBuffer;
+    using CBaseVideoFilter::CopyBuffer;
 
 protected:
     HRESULT Transform(IMediaSample *) { return E_NOTIMPL; }
@@ -418,6 +420,133 @@ TEST_F(VideoConnectionTest, KeepsNegotiatedTypeIfRendererDeclinesColorChange)
     CMediaType current;
     ASSERT_EQ(S_OK, output->ConnectionMediaType(&current));
     EXPECT_EQ(0u, reinterpret_cast<VIDEOINFOHEADER2*>(current.Format())->dwControlFlags);
+}
+
+TEST_F(VideoConnectionTest, RejectsOversizedAllocatorStrideWithoutChangingOutput)
+{
+    CMediaType mt = MakeP010VideoType(0);
+    mt.subtype.Data1 = '012P';
+    auto& bmi = reinterpret_cast<VIDEOINFOHEADER2*>(mt.Format())->bmiHeader;
+    bmi.biCompression = mt.subtype.Data1;
+    bmi.biPlanes = 1;
+    bmi.biBitCount = 32;
+    bmi.biSizeImage = 1280 * 720 * 4;
+    mt.SetSampleSize(bmi.biSizeImage);
+    ASSERT_EQ(S_OK, input->SetMediaType(&mt));
+    ASSERT_EQ(S_OK, output->Connect(sink->GetPin(0), &mt));
+    ASSERT_EQ(S_OK, output->Active());
+
+    bmi.biWidth = 1344;
+    bmi.biSizeImage = 1344 * 720 * 4;
+    mt.SetSampleSize(bmi.biSizeImage);
+    sink->GetPin(0)->allocator->SetMediaType(mt);
+    CComPtr<IMediaSample> sample;
+    EXPECT_EQ(VFW_E_BUFFER_OVERFLOW, filter->GetDeliveryBuffer(1280, 720, &sample));
+    ASSERT_TRUE(sample == NULL);
+    CMediaType current;
+    ASSERT_EQ(S_OK, output->ConnectionMediaType(&current));
+    EXPECT_EQ(1280, reinterpret_cast<VIDEOINFOHEADER2*>(current.Format())->bmiHeader.biWidth);
+    EXPECT_EQ(S_OK, filter->GetDeliveryBuffer(1280, 720, &sample));
+}
+
+TEST(HighDepthYuvTest, Blends422PairsOnOneRowAndPreservesTransparentPixels)
+{
+    for(int type : {MSP_P210, MSP_P216})
+    {
+        WORD pixels[16];
+        for(auto& word : pixels) word = 0x8040;
+        SubPicDesc dst;
+        dst.type = type;
+        dst.bits = reinterpret_cast<BYTE*>(pixels);
+        dst.w = 4;
+        dst.h = -2;
+        dst.pitch = 8;
+        const BYTE ayuv[] = {64, 192, 100, 0, 0, 0, 0, 255};
+        ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(1, 0, 3, 1), ayuv, 8, false));
+        // The odd left edge covers one of the two pixels sharing this chroma.
+        for(int i = 0; i < 16; ++i)
+        {
+            WORD expected = 0x8040;
+            if(i == 5) expected = 100 << 8;
+            if(i == 12) expected = type == MSP_P210 ? 0xa000 : 0xa020;
+            if(i == 13) expected = type == MSP_P210 ? 0x6000 : 0x6020;
+            EXPECT_EQ(expected, pixels[i]);
+        }
+    }
+}
+
+TEST(HighDepthYuvTest, PreservesPackedAlphaAndBlendsAtNativePrecision)
+{
+    const BYTE ayuv[] = {8, 16, 32, 128, 0, 0, 0, 255};
+    SubPicDesc dst;
+    dst.w = 2;
+    dst.h = 1;
+    dst.type = MSP_Y410;
+    DWORD packed[] = {0x80000000u | (102u << 20) | (202u << 10) | 302u, 0x12345678u};
+    dst.bits = reinterpret_cast<BYTE*>(packed);
+    dst.pitch = sizeof(packed);
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, false));
+    EXPECT_EQ(0x80000000u | (83u << 20) | (229u << 10) | 215u, packed[0]);
+    EXPECT_EQ(0x12345678u, packed[1]);
+
+    dst.type = MSP_Y416;
+    WORD words[] = {302, 202, 102, 456, 1, 2, 3, 4};
+    dst.bits = reinterpret_cast<BYTE*>(words);
+    dst.pitch = sizeof(words);
+    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltHighDepth(dst, CRect(0, 0, 2, 1), ayuv, 8, false));
+    const WORD expected[] = {4247, 8293, 2099, 456, 1, 2, 3, 4};
+    EXPECT_EQ(0, memcmp(words, expected, sizeof(words)));
+}
+
+TEST(BaseVideoFilterTest, PreservesHighDepthYuvLayoutAndFlipsEachPlane)
+{
+    for(DWORD code : {DWORD('012P'), DWORD('612P'), DWORD('014Y'), DWORD('614Y')})
+    {
+        SCOPED_TRACE(code);
+        const bool planar = code == '012P' || code == '612P';
+        const int bytes = code == '614Y' ? 8 : 4;
+        CMediaType mt = MakeP010VideoType(0x7a421581);
+        mt.subtype.Data1 = code;
+        auto& bmi = reinterpret_cast<VIDEOINFOHEADER2*>(mt.Format())->bmiHeader;
+        bmi.biCompression = code;
+        bmi.biPlanes = 1;
+        bmi.biWidth = 4;
+        bmi.biHeight = 2;
+        bmi.biBitCount = bytes * 8;
+        bmi.biSizeImage = 8 * bytes;
+        mt.SetSampleSize(bmi.biSizeImage);
+
+        HRESULT result = S_OK;
+        CComPtr<TestBaseVideoFilter> filter = new TestBaseVideoFilter(&result);
+        CComPtr<TestVideoSourceFilter> source = new TestVideoSourceFilter(mt, &result);
+        ASSERT_EQ(S_OK, result);
+        ASSERT_EQ(S_OK, filter->GetPin(0)->ReceiveConnection(source->GetPin(0), &mt));
+        CMediaType output;
+        ASSERT_EQ(S_OK, filter->GetMediaType(0, &output));
+        EXPECT_EQ(mt.subtype, output.subtype);
+        auto* video = reinterpret_cast<VIDEOINFOHEADER2*>(output.Format());
+        EXPECT_EQ(bmi.biSizeImage, video->bmiHeader.biSizeImage);
+        EXPECT_EQ(0x7a421581u, video->dwControlFlags);
+        video->bmiHeader.biWidth = 6;
+        video->bmiHeader.biSizeImage = 12 * bytes;
+        ASSERT_EQ(S_OK, filter->GetPin(1)->SetMediaType(&output));
+        BYTE src[64], dst[96];
+        for(int i = 0; i < 64; ++i) src[i] = BYTE(i);
+        const int stride = planar ? 8 : 4 * bytes;
+        const int out_stride = stride * 3 / 2;
+        for(int h : {2, -2})
+        {
+            memset(dst, 0xee, sizeof(dst));
+            ASSERT_EQ(S_OK, filter->CopyBuffer(dst, src, 4, h, stride, mt.subtype));
+            for(int row = 0; row < (planar ? 4 : 2); ++row)
+            {
+                const int from = h < 0 ? row ^ 1 : row;
+                EXPECT_EQ(0, memcmp(dst + row * out_stride, src + from * stride, stride));
+                EXPECT_EQ(0xee, dst[row * out_stride + stride]);
+            }
+        }
+        EXPECT_EQ(S_OK, filter->GetPin(0)->Disconnect());
+    }
 }
 
 TEST(BaseVideoFilterTest, ClearsYuvOnlyMetadataForDifferentOutputSubtypes)
