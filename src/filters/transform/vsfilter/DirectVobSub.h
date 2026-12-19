@@ -28,6 +28,11 @@
 #include "XyOptionsImpl.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 
+class SubtitleStreams;
+class CSubtitleInputPin;
+class CRenderedTextSubtitle;
+class CVobSubSettings;
+
 class DirectVobSubImpl : public IDirectVobSub2, public XyOptionsImpl, public IFilterVersion
 {
 public:
@@ -79,6 +84,14 @@ protected:
     LibassRenderOptions NormalizeLibassOptionsInPlace();
     void LoadLibassRenderOptionsFromRegistry();
     void SaveLibassRenderOptionsToRegistry() const;
+
+    void ConfigureSubtitlePin(CSubtitleInputPin& pin) const;
+    void ConfigureTextRenderer(CRenderedTextSubtitle& text) const;
+    bool UpdateRendererOption(unsigned field, const CAtlArray<CSubtitleInputPin*>& pins,
+                              const SubtitleStreams& streams);
+    void ConfigureVobSub(CVobSubSettings& settings) const;
+    HRESULT ApplyStyleEdits(CRenderedTextSubtitle* text, const SubStyle* styles,
+                            int count, bool rememberOriginals);
 
     virtual HRESULT GetCurStyles(SubStyle sub_style[], int count) { return E_NOTIMPL; }
     virtual HRESULT SetCurStyles(const SubStyle sub_style[], int count) { return E_NOTIMPL; }

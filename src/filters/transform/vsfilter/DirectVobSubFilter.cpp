@@ -69,7 +69,6 @@ using namespace DirectVobSubXyOptions;
 CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid)
     : CDirectVobSub(DirectVobFilterOptions, &m_csSubLock)
     , CBaseVideoFilter(NAME("CDirectVobSubFilter"), punk, phr, clsid)
-    , m_nSubtitleId(-1)
     , m_fMSMpeg4Fix(false)
     , m_fps(25)
 {
@@ -120,10 +119,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
 
     HRESULT hr = S_OK;
     auto pin = new CTextInputPin(this, m_pLock, &m_csSubLock, &hr);
-    pin->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-    pin->m_text_renderer_mode = NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
-    pin->m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
-    pin->m_libass_options = GetLibassRenderOptions();
+    ConfigureSubtitlePin(*pin);
     m_pTextInput.Add(pin);
     ASSERT(SUCCEEDED(hr));
 
@@ -137,9 +133,6 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     memset(&m_CurrentVIH2, 0, sizeof(VIDEOINFOHEADER2));
 
     m_followUpstreamOrder = m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
-
-    m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
-    m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
 }
 
 CDirectVobSubFilter::~CDirectVobSubFilter()
@@ -211,7 +204,11 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	{
 		double dRate = m_pInput->CurrentRate();
 
-        m_tPrev = m_pInput->CurrentStartTime() + rtStart * (m_bExternalSubtitle ? dRate : 1);
+        const auto segmentStart = m_pInput->CurrentStartTime();
+        {
+            CAutoLock lock(&m_csSubLock);
+            m_tPrev = segmentStart + rtStart * (m_streams.IsExternal() ? dRate : 1);
+        }
 
 		REFERENCE_TIME rtAvgTimePerFrame = rtStop - rtStart;
 		if(CComQIPtr<ISubClock2> pSC2 = m_pSubClock)
@@ -933,38 +930,10 @@ STDMETHODIMP CDirectVobSubFilter::GetPages(CAUUID* pPages)
 }
 
 // IDirectVobSub
-STDMETHODIMP CDirectVobSubFilter::get_LanguageName(int iLanguage, WCHAR** ppName)
+STDMETHODIMP CDirectVobSubFilter::get_LanguageName(int language, WCHAR** name)
 {
-    XY_LOG_INFO(iLanguage);
-	HRESULT hr = CDirectVobSub::get_LanguageName(iLanguage, ppName);
-
-	if(!ppName) return E_POINTER;
-
-	if(hr == NOERROR)
-	{
-        CAutoLock cAutolock(&m_csSubLock);
-
-		hr = E_INVALIDARG;
-
-		int i = iLanguage;
-
-		POSITION pos = m_pSubStreams.GetHeadPosition();
-		while(i >= 0 && pos)
-		{
-			CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-
-			if(i < pSubStream->GetStreamCount())
-			{
-				pSubStream->GetStreamInfo(i, ppName, NULL);
-				hr = NOERROR;
-				break;
-			}
-
-			i -= pSubStream->GetStreamCount();
-		}
-	}
-
-	return hr;
+    CAutoLock lock(&m_csSubLock);
+    return m_streams.LanguageName(language, name);
 }
 
 STDMETHODIMP CDirectVobSubFilter::put_PreBuffering(bool fDoPreBuffering)
@@ -1404,7 +1373,7 @@ void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
 
             // AddSubStream keeps at least one text input pin free, but after a disconnect it is not
             // necessarily the last one.
-            CTextInputPin* pFreeInput = NULL;
+            CSubtitleInputPin* pFreeInput = NULL;
             for (size_t i = 0; i < m_pTextInput.GetCount() && !pFreeInput; i++) {
                 if (!m_pTextInput[i]->IsConnected()) {
                     pFreeInput = m_pTextInput[i];
@@ -1430,13 +1399,9 @@ bool CDirectVobSubFilter::Open()
 
 	CAutoLock cAutolock(&m_csSubLock);
 
-	m_pSubStreams.RemoveAll();
-    m_fIsSubStreamEmbeded.RemoveAll();
+    m_streams.Clear();
 
 	m_frd.files.RemoveAll();
-
-    m_bExternalSubtitle = false;
-    m_ExternalSubstreams.clear();
 
 	CAtlArray<CString> paths;
 
@@ -1463,10 +1428,7 @@ bool CDirectVobSubFilter::Open()
 //            CAutoTiming t(TEXT("CRenderedTextSubtitle::Open"), 0);
             XY_AUTO_TIMING(TEXT("CRenderedTextSubtitle::Open"));
             CAutoPtr<CRenderedTextSubtitle> pRTS(new CRenderedTextSubtitle(&m_csSubLock));
-            pRTS && (pRTS->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]));
-            if (pRTS) pRTS->SetTextRendererMode(NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]));
-            if (pRTS) pRTS->SetVsFilterCompatibilityMode(NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]));
-            if (pRTS) pRTS->SetLibassRenderOptions(GetLibassRenderOptions());
+            if (pRTS) ConfigureTextRenderer(*pRTS);
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
@@ -1500,11 +1462,8 @@ bool CDirectVobSubFilter::Open()
 
 		if(pSubStream)
 		{
-			m_pSubStreams.AddTail(pSubStream);
-            m_fIsSubStreamEmbeded.AddTail(false);
+            m_streams.AddExternal(pSubStream);
 			m_frd.files.AddTail(ret[i].full_file_name);
-
-            m_ExternalSubstreams.push_back(pSubStream);
 		}
 	}
 
@@ -1512,8 +1471,7 @@ bool CDirectVobSubFilter::Open()
 	{
 		if(m_pTextInput[i]->IsConnected())
         {
-			m_pSubStreams.AddTail(m_pTextInput[i]->GetSubStream());
-            m_fIsSubStreamEmbeded.AddTail(true);
+            m_streams.AddEmbedded(m_pTextInput[i]->GetSubStream());
         }
 	}
 
@@ -1524,7 +1482,7 @@ bool CDirectVobSubFilter::Open()
 
 	m_frd.RefreshEvent.Set();
 
-	return(m_pSubStreams.GetCount() > 0);
+	return !m_streams.Sources().empty();
 }
 
 void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
@@ -1536,71 +1494,21 @@ void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
 
 	InvalidateSubtitle();
 
-	CComPtr<ISubStream> pSubStream;
-
-	if(!m_xy_bool_opt[BOOL_HIDE_SUBTITLES])
-	{
-		int i = m_xy_int_opt[INT_SELECTED_LANGUAGE];
-
-		for(POSITION pos = m_pSubStreams.GetHeadPosition(); i >= 0 && pos; pSubStream = NULL)
-		{
-			pSubStream = m_pSubStreams.GetNext(pos);
-
-			if(i < pSubStream->GetStreamCount())
-			{
-				CAutoLock cAutoLock(&m_csSubLock);
-				pSubStream->SetStream(i);
-				break;
-			}
-
-			i -= pSubStream->GetStreamCount();
-		}
-	}
-
-	SetSubtitle(pSubStream, fApplyDefStyle);
-}
-
-void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle)
-{
-    XY_LOG_INFO(XY_LOG_VAR_2_STR(pSubStream)<<XY_LOG_VAR_2_STR(fApplyDefStyle));
-    HRESULT hr = NOERROR;
-    CAutoLock cAutolock(&m_csSubLock);
-
+	m_streams.Select(m_xy_int_opt[INT_SELECTED_LANGUAGE], m_xy_bool_opt[BOOL_HIDE_SUBTITLES]);
+    ISubStream* pSubStream = m_streams.Current();
     CSize playres(0,0);
-    m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
-    m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
 	if(pSubStream)
 	{
-		CAutoLock cAutolock(&m_csSubLock);
-
 		CLSID clsid;
 		pSubStream->GetClassID(&clsid);
 
-		if(clsid == __uuidof(CVobSubFile))
-		{
-			CVobSubSettings* pVSS = dynamic_cast<CVobSubFile*>(pSubStream);
-
-			if(fApplyDefStyle)
-			{
-				pVSS->SetAlignment(m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT], m_xy_size_opt[SIZE_PLACEMENT_PERC].cx, m_xy_size_opt[SIZE_PLACEMENT_PERC].cy, 1, 1);
-				pVSS->m_fOnlyShowForcedSubs = m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS];
-			}
-		}
-		else if(clsid == __uuidof(CVobSubStream))
-		{
-			CVobSubSettings* pVSS = dynamic_cast<CVobSubStream*>(pSubStream);
-
-			if(fApplyDefStyle)
-			{
-				pVSS->SetAlignment(m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT], m_xy_size_opt[SIZE_PLACEMENT_PERC].cx, m_xy_size_opt[SIZE_PLACEMENT_PERC].cy, 1, 1);
-				pVSS->m_fOnlyShowForcedSubs = m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS];
-			}
-		}
-		else if(clsid == __uuidof(CRenderedTextSubtitle))
+		if (auto* vob = dynamic_cast<CVobSubSettings*>(pSubStream))
+        {
+            if (fApplyDefStyle) ConfigureVobSub(*vob);
+        }
+        else if(clsid == __uuidof(CRenderedTextSubtitle))
 		{
 			CRenderedTextSubtitle* pRTS = dynamic_cast<CRenderedTextSubtitle*>(pSubStream);
-            pRTS->Deinit();//clear caches
-
             STSStyle s = m_defStyle;
             if(m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT])
             {
@@ -1633,33 +1541,6 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 				pRTS->m_dPARCompensation = 1.00;
 			}
 
-            switch(pRTS->m_eYCbCrMatrix)
-            {
-            case CSimpleTextSubtitle::YCbCrMatrix_BT601:
-                m_video_yuv_matrix_decided_by_sub = ColorConvTable::BT601;
-                break;
-            case CSimpleTextSubtitle::YCbCrMatrix_BT709:
-                m_video_yuv_matrix_decided_by_sub = ColorConvTable::BT709;
-                break;
-            case CSimpleTextSubtitle::YCbCrMatrix_BT2020:
-                m_video_yuv_matrix_decided_by_sub = ColorConvTable::BT2020;
-                break;
-            default:
-                m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
-                break;
-            }
-            switch(pRTS->m_eYCbCrRange)
-            {
-            case CSimpleTextSubtitle::YCbCrRange_PC:
-                m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_PC;
-                break;
-            case CSimpleTextSubtitle::YCbCrRange_TV:
-                m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_TV;
-                break;
-            default:
-                m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
-                break;
-            }
             pRTS->Deinit();
             playres = pRTS->m_dstScreenSize;
         }
@@ -1689,41 +1570,14 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
                 color_type = CompositionObject::YUV_Rec2020;
             }
 
-            if(!IsHighDepthYuvTarget(m_spd.type))
-                m_video_yuv_matrix_decided_by_sub = (m_w > m_bt601Width || m_h > m_bt601Height)
-                    ? ColorConvTable::BT709 : ColorConvTable::BT601;
             sub->SetYuvType(color_type, range_type);
         }
     }
 
-	if(!fApplyDefStyle)
-	{
-		int i = 0;
-
-		POSITION pos = m_pSubStreams.GetHeadPosition();
-		while(pos)
-		{
-			CComPtr<ISubStream> pSubStream2 = m_pSubStreams.GetNext(pos);
-
-			if(pSubStream == pSubStream2)
-			{
-				m_xy_int_opt[INT_SELECTED_LANGUAGE] = i + pSubStream2->GetStream();
-				break;
-			}
-
-			i += pSubStream2->GetStreamCount();
-		}
-	}
-
-	m_nSubtitleId = reinterpret_cast<DWORD_PTR>(pSubStream);
-
-    SetYuvMatrix(pSubStream);
+    SetYuvMatrix();
 
     m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = playres;
-    if (m_simple_provider) {
-        m_bExternalSubtitle = (std::find(m_ExternalSubstreams.cbegin(), m_ExternalSubstreams.cend(), pSubStream) != m_ExternalSubstreams.cend());
-        m_simple_provider->SetSubPicProvider(CComQIPtr<ISubPicProviderEx>(pSubStream));
-    }
+    m_simple_provider->SetSubPicProvider(CComQIPtr<ISubPicProviderEx>(pSubStream));
 }
 
 void CDirectVobSubFilter::InvalidateSubtitle(REFERENCE_TIME rtInvalidate, DWORD_PTR nSubtitleId)
@@ -1733,7 +1587,7 @@ void CDirectVobSubFilter::InvalidateSubtitle(REFERENCE_TIME rtInvalidate, DWORD_
 
 	if(m_simple_provider)
 	{
-		if(nSubtitleId == -1 || nSubtitleId == m_nSubtitleId)
+		if(nSubtitleId == -1 || nSubtitleId == reinterpret_cast<DWORD_PTR>(m_streams.Current()))
 		{
 			DbgLog((LOG_TRACE, 3, "InvalidateSubtitle::Invalidate"));
 			m_simple_provider->Invalidate(rtInvalidate);
@@ -1751,14 +1605,9 @@ void CDirectVobSubFilter::AddSubStream(ISubStream* pSubStream)
 		rts->SetLibassRenderOptions(GetLibassRenderOptions());
 	}
 
-	POSITION pos = m_pSubStreams.Find(pSubStream);
-	if(!pos)
-    {
-        m_pSubStreams.AddTail(pSubStream);
-        m_fIsSubStreamEmbeded.AddTail(true);//todo: fix me
-    }
+	m_streams.AddEmbedded(pSubStream);
 
-	int len = m_pTextInput.GetCount();
+    int len = m_pTextInput.GetCount();
 	for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
 		if(m_pTextInput[i]->IsConnected()) len--;
 
@@ -1766,10 +1615,7 @@ void CDirectVobSubFilter::AddSubStream(ISubStream* pSubStream)
 	{
 		HRESULT hr = S_OK;
         auto pin = new CTextInputPin(this, m_pLock, &m_csSubLock, &hr);
-        pin->m_render_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-        pin->m_text_renderer_mode = NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
-        pin->m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
-        pin->m_libass_options = GetLibassRenderOptions();
+        ConfigureSubtitlePin(*pin);
 		m_pTextInput.Add(pin);
 	}
 }
@@ -1779,29 +1625,17 @@ void CDirectVobSubFilter::RemoveSubStream(ISubStream* pSubStream)
     XY_LOG_INFO(pSubStream);
 	CAutoLock cAutoLock(&m_csSubLock);
 
-    POSITION pos = m_pSubStreams.GetHeadPosition();
-    POSITION pos2 = m_fIsSubStreamEmbeded.GetHeadPosition();
-    while(pos!=NULL)
-    {
-        if( m_pSubStreams.GetAt(pos)==pSubStream )
-        {
-            m_pSubStreams.RemoveAt(pos);
-            m_fIsSubStreamEmbeded.RemoveAt(pos2);
-            break;
-        }
-        else
-        {
-            m_pSubStreams.GetNext(pos);
-            m_fIsSubStreamEmbeded.GetNext(pos2);
-        }
-    }
+    m_streams.Remove(pSubStream);
 }
 
 void CDirectVobSubFilter::Post_EC_OLE_EVENT(CString str, DWORD_PTR nSubtitleId)
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(str)<<XY_LOG_VAR_2_STR(nSubtitleId));
-	if(nSubtitleId != -1 && nSubtitleId != m_nSubtitleId)
-		return;
+    {
+        CAutoLock lock(&m_csSubLock);
+        if (nSubtitleId != -1 && nSubtitleId != reinterpret_cast<DWORD_PTR>(m_streams.Current()))
+            return;
+    }
 
 	CComQIPtr<IMediaEventSink> pMES = m_pGraph;
 	if(!pMES) return;
@@ -2012,55 +1846,23 @@ void CDirectVobSubFilter::GetOutputColorspaces( ColorSpaceId *preferredOrder, UI
     delete []color_space;
 }
 
-HRESULT CDirectVobSubFilter::GetIsEmbeddedSubStream( int iSelected, bool *fIsEmbedded )
+HRESULT CDirectVobSubFilter::GetIsEmbeddedSubStream(int language, bool* embedded)
 {
-    XY_LOG_INFO(iSelected);
-    CAutoLock cAutolock(&m_csSubLock);
-
-    HRESULT hr = E_INVALIDARG;
-    if (!fIsEmbedded)
-    {
-        return S_FALSE;
-    }
-
-    int i = iSelected;
-    *fIsEmbedded = false;
-
-    POSITION pos = m_pSubStreams.GetHeadPosition();
-    POSITION pos2 = m_fIsSubStreamEmbeded.GetHeadPosition();
-    while(i >= 0 && pos)
-    {
-        CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-        bool isEmbedded = m_fIsSubStreamEmbeded.GetNext(pos2);
-        if(i < pSubStream->GetStreamCount())
-        {
-            hr = NOERROR;
-            *fIsEmbedded = isEmbedded;
-            break;
-        }
-
-        i -= pSubStream->GetStreamCount();
-    }
-    return hr;
+    CAutoLock lock(&m_csSubLock);
+    return m_streams.IsEmbedded(language, embedded);
 }
 
-void CDirectVobSubFilter::UpdateLanguageCount()
-{
-    CAutoLock cAutolock(&m_csSubLock);
-
-    int tmp = 0;
-    POSITION pos = m_pSubStreams.GetHeadPosition();
-    while(pos) {
-        tmp += m_pSubStreams.GetNext(pos)->GetStreamCount();
-    }
-    m_xy_int_opt[INT_LANGUAGE_COUNT] = tmp;
-}
-
-void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
+void CDirectVobSubFilter::SetYuvMatrix()
 {
     XY_LOG_INFO("");
     ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
     ColorConvTable::YuvRangeType yuv_range = ColorConvTable::RANGE_TV;
+
+    auto scriptMatrix = m_streams.ScriptMatrix();
+    const auto scriptRange = m_streams.ScriptRange();
+    if (!IsHighDepthYuvTarget(m_spd.type) && dynamic_cast<CRenderedHdmvSubtitle*>(m_streams.Current()))
+        scriptMatrix = (m_w > m_bt601Width || m_h > m_bt601Height)
+            ? ColorConvTable::BT709 : ColorConvTable::BT601;
 
     // Preserve explicit script and user choices. Prefer signalled video
     // colors over guessing from resolution for high-bit-depth input.
@@ -2069,9 +1871,9 @@ void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
 
     if ( m_xy_int_opt[INT_COLOR_SPACE]==CDirectVobSub::YuvMatrix_AUTO )
     {
-        if (m_video_yuv_matrix_decided_by_sub!=ColorConvTable::NONE)
+        if (scriptMatrix != ColorConvTable::NONE)
         {
-            yuv_matrix = m_video_yuv_matrix_decided_by_sub;
+            yuv_matrix = scriptMatrix;
         }
         else if(video.matrix != ColorConvTable::NONE)
         {
@@ -2121,8 +1923,8 @@ void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
 
     if( m_xy_int_opt[INT_YUV_RANGE]==CDirectVobSub::YuvRange_Auto )
     {
-        if (m_video_yuv_range_decided_by_sub!=ColorConvTable::RANGE_NONE)
-            yuv_range = m_video_yuv_range_decided_by_sub;
+        if (scriptRange != ColorConvTable::RANGE_NONE)
+            yuv_range = scriptRange;
         else if(video.range != ColorConvTable::RANGE_NONE)
             yuv_range = video.range;
         else
@@ -2144,7 +1946,7 @@ void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
         }
     }
 
-    if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(stream)) {
+    if (auto* rts = m_streams.Text()) {
         rts->m_render_settings.matrix = yuv_matrix;
         rts->m_render_settings.range = yuv_range;
         rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
@@ -2155,24 +1957,6 @@ void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
 //
 // XyOptionsImpl
 //
-
-void CDirectVobSubFilter::UpdateLibassRenderOptions()
-{
-    const LibassRenderOptions options = NormalizeLibassOptionsInPlace();
-
-    for(int i = 0; i < m_pTextInput.GetCount(); i++)
-        m_pTextInput[i]->m_libass_options = options;
-    POSITION pos = m_pSubStreams.GetHeadPosition();
-    while(pos)
-    {
-        CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-        auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
-        if (rts) {
-            rts->SetLibassRenderOptions(options);
-        }
-    }
-    InvalidateSubtitle();
-}
 
 HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
 {
@@ -2203,79 +1987,12 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
     case BIN2_SUBTITLE_TIMING:
         InvalidateSubtitle();
         break;
-    case INT_SUBTITLE_RENDER_BACKEND:
-    {
-        const auto backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-        m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = static_cast<int>(backend);
-        for(int i = 0; i < m_pTextInput.GetCount(); i++)
-            m_pTextInput[i]->m_render_backend = backend;
-        POSITION pos = m_pSubStreams.GetHeadPosition();
-        while(pos)
-        {
-            CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-            auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
-            if (rts) {
-                rts->SetRenderBackend(backend);
-            }
+    default:
+        if (UpdateRendererOption(field, m_pTextInput, m_streams)) {
+            InvalidateSubtitle();
         }
-        InvalidateSubtitle();
         break;
     }
-    case INT_TEXT_RENDERER_MODE:
-    {
-        const auto mode = NormalizeTextRendererMode(m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
-        m_xy_int_opt[INT_TEXT_RENDERER_MODE] = static_cast<int>(mode);
-        for(int i = 0; i < m_pTextInput.GetCount(); i++)
-            m_pTextInput[i]->m_text_renderer_mode = mode;
-        POSITION pos = m_pSubStreams.GetHeadPosition();
-        while(pos)
-        {
-            CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-            auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
-            if (rts) {
-                rts->SetTextRendererMode(mode);
-            }
-        }
-        InvalidateSubtitle();
-        break;
-    }
-    case INT_VSFILTER_COMPATIBILITY_MODE:
-    {
-        const auto mode = NormalizeVsFilterCompatibilityMode(m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
-        m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE] = static_cast<int>(mode);
-        for(int i = 0; i < m_pTextInput.GetCount(); i++)
-            m_pTextInput[i]->m_vsfilter_compatibility_mode = mode;
-        POSITION pos = m_pSubStreams.GetHeadPosition();
-        while(pos)
-        {
-            CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-            auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
-            if (rts) {
-                rts->SetVsFilterCompatibilityMode(mode);
-            }
-        }
-        InvalidateSubtitle();
-        break;
-    }
-    case INT_LIBASS_HINTING_MODE:
-    case DOUBLE_LIBASS_FONT_SCALE:
-    case DOUBLE_LIBASS_LINE_SPACING:
-    case DOUBLE_LIBASS_LINE_POSITION:
-    case INT_LIBASS_SHAPER:
-    case INT_LIBASS_STYLE_OVERRIDE:
-    case BOOL_LIBASS_SCALE_SIGNS:
-    case BOOL_LIBASS_JUSTIFY:
-    case STRING_LIBASS_STYLE_OVERRIDES:
-    case STRING_LIBASS_STYLES_FILE:
-    case STRING_LIBASS_FONTS_DIR:
-    case BOOL_LIBASS_USE_EMBEDDED_FONTS:
-    case DOUBLE_LIBASS_PRUNE_DELAY:
-    case INT_LIBASS_GLYPH_CACHE_LIMIT:
-    case INT_LIBASS_BITMAP_CACHE_MAX_SIZE:
-        UpdateLibassRenderOptions();
-        break;
-    }
-
     return hr;
 }
 
@@ -2285,30 +2002,16 @@ HRESULT CDirectVobSubFilter::DoGetField(unsigned field, void *value)
     switch(field)
     {
     case INT_LANGUAGE_COUNT:
-        UpdateLanguageCount();
-        hr = DirectVobSubImpl::DoGetField(field, value);
+        {
+            CAutoLock lock(&m_csSubLock);
+            *static_cast<int*>(value) = m_streams.LanguageCount();
+        }
         break;
     case INT_CUR_STYLES_COUNT:
         {
-            CAutoLock cAutoLock(&m_csFilter);
-            ISubStream *pSubStream = NULL;
-            if (m_nSubtitleId!=-1)
-            {
-                pSubStream = reinterpret_cast<ISubStream *>(m_nSubtitleId);
-            }
-            if (dynamic_cast<CRenderedTextSubtitle*>(pSubStream)!=NULL)
-            {
-                hr = S_OK;
-                CRenderedTextSubtitle * rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream);
-                *(int*)value = rts->m_styles.GetCount();
-            }
-            else
-            {
-                hr = S_FALSE;
-                *(int*)value = 0;
-            }
+            CAutoLock lock(&m_csSubLock);
+            return m_streams.StyleCount(static_cast<int*>(value));
         }
-        break;
     case INT_ACTUAL_SUBTITLE_RENDER_BACKEND:
         *(int*)value = static_cast<int>(GetActualSubtitleRenderBackend());
         break;
@@ -2321,108 +2024,20 @@ HRESULT CDirectVobSubFilter::DoGetField(unsigned field, void *value)
 
 SubtitleRenderBackend CDirectVobSubFilter::GetActualSubtitleRenderBackend()
 {
-    CAutoLock cAutoLock(&m_csFilter);
-
-    ISubStream *pSubStream = nullptr;
-    if (m_nSubtitleId != static_cast<DWORD_PTR>(-1)) {
-        pSubStream = reinterpret_cast<ISubStream *>(m_nSubtitleId);
-    }
-
-    auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream);
-    return rts ? rts->ActualRenderBackend() : SUBTITLE_RENDER_BACKEND_VSFILTER;
+    CAutoLock lock(&m_csSubLock);
+    return m_streams.ActualBackend();
 }
 
-//
-// DirectVobSubImpl
-//
-HRESULT CDirectVobSubFilter::GetCurStyles( SubStyle sub_style[], int count )
+HRESULT CDirectVobSubFilter::GetCurStyles(SubStyle styles[], int count)
 {
-    CAutoLock cAutoLock(&m_csFilter);
-    ISubStream *curSubStream = NULL;
-    if (m_nSubtitleId!=-1)
-    {
-        curSubStream = reinterpret_cast<ISubStream *>(m_nSubtitleId);
-    }
-    if (dynamic_cast<CRenderedTextSubtitle*>(curSubStream)!=NULL)
-    {
-        CRenderedTextSubtitle * rts = dynamic_cast<CRenderedTextSubtitle*>(curSubStream);
-        if (count != rts->m_styles.GetCount())
-        {
-            return E_INVALIDARG;
-        }
-        POSITION pos = rts->m_styles.GetStartPosition();
-        int i = 0;
-        while(pos)
-        {
-            CSTSStyleMap::CPair *pair = rts->m_styles.GetNext(pos);
-            if (!pair)
-            {
-                return E_FAIL;
-            }
-            if (pair->m_key.GetLength()>=countof(sub_style[0].name))
-            {
-                return ERROR_BUFFER_OVERFLOW;
-            }
-            wcscpy_s(sub_style[i].name, pair->m_key.GetString());
-            if (sub_style[i].style)
-            {
-                *(STSStyle*)(sub_style[i].style) = *pair->m_value;
-            }
-            i++;
-        }
-    }
-    else
-    {
-        return S_FALSE;
-    }
-    return S_OK;
+    CAutoLock lock(&m_csSubLock);
+    return m_streams.GetStyles(styles, count);
 }
 
-HRESULT CDirectVobSubFilter::SetCurStyles( const SubStyle sub_style[], int count )
+HRESULT CDirectVobSubFilter::SetCurStyles(const SubStyle styles[], int count)
 {
-    HRESULT hr = NOERROR;
-    CAutoLock cAutoLock(&m_csFilter);
-    sub_style += 1;
-    ISubStream *curSubStream = NULL;
-    if (m_nSubtitleId!=-1)
-    {
-        curSubStream = reinterpret_cast<ISubStream *>(m_nSubtitleId);
-    }
-    CRenderedTextSubtitle *rts;
-    if (rts = dynamic_cast<CRenderedTextSubtitle*>(curSubStream))
-    {
-        if (count != rts->m_styles.GetCount())
-        {
-            return E_INVALIDARG;
-        }
-        for (int i=0;i<count;i++)
-        {
-            if (!rts->m_styles.Lookup(sub_style[i].name))
-            {
-                return E_FAIL;
-            }
-        }
-        bool changed = false;
-        for (int i=0;i<count;i++)
-        {
-            STSStyle * style = NULL;
-            rts->m_styles.Lookup(sub_style[i].name, style);
-            ASSERT(style);
-            if (sub_style[i].style)
-            {
-                *style = *static_cast<STSStyle*>(sub_style[i].style);
-                changed = true;
-            }
-        }
-        if (changed) {
-            hr = OnOptionChanged(BIN2_CUR_STYLES);
-        }
-    }
-    else
-    {
-        return E_FAIL;
-    }
-    return hr;
+    CAutoLock lock(&m_csSubLock);
+    return ApplyStyleEdits(m_streams.Text(), styles, count, false);
 }
 
 //
