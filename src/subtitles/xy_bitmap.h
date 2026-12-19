@@ -3,8 +3,10 @@
 
 #include <atltypes.h>
 #include <boost/shared_ptr.hpp>
+#include <vector>
 #include "../subpic/color_conv_table.h"
 #include "XySubRenderIntf.h"
+#include "subpixel_position_controler.h"
 
 struct SubPicDesc;
 
@@ -30,9 +32,10 @@ public:
     }
     ~XyBitmap();
 
-    static XyBitmap *CreateBitmap(const CRect& target_rect, MemLayout layout, bool inverted_alpha = true);
+    XyBitmap(const CRect& rect, XyColorSpace space) : XyBitmap() { Reset(rect, space); }
+    void Reset(const CRect& rect, XyColorSpace space);
+    void FinishInvertedAlpha(XyColorSpace output);
 
-    void Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha);
     static void FlipAlphaValue( LPVOID pixels, int w, int h, int pitch );
     static void AlphaBltPack(SubPicDesc& spd, POINT pos, SIZE size, LPCVOID pixels, int pitch);
     static void AlphaBltPlannar(SubPicDesc& spd, POINT pos, SIZE size, const XyPlannerFormatExtra& pixels, int pitch);
@@ -42,11 +45,57 @@ private:
     static void ClearBitmap(XyBitmap *bitmap, bool inverted_alpha);
 };
 
-struct XySubRenderFrameConfig;
+struct XyRenderSettings
+{
+    SubpixelPositionControler subpixel;
+    ColorConvTable::YuvMatrixType matrix = ColorConvTable::BT601;
+    ColorConvTable::YuvRangeType range = ColorConvTable::RANGE_TV;
+    bool compact_correction = false;
+    bool tv_level = false;
+};
 
-class XySubRenderFrame: public CUnknown, public IXySubRenderFrame
+struct XySubRenderFrameConfig
+{
+    XySubRenderFrameConfig() = default;
+    XySubRenderFrameConfig(XyColorSpace space, const RECT& output, const RECT& clip, const XyRenderSettings& settings = {});
+    DWORD TransColor(DWORD argb) const;
+    // Legacy and CSRI draw inverted alpha, even for a normal-alpha consumer.
+    XyColorSpace InvertedSpace() const { return xy_color_space == XY_CS_ARGB_F ? XY_CS_ARGB : xy_color_space; }
+    CRect ToLocal(const CRect& rect) const { return rect - output_rect.TopLeft(); }
+
+    CRect output_rect;
+    CRect clip_rect;
+    XyColorSpace xy_color_space = XY_CS_ARGB;
+    SubpixelPositionControler subpixel;
+    bool vsfilter_compact_rgb_correction = false;
+    bool rgb_output_tv_level = false;
+    ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
+
+    bool operator==(const XySubRenderFrameConfig& other) const
+    {
+        return output_rect == other.output_rect && clip_rect == other.clip_rect &&
+            xy_color_space == other.xy_color_space && subpixel.GetSubpixelLevel() == other.subpixel.GetSubpixelLevel() &&
+            rgb_to_yuv == other.rgb_to_yuv && rgb_output_tv_level == other.rgb_output_tv_level &&
+            vsfilter_compact_rgb_correction == other.vsfilter_compact_rgb_correction;
+    }
+};
+
+// Bitmaps are always local to output_rect. The COM boundary alone translates
+// them back to consumer coordinates. IDs travel with their pixel storage.
+class XySubRenderFrame : public CUnknown, public IXySubRenderFrame
 {
 public:
+    using SharedBitmap = boost::shared_ptr<XyBitmap>;
+    struct Bitmap {
+        ULONGLONG id;
+        SharedBitmap pixels;
+    };
+
+    explicit XySubRenderFrame(const XySubRenderFrameConfig& config, size_t capacity);
+    const XySubRenderFrameConfig config;
+    void AddBitmap(const SharedBitmap& pixels, ULONGLONG id = NextBitmapId());
+    const Bitmap& At(size_t index) const { return m_bitmaps[index]; }
+
     DECLARE_IUNKNOWN;
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
 
@@ -56,49 +105,10 @@ public:
     STDMETHODIMP GetBitmapCount(int *count);
     STDMETHODIMP GetBitmap(int index, ULONGLONG *id, POINT *position, SIZE *size, LPCVOID *pixels, int *pitch);
     STDMETHODIMP GetBitmapExtra(int index, LPVOID extra_info);
-public:
-    static XySubRenderFrame* Create(const XySubRenderFrameConfig& cfg, UINT bitmap_count);
-    XySubRenderFrame();
-    ~XySubRenderFrame();
 
-    typedef ::boost::shared_ptr<XyBitmap> SharedBitmap;
-public:
-    CAtlArray<SharedBitmap> m_bitmaps;
-    CAtlArray<ULONGLONG> m_bitmap_ids;
-    CRect m_output_rect;
-    CRect m_clip_rect;
-    XyColorSpace m_xy_color_space;
-};
-
-typedef ::boost::shared_ptr<XySubRenderFrame> SharedPtrXySubRenderFrame;
-
-struct XyRgbOutput
-{
-    bool compact_correction = false;
-    bool tv_level = false;
-};
-
-struct XySubRenderFrameConfig
-{
-    XySubRenderFrameConfig() = default;
-    XySubRenderFrameConfig(XyColorSpace space, const RECT& output, const RECT& clip, XyRgbOutput rgb = {});
-    DWORD TransColor(DWORD argb) const;
-
-    CRect output_rect;
-    CRect clip_rect;
-    XyColorSpace xy_color_space = XY_CS_ARGB;
-    XyBitmap::MemLayout bitmap_layout = XyBitmap::PACK;
-    bool vsfilter_compact_rgb_correction = false;
-    bool rgb_output_tv_level = false;
-    ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
-
-    bool operator==(const XySubRenderFrameConfig& other) const
-    {
-        return output_rect == other.output_rect && clip_rect == other.clip_rect &&
-            xy_color_space == other.xy_color_space && bitmap_layout == other.bitmap_layout &&
-            rgb_to_yuv == other.rgb_to_yuv && rgb_output_tv_level == other.rgb_output_tv_level &&
-            vsfilter_compact_rgb_correction == other.vsfilter_compact_rgb_correction;
-    }
+private:
+    static ULONGLONG NextBitmapId();
+    std::vector<Bitmap> m_bitmaps;
 };
 
 #endif // __XY_BITMAP_674EB983_2A49_432D_A750_62C3B3E9DA67_H__

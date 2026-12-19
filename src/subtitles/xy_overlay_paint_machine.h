@@ -14,11 +14,14 @@ typedef ::boost::shared_ptr<OverlayKey> SharedPtrOverlayKey;
 class OverlayPaintMachine
 {
 public:
-    OverlayPaintMachine(const SharedPtrCWord& word, CPoint pos, CPoint relativeOrigin);
+    OverlayPaintMachine(const SharedPtrCWord& word, CPoint pos, CPoint relativeOrigin,
+        const SubpixelPositionControler& control);
     static void CreatePaintMachines(const SharedPtrCWord& word, CPoint shadowPos, CPoint outlinePos,
-        CPoint bodyPos, CPoint origin, SharedPtrOverlayPaintMachine* shadow,
+        CPoint bodyPos, CPoint origin, const SubpixelPositionControler& control,
+        SharedPtrOverlayPaintMachine* shadow,
         SharedPtrOverlayPaintMachine* outline, SharedPtrOverlayPaintMachine& body);
-    static SharedPtrOverlay PaintBody(const SharedPtrCWord& word, CPoint pos, CPoint origin);
+    static SharedPtrOverlay PaintBody(const SharedPtrCWord& word, CPoint pos, CPoint origin,
+        const SubpixelPositionControler& control = {});
 
     void PrepareFixedPolygon(CSubtitle& sub);
     void RasterizePolygon(CWord::PolygonBatch& batch);
@@ -27,7 +30,9 @@ public:
     const SharedPtrOverlayKey& GetHashKey() const { return m_key; }
 
 private:
-    static SharedPtrOverlay LookupOrPaint(CWord& word, const OverlayKey& key);
+    static SharedPtrOverlay LookupOrPaint(CWord& word, const OverlayKey& key,
+        const SubpixelPositionControler& control);
+    const SubpixelPositionControler m_control;
     SharedPtrCWord m_word;
     CPoint m_pos;
     SharedPtrOverlayKey m_key;

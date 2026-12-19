@@ -40,21 +40,15 @@ XyBitmap::~XyBitmap()
     xy_free(bits);
 }
 
-XyBitmap * XyBitmap::CreateBitmap( const CRect& target_rect, MemLayout layout,
-                                   bool inverted_alpha )
+void XyBitmap::FinishInvertedAlpha(XyColorSpace output)
 {
-    XyBitmap *result = DEBUG_NEW XyBitmap();
-    if (result==NULL)
-    {
-        ASSERT(0);
-        return result;
-    }
-    result->Reset(target_rect, layout, inverted_alpha);
-    return result;
+    if (output == XY_CS_ARGB_F)
+        FlipAlphaValue(bits, w, h, pitch);
 }
 
-void XyBitmap::Reset(const CRect& target_rect, MemLayout layout, bool inverted_alpha)
+void XyBitmap::Reset(const CRect& target_rect, XyColorSpace space)
 {
+    const MemLayout layout = space == XY_CS_AYUV_PLANAR ? PLANNA : PACK;
     type = layout;
     x = target_rect.left;
     y = target_rect.top;
@@ -77,7 +71,7 @@ void XyBitmap::Reset(const CRect& target_rect, MemLayout layout, bool inverted_a
     plans[0] = reinterpret_cast<BYTE*>(bits);
     for (int i = 1; i < 4; ++i)
         plans[i] = layout == PLANNA ? plans[i - 1] + pitch * h : nullptr;
-    ClearBitmap(this, inverted_alpha);
+    ClearBitmap(this, space != XY_CS_ARGB_F);
 }
 
 void XyBitmap::ClearBitmap( XyBitmap *bitmap, bool inverted_alpha )
@@ -223,14 +217,24 @@ void XyBitmap::FlipAlphaValue( LPVOID pixels, int w, int h, int pitch )
 // SubRenderFrame
 // 
 
-XySubRenderFrame::XySubRenderFrame()
-    : CUnknown(NAME("XySubRenderFrameWrapper"), NULL)
+XySubRenderFrame::XySubRenderFrame(const XySubRenderFrameConfig& cfg, size_t capacity)
+    : CUnknown(NAME("XySubRenderFrame"), nullptr), config(cfg)
 {
-
+    m_bitmaps.reserve(capacity);
 }
 
-XySubRenderFrame::~XySubRenderFrame()
+ULONGLONG XySubRenderFrame::NextBitmapId()
 {
+    // Keep generated IDs separate from legacy draw-cache identities.
+    __declspec(align(8)) static volatile LONGLONG next_id = 0;
+    return 0x8000000000000000ULL | static_cast<ULONGLONG>(InterlockedIncrement64(&next_id));
+}
+
+void XySubRenderFrame::AddBitmap(const SharedBitmap& pixels, ULONGLONG id)
+{
+    ASSERT(pixels);
+    ASSERT((pixels->type == XyBitmap::PLANNA) == (config.xy_color_space == XY_CS_AYUV_PLANAR));
+    m_bitmaps.push_back({id, pixels});
 }
 
 STDMETHODIMP XySubRenderFrame::NonDelegatingQueryInterface( REFIID riid, void** ppv )
@@ -242,63 +246,63 @@ STDMETHODIMP XySubRenderFrame::NonDelegatingQueryInterface( REFIID riid, void** 
 
 STDMETHODIMP XySubRenderFrame::GetOutputRect( RECT *outputRect )
 {
-    TRACE_SUB_RENDER_FRAME(outputRect<<" "<<m_output_rect);
+    TRACE_SUB_RENDER_FRAME(outputRect<<" "<<config.output_rect);
     if (!outputRect)
     {
         return E_POINTER;
     }
-    *outputRect = m_output_rect;
+    *outputRect = config.output_rect;
     return S_OK;
 }
 
 STDMETHODIMP XySubRenderFrame::GetClipRect( RECT *clipRect )
 {
-    TRACE_SUB_RENDER_FRAME(clipRect<<" "<<m_clip_rect);
+    TRACE_SUB_RENDER_FRAME(clipRect<<" "<<config.clip_rect);
     if (!clipRect)
     {
         return E_POINTER;
     }
-    *clipRect = m_clip_rect;
+    *clipRect = config.clip_rect;
     return S_OK;
 }
 
 STDMETHODIMP XySubRenderFrame::GetXyColorSpace( int *xyColorSpace )
 {
-    TRACE_SUB_RENDER_FRAME(xyColorSpace<<" "<<m_xy_color_space);
+    TRACE_SUB_RENDER_FRAME(xyColorSpace<<" "<<config.xy_color_space);
     if (!xyColorSpace)
     {
         return E_POINTER;
     }
-    *xyColorSpace = m_xy_color_space;
+    *xyColorSpace = config.xy_color_space;
     return S_OK;
 }
 
 STDMETHODIMP XySubRenderFrame::GetBitmapCount( int *count )
 {
-    TRACE_SUB_RENDER_FRAME(count<<" "<<m_bitmaps.GetCount());
+    TRACE_SUB_RENDER_FRAME(count<<" "<<m_bitmaps.size());
     if (!count)
     {
         return E_POINTER;
     }
-    *count = m_bitmaps.GetCount();
+    *count = static_cast<int>(m_bitmaps.size());
     return S_OK;
 }
 
 STDMETHODIMP XySubRenderFrame::GetBitmap( int index, ULONGLONG *id, POINT *position, SIZE *size, LPCVOID *pixels, int *pitch )
 {
-    if (index<0 || index>=(int)m_bitmaps.GetCount())
+    if (index<0 || index>=(int)m_bitmaps.size())
     {
         return E_INVALIDARG;
     }
     if (id)
     {
-        *id = m_bitmap_ids.GetAt(index);
+        *id = m_bitmaps[index].id;
     }
-    const XyBitmap& bitmap = *(m_bitmaps.GetAt(index));
+    const XyBitmap& bitmap = *m_bitmaps[index].pixels;
     if (position)
     {
-        position->x = bitmap.x + m_output_rect.left;
-        position->y = bitmap.y + m_output_rect.top;
+        position->x = bitmap.x + config.output_rect.left;
+        position->y = bitmap.y + config.output_rect.top;
     }
     if (size)
     {
@@ -313,8 +317,8 @@ STDMETHODIMP XySubRenderFrame::GetBitmap( int index, ULONGLONG *id, POINT *posit
     {
         *pitch = bitmap.pitch;
     }
-    TRACE_SUB_RENDER_FRAME(index<<" id: "<<m_bitmap_ids.GetAt(index)
-        <<" dirty_rect: x "<<bitmap.x+m_output_rect.left<<", y "<<bitmap.y + m_output_rect.top
+    TRACE_SUB_RENDER_FRAME(index<<" id: "<<m_bitmaps[index].id
+        <<" dirty_rect: x "<<bitmap.x+config.output_rect.left<<", y "<<bitmap.y + config.output_rect.top
         <<", w "<<bitmap.w<<", h "<<bitmap.h
         <<" pitch:"<<bitmap.pitch<<" pixels:"<<(void*)bitmap.plans[0]);
     return S_OK;
@@ -322,13 +326,13 @@ STDMETHODIMP XySubRenderFrame::GetBitmap( int index, ULONGLONG *id, POINT *posit
 
 STDMETHODIMP XySubRenderFrame::GetBitmapExtra( int index, LPVOID extra_info )
 {
-    if (index<0 || index>=(int)m_bitmaps.GetCount())
+    if (index<0 || index>=(int)m_bitmaps.size())
     {
         return E_INVALIDARG;
     }
-    if (extra_info && m_xy_color_space == XY_CS_AYUV_PLANAR)
+    if (extra_info && config.xy_color_space == XY_CS_AYUV_PLANAR)
     {
-        const XyBitmap& bitmap = *(m_bitmaps.GetAt(index));
+        const XyBitmap& bitmap = *m_bitmaps[index].pixels;
         XyPlannerFormatExtra *output = reinterpret_cast<XyPlannerFormatExtra*>(extra_info);
 
         output->plans[0] = bitmap.plans[0];
@@ -350,37 +354,13 @@ STDMETHODIMP XySubRenderFrame::GetBitmapExtra( int index, LPVOID extra_info )
 // 
 
 XySubRenderFrameConfig::XySubRenderFrameConfig(XyColorSpace space, const RECT& output,
-    const RECT& clip, XyRgbOutput rgb)
+    const RECT& clip, const XyRenderSettings& settings)
     : output_rect(output), clip_rect(clip), xy_color_space(space)
-    , bitmap_layout(space == XY_CS_AYUV_PLANAR ? XyBitmap::PLANNA : XyBitmap::PACK)
-    , vsfilter_compact_rgb_correction(rgb.compact_correction), rgb_output_tv_level(rgb.tv_level)
+    , subpixel(settings.subpixel)
+    , vsfilter_compact_rgb_correction(settings.compact_correction), rgb_output_tv_level(settings.tv_level)
 {
     if (space != XY_CS_ARGB && space != XY_CS_ARGB_F)
-        rgb_to_yuv = ColorConvTable::GetRgbToYuv(space == XY_CS_AUYV);
-}
-
-// New libass/CSRI pixels must not reuse timestamp IDs after reconfiguration.
-// Keep generated IDs separate from the legacy draw-cache identity space.
-static void AssignNewBitmapIds(XySubRenderFrame* frame, UINT bitmap_count)
-{
-    __declspec(align(8)) static volatile LONGLONG next_bitmap_id = 0;
-    for (UINT i = 0; i < bitmap_count; ++i) {
-        frame->m_bitmap_ids[i] = 0x8000000000000000ULL |
-            static_cast<ULONGLONG>(InterlockedIncrement64(&next_bitmap_id));
-    }
-}
-
-XySubRenderFrame* XySubRenderFrame::Create( const XySubRenderFrameConfig& cfg, UINT bitmap_count )
-{
-    XySubRenderFrame *result = DEBUG_NEW XySubRenderFrame();
-    ASSERT(result);
-    result->m_output_rect = cfg.output_rect;
-    result->m_clip_rect = cfg.clip_rect;
-    result->m_xy_color_space = cfg.xy_color_space;
-    result->m_bitmap_ids.SetCount(bitmap_count);
-    result->m_bitmaps.SetCount(bitmap_count);
-    AssignNewBitmapIds(result, bitmap_count);
-    return result;
+        rgb_to_yuv = ColorConvTable::GetRgbToYuv(settings.matrix, settings.range, space == XY_CS_AUYV);
 }
 
 DWORD XySubRenderFrameConfig::TransColor(DWORD argb) const

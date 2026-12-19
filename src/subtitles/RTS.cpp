@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include <algorithm>
 #include <chrono>
+#include <emmintrin.h>
 #include <math.h>
 #include <memory>
 #include <stdint.h>
@@ -1677,7 +1678,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                           !(w->m_ktype == 2 && time < w->m_kstart);
 
         SharedPtrOverlayPaintMachine shadow_pm, outline_pm, body_pm;
-        OverlayPaintMachine::CreatePaintMachines(w, shadowPos, outlinePos, bodyPos, org_coor2,
+        OverlayPaintMachine::CreatePaintMachines(w, shadowPos, outlinePos, bodyPos, org_coor2, config.subpixel,
             hasShadow  ? &shadow_pm  : NULL, 
             hasOutline ? &outline_pm : NULL, 
             body_pm);
@@ -2445,12 +2446,7 @@ void CRenderedTextSubtitle::Deinit(bool clear_ass_tag_cache, bool reset_geometry
 
 void CRenderedTextSubtitle::ResetEmbeddedEvents()
 {
-    m_ass_packets.clear();
-    ResetDecodedEvents();
-}
-
-void CRenderedTextSubtitle::ResetDecodedEvents()
-{
+    m_header_entries = 0;
     RemoveAllEntries();
     CreateSegments();
     if (m_ass_context.m_assloaded) m_ass_context.FlushEvents();
@@ -2470,27 +2466,38 @@ void CRenderedTextSubtitle::SetRenderBackend(SubtitleRenderBackend backend)
 {
     if (backend == m_render_backend) return;
     m_render_backend = backend;
-    if (!m_ass_packets.empty())
-        ReplayAssPackets();
-    else {
-        ResetLegacyCache();
-        m_ass_context.ResetFrameCache();
-    }
+    ResetLegacyCache();
+    m_ass_context.ResetFrameCache();
+    ReplayAssPackets();
 }
 
 void CRenderedTextSubtitle::ReplayAssPackets()
 {
-    // File tracks and non-ASS streams have their own event lifetimes.
-    if (m_ass_packets.empty()) return;
-    ResetDecodedEvents();
+    // Keep the libass track intact: its parser owns packet admission and
+    // ReadOrder reuse. Only the projection used by the other backend changes.
+    if (!m_ass_context.IsStreaming()) return;
+    const auto previous = m_entries.GetCount();
+    m_entries.SetCount(m_header_entries);
+    if (m_header_entries) {
+        const auto deadline = m_ass_context.HeaderPruneDeadline();
+        auto* first = m_entries.GetData();
+        auto* kept = std::remove_if(first, first + m_header_entries,
+            [deadline](const STSEntry& entry) { return entry.end < deadline; });
+        m_header_entries = kept - first;
+        m_entries.SetCount(m_header_entries);
+    }
+    if (previous != m_header_entries)
+        CreateSegments();
+    if (m_csri_context.m_csri_loaded) m_csri_context.discard(1);
+    if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) return;
     for (const auto& packet : m_ass_packets)
         DecodeAssPacket(packet);
 }
 
 void CRenderedTextSubtitle::OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin, IFilterGraph* graph)
 {
-    m_ass_packets.clear();
     m_ass2 = ass2;
+    m_header_entries = m_entries.GetCount();
     if (!header) return; // Headerless ASS2 still has separate top and bottom margins.
     m_ass_context.LoadASSTrack(header, size, m_ass_packets, pin, graph);
     if (m_csri_context.m_loader)
@@ -2500,16 +2507,18 @@ void CRenderedTextSubtitle::OpenEmbeddedAss(char* header, int size, bool ass2, I
 void CRenderedTextSubtitle::ReceiveAssPacket(AssPacket packet)
 {
     if (packet.data.IsEmpty()) return;
-    m_ass_packets.push_back(std::move(packet));
-    DecodeAssPacket(m_ass_packets.back());
+    if (!m_ass_context.IsStreaming()) {
+        // A headerless stream has no libass parser or alternate backend.
+        DecodeAssPacket(packet);
+        return;
+    }
+    if (m_ass_context.AcceptPacket(std::move(packet)) &&
+        ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_LIBASS)
+        DecodeAssPacket(m_ass_packets.back());
 }
 
 void CRenderedTextSubtitle::DecodeAssPacket(const AssPacket& packet)
 {
-    if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) {
-        m_ass_context.ProcessChunk(packet);
-        return;
-    }
     if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_CSRI) {
         m_csri_context.push_packet(packet.data.GetString(), packet.data.GetLength(),
                                    packet.start / 1e7, packet.stop / 1e7);
@@ -4295,6 +4304,8 @@ STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetStartPosition(REFERENCE_TIME r
 
     int iSegment;
     rt /= 10000i64;
+    // During a gap providers can return the next position without calling RenderEx.
+    m_ass_context.PruneEvents(rt);
     const STSSegment *stss = SearchSubs((int)rt, fps, &iSegment, NULL);
     if(stss==NULL) {
         TRACE_PARSER("No subtitle at "<<XY_LOG_VAR_2_STR(rt));
@@ -4375,14 +4386,14 @@ bool CSubtitle::HasFixedCoverage() const
     return move.param[0] == move.param[2] && move.param[1] == move.param[3];
 }
 
-SharedPtrOverlay CSubtitle::PolygonCoverage(CPoint p, CPoint origin)
+SharedPtrOverlay CSubtitle::PolygonCoverage(CPoint p, CPoint origin, const SubpixelPositionControler& control)
 {
     auto& polygon = *m_simplePolygon;
     const bool fixed = HasFixedCoverage();
-    const int level = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
+    const int level = control.GetSubpixelLevel();
     if (fixed && polygon.m_subpixelLevel == level) return polygon.m_fixedOverlay;
 
-    auto overlay = OverlayPaintMachine::PaintBody(m_words.GetHead(), p, origin);
+    auto overlay = OverlayPaintMachine::PaintBody(m_words.GetHead(), p, origin, control);
     if (fixed && overlay && overlay->mOverlayWidth <= 64 && overlay->mOverlayHeight <= 64) {
         polygon.m_fixedOverlay = overlay;
         polygon.m_subpixelLevel = level;
@@ -4461,7 +4472,7 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
                 const auto& move = *sub->m_effects[EF_MOVE];
                 const CPoint p(int(m_target_scale_x * move.param[0]) + m_video_rect.left,
                                int(m_target_scale_y * move.param[1]) + m_video_rect.top);
-                sub->PolygonCoverage(p, p);
+                sub->PolygonCoverage(p, p, m_render_settings.subpixel);
             } else if (!sub->m_simplePolygon) {
                 POSITION pos = sub->GetHeadLinePosition();
                 if (!pos) continue;
@@ -4497,9 +4508,10 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         m_active.index = -1;
         return S_FALSE;
     }
-    if (m_active.fps != fps && m_mode == FRAME)
-        m_animatedEntries.clear();
-    if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || fps != m_active.fps)
+    // Only frame-number scripts translate event boundaries using the video FPS.
+    const bool timingChanged = m_mode == FRAME && m_active.fps != fps;
+    if (timingChanged) m_animatedEntries.clear();
+    if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || timingChanged)
     {
         m_active.index = segment;
         m_active.entryCount = m_entries.GetCount();
@@ -4889,7 +4901,8 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx(SubPicDesc& spd, REFERENCE_TIME rt,
 
 // Animated polygons usually have distinct transforms, so neither the GDI cache
 // nor the shared overlay MRUs are useful here. Only touch this word's geometry.
-SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch)
+SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
+    const SubpixelPositionControler& control)
 {
     auto& path = batch.path;
     if (!CreatePath(&path)) return {};
@@ -4904,7 +4917,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
                                     int(style.outlineWidthY * m_target_scale_y + 0.5), m_mod_compatibility_mode);
 
-    CPoint sub = SubpixelPositionControler::GetGlobalControler().GetSubpixel(p);
+    CPoint sub = control.GetSubpixel(p);
     auto overlay = boost::make_shared<Overlay>();
     if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
     if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur))
@@ -4914,7 +4927,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
                              m_target_scale_x, m_target_scale_y, blurred, m_mod_compatibility_mode))
             overlay = blurred;
     }
-    if (SubpixelPositionControler::GetGlobalControler().UseBilinearShift() && ((p.x | p.y) & 7))
+    if (control.UseBilinearShift() && ((p.x | p.y) & 7))
         overlay.reset(overlay->GetSubpixelVariance(p.x & 7, p.y & 7));
     return overlay;
 }
@@ -4942,7 +4955,7 @@ namespace
 
     // Preserve script order without constructing and hashing a tree of tiny
     // intersecting bitmaps.
-    XySubRenderFrame* DrawDensePolygons(const CSubtitle2List& subs, CRect video,
+    CComPtr<XySubRenderFrame> DrawDensePolygons(const CSubtitle2List& subs, CRect video,
                                        const CRect& margin, const XySubRenderFrameConfig& config)
     {
         std::vector<PolygonLayer> layers;
@@ -5001,7 +5014,7 @@ namespace
                         continue;
                     }
                 }
-                layer.overlay = line.s->PolygonCoverage(layer.p, layer.origin);
+                layer.overlay = line.s->PolygonCoverage(layer.p, layer.origin, config.subpixel);
             }
         }
         RunPolygonBatches(animated.size(), [&](size_t begin, size_t end) {
@@ -5009,7 +5022,7 @@ namespace
             for (size_t i = begin; i < end; ++i) {
                 auto& layer = *animated[i];
                 layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin,
-                    layer.sub->s->m_polygonAnimation->current, batch);
+                    layer.sub->s->m_polygonAnimation->current, batch, config.subpixel);
             }
         });
         for (auto& layer : layers)
@@ -5021,14 +5034,13 @@ namespace
             layer.dirty = layer.sub->clipRect & CRect(x, y, x + o.mOverlayWidth, y + o.mOverlayHeight);
             bounds |= layer.dirty;
         }
-        if (bounds.IsRectEmpty()) return XySubRenderFrame::Create(config, 0);
+        if (bounds.IsRectEmpty()) return DEBUG_NEW XySubRenderFrame(config, 0);
         bounds.left &= ~1;
         bounds.top &= ~1;
         bounds.right = (bounds.right + 1) & ~1;
         bounds.bottom = (bounds.bottom + 1) & ~1;
-        auto* frame = XySubRenderFrame::Create(config, 1);
-        auto* bitmap = XyBitmap::CreateBitmap(bounds, config.bitmap_layout);
-        frame->m_bitmaps[0].reset(bitmap);
+        CComPtr<XySubRenderFrame> frame = DEBUG_NEW XySubRenderFrame(config, 1);
+        auto bitmap = boost::make_shared<XyBitmap>(bounds, config.InvertedSpace());
         // Bands own disjoint scanlines. Preserve script order within each band.
         // Oversubscribe when particles cluster on a few rows, while limiting
         // repeated work for large overlays and high resolution frames.
@@ -5055,7 +5067,7 @@ namespace
                         for (POSITION pos = layer.regular->GetHeadPosition(); pos; )
                         {
                             auto& item = layer.regular->GetNext(pos).*member;
-                            if (item) DrawItem::Draw(bitmap, *item, clip);
+                            if (item) DrawItem::Draw(bitmap.get(), *item, clip);
                         }
                     }
                     continue;
@@ -5078,8 +5090,8 @@ namespace
         RunPolygonBatches(animated.size(), [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) animated[i]->overlay.reset();
         });
-        if (frame->m_xy_color_space == XY_CS_ARGB_F)
-            XyBitmap::FlipAlphaValue(bitmap->bits, bitmap->w, bitmap->h, bitmap->pitch);
+        bitmap->FinishInvertedAlpha(config.xy_color_space);
+        frame->AddBitmap(bitmap);
         return frame;
     }
 }
@@ -5133,7 +5145,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 
     // libass lays out over the video, independent of legacy margins and caches.
     if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) {
-        const XySubRenderFrameConfig config(color_space, video_rect, video_rect, m_rgb_output);
+        const XySubRenderFrameConfig config(color_space, video_rect, video_rect, m_render_settings);
         return m_ass_context.RenderSubtitleFrame(subRenderFrame, rt / 10000, original_video_size, config);
     }
 
@@ -5154,6 +5166,8 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         }
     }
 
+    m_ass_context.PruneEvents(rt / 10000);
+
 	if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_CSRI && (color_space == XY_CS_ARGB || color_space == XY_CS_ARGB_F)) {
 		csri_fmt fmt = {
 			CSRI_F_BGRA,
@@ -5166,10 +5180,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 		}
 		// CSRI and libass lay out the script over the whole video and do not
 		// move subtitles into the target's black bars, so they clip to the video.
-		auto xy_sub_render_frame = XySubRenderFrame::Create(
-			XySubRenderFrameConfig(color_space, video_rect, video_rect, m_rgb_output), 1);
-		XyBitmap *tmp = XyBitmap::CreateBitmap(render_video_rect, XyBitmap::PACK);
-		xy_sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
+		const XySubRenderFrameConfig config(color_space, video_rect, video_rect, m_render_settings);
+		CComPtr<XySubRenderFrame> xy_sub_render_frame = DEBUG_NEW XySubRenderFrame(config, 1);
+		auto tmp = boost::make_shared<XyBitmap>(render_video_rect, config.InvertedSpace());
 		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
 		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
 		csri_frame frame = {
@@ -5188,10 +5201,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 			},
 		};
 		m_csri_context.m_loader->csri_render(m_csri_context.m_inst.get(), &frame, rt / 1e7);
-		if (color_space == XY_CS_ARGB_F) {
-			XyBitmap::FlipAlphaValue(tmp->bits, tmp->w, tmp->h, tmp->pitch);
-		}
-		(*subRenderFrame = xy_sub_render_frame)->AddRef();
+		tmp->FinishInvertedAlpha(color_space);
+		xy_sub_render_frame->AddBitmap(tmp);
+		*subRenderFrame = xy_sub_render_frame.Detach();
 		return S_OK;
 	}
 
@@ -5201,13 +5213,12 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         PrepareUpcoming(ms, fps, std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started).count());
     };
-    const int subpixel = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
-    const XySubRenderFrameConfig config(color_space, video_rect, subtitle_target_rect, m_rgb_output);
+    const XySubRenderFrameConfig config(color_space, video_rect, subtitle_target_rect, m_render_settings);
     if (m_active.frame && ms >= m_active.from && ms < m_active.until &&
-        m_active.entryCount == m_entries.GetCount() && m_active.fps == fps &&
-        m_active.subpixel == subpixel && m_active.config == config && !m_direct_render_target) {
+        m_active.entryCount == m_entries.GetCount() && (m_mode == TIME || m_active.fps == fps) &&
+        m_active.frame->config == config && !m_direct_render_target) {
         prepare();
-        return m_active.frame.CopyTo(subRenderFrame);
+        return m_active.frame.QueryInterface(subRenderFrame);
     }
     TRACE_RENDERER_REQUEST("Begin ParseScript");
     CSubtitle2List sub2List(128);
@@ -5240,7 +5251,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         m_video_rect.top  - m_subtitle_target_rect.top,
         m_subtitle_target_rect.right - m_video_rect.right,
         m_subtitle_target_rect.bottom - m_video_rect.bottom);
-    XySubRenderFrame *sub_render_frame = nullptr;
+    CComPtr<XySubRenderFrame> sub_render_frame;
     const bool mod = IsVsFilterModMode();
     if (!mod && sub2List.GetCount() >= MinDensePolygons) {
         sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect, config);
@@ -5257,13 +5268,10 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             return hr;
         }
         // MOD always alpha-blends in draw order. AdditionDraw only supports packed xy frames.
-        CompositeDrawItem::Draw(&sub_render_frame, compDrawItemListList, config, !mod && color_space != XY_CS_AYUV_PLANAR);
+        sub_render_frame = CompositeDrawItem::Draw(compDrawItemListList, config, !mod && color_space != XY_CS_AYUV_PLANAR);
     }
     ClearUnCachedSubtitle(sub2List);
-    (*subRenderFrame = sub_render_frame)->AddRef();
     if (m_active.until > ms) {
-        m_active.config = config;
-        m_active.subpixel = subpixel;
         m_active.frame = sub_render_frame;
     }
 
@@ -5271,7 +5279,8 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     prepare();
 
     TRACE_RENDERER_REQUEST("Finished");
-    return hr;
+    *subRenderFrame = sub_render_frame.Detach();
+    return S_OK;
 }
 
 void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size, 

@@ -32,7 +32,7 @@ struct ColorConvTable
     static YuvRangeType GetDefaultRangeType();
 
     typedef DWORD (*RgbToYuv)(int r, int g, int b);
-    static RgbToYuv GetRgbToYuv(bool uyv);
+    static RgbToYuv GetRgbToYuv(YuvMatrixType matrix, YuvRangeType range, bool uyv);
 
     static DWORD Argb2Ayuv(DWORD argb);
     static DWORD Argb2Ayuv_TV_BT601(DWORD argb);

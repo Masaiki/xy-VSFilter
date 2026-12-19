@@ -74,7 +74,7 @@ public:
 public:
     static CRectCoor2 GetDirtyRect( CompositeDrawItem& item );
 
-    static void Draw(XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList,
+    static CComPtr<XySubRenderFrame> Draw(CompositeDrawItemListList& compDrawItemListList,
         const XySubRenderFrameConfig& config, bool allowAddition);
     static void DrawDirect(SubPicDesc& target, CompositeDrawItemListList& compDrawItemListList);
 };
@@ -85,7 +85,7 @@ public:
     CAtlList<SharedPtrDrawItem> draw_item_list;
     CRectCoor2 clip_rect;
 public:
-    size_t GetBitmapId(XyColorSpace color_space);
+    size_t GetBitmapId(const XySubRenderFrameConfig& config);
     void PrepareMasks();
     void Render(XyBitmap* bitmap, XyColorSpace color_space);
     void DrawDirect(XyBitmap* bitmap);

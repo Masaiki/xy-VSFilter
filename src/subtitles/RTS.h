@@ -107,7 +107,8 @@ public:
         ScanLineData::Scratch scratch;
         SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
     };
-    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch);
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
+        const SubpixelPositionControler& control);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
     bool PaintFromPathData         (const CPointCoor2& psub, const CPointCoor2& trans_org, const PathData& path_data, const OverlayKey& key, SharedPtrOverlay* overlay );
@@ -359,7 +360,7 @@ public:
     void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
 
     bool HasFixedCoverage() const;
-    SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin);
+    SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin, const SubpixelPositionControler& control);
     void MakeLines(CSize size, CRect marginRect);
     bool UpdatePaint(const FwSTSStyle& style, const SharedPtrConstModStyleState& mod);
 
@@ -556,9 +557,8 @@ private:
         size_t entryCount = 0;
         double fps = 0;
         std::vector<int> order;
-        int from = 0, until = 0, subpixel = 0;
-        XySubRenderFrameConfig config{};
-        CComPtr<IXySubRenderFrame> frame;
+        int from = 0, until = 0;
+        CComPtr<XySubRenderFrame> frame;
     } m_active;
 
     struct Lookahead {
@@ -567,7 +567,7 @@ private:
         CText::PendingPath pending;
     } m_lookahead;
     void ResetLegacyCache();
-    void ResetDecodedEvents();
+    size_t m_header_entries = 0;
     void DecodeAssPacket(const AssPacket& packet);
     bool m_ass2 = false;
     void EvictInactive(int now, double fps);
@@ -620,7 +620,7 @@ public:
     bool Init(const CRectCoor2& video_rect, const CRectCoor2& subtitle_target_rect,
         const SIZE& original_video_size); // will call Deinit()
     void Deinit();
-    XyRgbOutput m_rgb_output;
+    XyRenderSettings m_render_settings;
     SubtitleRenderBackend ActualRenderBackend() const;
     void SetRenderBackend(SubtitleRenderBackend backend);
     void OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin = nullptr, IFilterGraph* graph = nullptr);

@@ -549,7 +549,7 @@ class ConvFunc
 {
 public:
     ConvFunc(YuvMatrixType yuv_type, YuvRangeType range);
-    bool InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range);
+    void InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range);
 
     typedef DWORD (*R8G8B8ToYuvFunc)(int r8, int g8, int b8);
     typedef R8G8B8ToYuvFunc R8G8B8ToY;
@@ -570,83 +570,46 @@ public:
 static std::mutex s_conv_mutex;
 ConvFunc s_default_conv_set(ColorConvTable::BT601, ColorConvTable::RANGE_TV);
 
-bool ConvFunc::InitConvFunc(YuvMatrixType yuv_type, YuvRangeType range)
+// Text renderers select directly from this table. Other video conversions
+// use the same entries when configuring their default conversion functions.
+struct ConversionFunctions
 {
-    bool result = true;
+    ColorConvTable::RgbToYuv yuv, uyv, luma, rgb;
+};
 
-    if ( yuv_type==ColorConvTable::BT601 && range==ColorConvTable::RANGE_TV )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_601;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_601;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_601;
-        y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_601;
+static const ConversionFunctions& FunctionsFor(YuvMatrixType matrix, YuvRangeType range)
+{
+    static const ConversionFunctions functions[2][3] = {
+        {
+            {RGB_PC_TO_YUV_TV_601, RGB_PC_TO_UYV_TV_601, RGB_PC_TO_Y_TV_601, YUV_TV_TO_RGB_PC_601},
+            {RGB_PC_TO_YUV_TV_709, RGB_PC_TO_UYV_TV_709, RGB_PC_TO_Y_TV_709, YUV_TV_TO_RGB_PC_709},
+            {RGB_PC_TO_YUV_TV_2020, RGB_PC_TO_UYV_TV_2020, RGB_PC_TO_Y_TV_2020, YUV_TV_TO_RGB_PC_2020}
+        },
+        {
+            {RGB_PC_TO_YUV_PC_601, RGB_PC_TO_UYV_PC_601, RGB_PC_TO_Y_PC_601, YUV_PC_TO_RGB_PC_601},
+            {RGB_PC_TO_YUV_PC_709, RGB_PC_TO_UYV_PC_709, RGB_PC_TO_Y_PC_709, YUV_PC_TO_RGB_PC_709},
+            {RGB_PC_TO_YUV_PC_2020, RGB_PC_TO_UYV_PC_2020, RGB_PC_TO_Y_PC_2020, YUV_PC_TO_RGB_PC_2020}
+        }
+    };
+    const int index = matrix == ColorConvTable::BT709 ? 1 : matrix == ColorConvTable::BT2020 ? 2 : 0;
+    return functions[range == ColorConvTable::RANGE_PC][index];
+}
 
-        _yuv_type   = yuv_type;
-        _range_type = range;
+void ConvFunc::InitConvFunc(YuvMatrixType matrix, YuvRangeType range)
+{
+    if (matrix < ColorConvTable::BT601 || matrix > ColorConvTable::BT2020 ||
+        (range != ColorConvTable::RANGE_PC && range != ColorConvTable::RANGE_TV)) {
+        matrix = ColorConvTable::BT601;
+        range = ColorConvTable::RANGE_TV;
     }
-    else if ( yuv_type==ColorConvTable::BT709 && range==ColorConvTable::RANGE_TV )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_709;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_709;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_709;
-        y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_709;
-
-        _yuv_type   = yuv_type;
-        _range_type = range;
-    }
-    else if ( yuv_type==ColorConvTable::BT2020 && range==ColorConvTable::RANGE_TV )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_2020;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_2020;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_2020;
-        y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_2020;
-
-        _yuv_type   = yuv_type;
-        _range_type = range;
-    }
-    else if ( yuv_type==ColorConvTable::BT601 && range==ColorConvTable::RANGE_PC )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_601;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_601;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_601;
-        y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_601;
-
-        _yuv_type   = yuv_type;
-        _range_type = range;
-    }
-    else if ( yuv_type==ColorConvTable::BT709 && range==ColorConvTable::RANGE_PC )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_709;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_709;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_709;
-        y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_709;
-
-        _yuv_type   = yuv_type;
-        _range_type = range;
-    }
-    else if ( yuv_type==ColorConvTable::BT2020 && range==ColorConvTable::RANGE_PC )
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_PC_2020;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_PC_2020;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_PC_2020;
-        y8u8v8_to_rgb_func        = YUV_PC_TO_RGB_PC_2020;
-
-        _yuv_type   = yuv_type;
-        _range_type = range;
-    }
-    else
-    {
-        r8g8b8_to_yuv_func        = RGB_PC_TO_YUV_TV_601;
-        r8g8b8_to_uyv_func        = RGB_PC_TO_UYV_TV_601;
-        r8g8b8_to_y_func          = RGB_PC_TO_Y_TV_601;
-        y8u8v8_to_rgb_func        = YUV_TV_TO_RGB_PC_601;
-
-        _yuv_type   = ColorConvTable::BT601;
-        _range_type = ColorConvTable::RANGE_TV;
-    }
-
-    pre_mul_argb_to_ayuv_func = ColorConvTable::GetPreMulArgbToAyuv(_yuv_type, _range_type);
-    return result;
+    const auto& functions = FunctionsFor(matrix, range);
+    r8g8b8_to_yuv_func = functions.yuv;
+    r8g8b8_to_uyv_func = functions.uyv;
+    r8g8b8_to_y_func = functions.luma;
+    y8u8v8_to_rgb_func = functions.rgb;
+    pre_mul_argb_to_ayuv_func = ColorConvTable::GetPreMulArgbToAyuv(matrix, range);
+    _yuv_type = matrix;
+    _range_type = range;
 }
 
 ConvFunc::ConvFunc( YuvMatrixType yuv_type, YuvRangeType range )
@@ -756,10 +719,10 @@ void ColorConvTable::SetDefaultConvType( YuvMatrixType yuv_type, YuvRangeType ra
     }
 }
 
-ColorConvTable::RgbToYuv ColorConvTable::GetRgbToYuv(bool uyv)
+ColorConvTable::RgbToYuv ColorConvTable::GetRgbToYuv(YuvMatrixType matrix, YuvRangeType range, bool uyv)
 {
-    std::lock_guard<std::mutex> lock(s_conv_mutex);
-    return uyv ? s_default_conv_set.r8g8b8_to_uyv_func : s_default_conv_set.r8g8b8_to_yuv_func;
+    const auto& functions = FunctionsFor(matrix, range);
+    return uyv ? functions.uyv : functions.yuv;
 }
 
 DWORD ColorConvTable::Argb2Auyv( DWORD argb )

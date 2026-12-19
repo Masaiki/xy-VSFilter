@@ -242,9 +242,10 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1, packets));
     char old[] = "1,0,,Default,0,0,0,,Expired";
     char live[] = "2,1,Actor,Default,5,6,7,,Still, visible";
-    packets.push_back({old, 0, 10000000});
-    packets.push_back({live, 20000000, 40000000});
-    for (const auto& packet : packets) context.ProcessChunk(packet);
+    ASSERT_TRUE(context.AcceptPacket({old, 0, 10000000}));
+    ASSERT_TRUE(context.AcceptPacket({live, 20000000, 40000000}));
+    EXPECT_FALSE(context.AcceptPacket({"3,0", 0, 80000000}));
+    EXPECT_EQ(2u, packets.size());
     ASSERT_NE(nullptr, RenderOptionsFrame(context, 2500));
     ASSERT_EQ(1u, packets.size());
     ASSERT_EQ(1, context.m_track->n_events);
@@ -262,6 +263,7 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     ASSERT_EQ(1, context.m_track->n_events);
     EXPECT_EQ(25, context.m_track->styles[context.m_track->events[0].Style].FontSize);
     context.FlushEvents();
+    EXPECT_TRUE(packets.empty());
     context.SetExtraStyleOverrides({"FontSize=30"});
     EXPECT_EQ(0, context.m_track->n_events);
 }

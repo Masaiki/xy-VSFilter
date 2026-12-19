@@ -27,32 +27,17 @@ public:
         EIGHT_X_EIGHT_MASK = 7,
         EIGHT_X_EIGHT_INTERPOLATE_MASK = 0,
     };
-    SUBPIXEL_LEVEL SetSubpixelLevel(SUBPIXEL_LEVEL subpixel_level);
-    inline SUBPIXEL_LEVEL GetSubpixelLevel()
+    void SetSubpixelLevel(int level);
+    SUBPIXEL_LEVEL GetSubpixelLevel() const { return m_level; }
+    CPoint GetSubpixel(const CPoint& p) const
     {
-        return _subpixel_level;
+        return CPoint(p.x & m_mask, p.y & m_mask);
     }
-    inline CPoint GetSubpixel(const CPoint& p)
-    {
-        CPoint result(p.x & _subpixel_mask, p.y & _subpixel_mask);
-        return result;
-    }
-    inline bool UseBilinearShift() { return _subpixel_level==EIGHT_X_EIGHT_INTERPOLATE; }
-
-    static SubpixelPositionControler& GetGlobalControler()
-    {
-        return s_subpixel_position_controler;
-    }
+    bool UseBilinearShift() const { return m_level == EIGHT_X_EIGHT_INTERPOLATE; }
 
 private:
-    SubpixelPositionControler()
-    {
-        _subpixel_level = EIGHT_X_EIGHT;
-        _subpixel_mask = EIGHT_X_EIGHT_MASK;    
-    }
-    SUBPIXEL_LEVEL _subpixel_level;
-    SUBPIXEL_MASK _subpixel_mask;
-    static SubpixelPositionControler s_subpixel_position_controler;
+    SUBPIXEL_LEVEL m_level = EIGHT_X_EIGHT;
+    SUBPIXEL_MASK m_mask = EIGHT_X_EIGHT_MASK;
 };
 
 #endif // end of __SUBPIXEL_POSITION_CONTROLER_H_61444994_2880_4407_9308_4B17D0259B2C__

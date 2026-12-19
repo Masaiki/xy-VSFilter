@@ -552,7 +552,6 @@ void CDirectVobSubFilter::InitSubPicQueue()
     CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
     CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
 
-    SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel( static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]) );
 
 	m_simple_provider = NULL;
 
@@ -1718,7 +1717,7 @@ void CDirectVobSubFilter::SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyl
 
 	m_nSubtitleId = reinterpret_cast<DWORD_PTR>(pSubStream);
 
-    SetYuvMatrix();
+    SetYuvMatrix(pSubStream);
 
     m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = playres;
     if (m_simple_provider) {
@@ -2057,7 +2056,7 @@ void CDirectVobSubFilter::UpdateLanguageCount()
     m_xy_int_opt[INT_LANGUAGE_COUNT] = tmp;
 }
 
-void CDirectVobSubFilter::SetYuvMatrix()
+void CDirectVobSubFilter::SetYuvMatrix(ISubStream* stream)
 {
     XY_LOG_INFO("");
     ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
@@ -2145,6 +2144,11 @@ void CDirectVobSubFilter::SetYuvMatrix()
         }
     }
 
+    if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(stream)) {
+        rts->m_render_settings.matrix = yuv_matrix;
+        rts->m_render_settings.range = yuv_range;
+        rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
+    }
     ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
 }
 
@@ -2464,8 +2468,8 @@ STDMETHODIMP CDirectVobSubFilter::XySetInt( unsigned field, int value )
     {
     case DirectVobSubXyOptions::INT_COLOR_SPACE:
     case DirectVobSubXyOptions::INT_YUV_RANGE:
-        SetYuvMatrix();
-        InvalidateSubtitle();
+    case DirectVobSubXyOptions::INT_SUBPIXEL_POS_LEVEL:
+        UpdateSubtitle(false);
         break;
     case DirectVobSubXyOptions::INT_OVERLAY_CACHE_MAX_ITEM_NUM:
         CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[field]);
@@ -2493,10 +2497,6 @@ STDMETHODIMP CDirectVobSubFilter::XySetInt( unsigned field, int value )
         break;
     case DirectVobSubXyOptions::INT_SUBPIXEL_VARIANCE_CACHE_ITEM_NUM:
         CacheManager::GetSubpixelVarianceCache()->SetMaxItemNum(m_xy_int_opt[field]);
-        break;
-    case DirectVobSubXyOptions::INT_SUBPIXEL_POS_LEVEL:
-        SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel( static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(m_xy_int_opt[field]) );
-        InvalidateSubtitle();
         break;
     case DirectVobSubXyOptions::INT_SELECTED_LANGUAGE:
         UpdateSubtitle(false);

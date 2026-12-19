@@ -912,7 +912,7 @@ namespace
 
         for (int y = 0; y < tile.h; ++y) {
             const BYTE *alpha = tile.bitmap + y * tile.stride;
-            if (cfg.bitmap_layout == XyBitmap::PLANNA) {
+            if (cfg.xy_color_space == XY_CS_AYUV_PLANAR) {
                 const int row_offset = (yoff + y) * bitmap.pitch + xoff;
                 BYTE *dstA = bitmap.plans[0] + row_offset;
                 BYTE *dstY = bitmap.plans[1] + row_offset;
@@ -935,35 +935,35 @@ namespace
 }
 
 XyBitmap& LibassCompositor::Allocate(XySubRenderFrame& frame, size_t index,
-                                    const RECT& rect, const XySubRenderFrameConfig& cfg)
+                                    const RECT& rect)
 {
     auto& slot = m_current[index];
     // Consumers may still own either of the two most recent sets of canvases.
     if (!slot || !slot.unique()) slot.reset(DEBUG_NEW XyBitmap());
-    slot->Reset(rect, cfg.bitmap_layout, cfg.xy_color_space != XY_CS_ARGB_F);
-    frame.m_bitmaps[index] = slot;
+    slot->Reset(rect, frame.config.xy_color_space);
+    frame.AddBitmap(slot);
     return *slot;
 }
 
-CComPtr<IXySubRenderFrame> LibassCompositor::Composite(const ASS_Image* images,
+CComPtr<XySubRenderFrame> LibassCompositor::Composite(const ASS_Image* images,
     const XySubRenderFrameConfig& cfg, int max_bitmap_count)
 {
     m_current.swap(m_previous);
     auto newFrame = [&](UINT count) {
         m_current.resize(count);
-        return CComPtr<XySubRenderFrame>(XySubRenderFrame::Create(cfg, count));
+        return CComPtr<XySubRenderFrame>(DEBUG_NEW XySubRenderFrame(cfg, count));
     };
     if (!images) return newFrame(0);
 
     const auto space = cfg.xy_color_space;
-    if (max_bitmap_count == 1) {
+    if (max_bitmap_count <= 1) {
         // Avoid building the overlap graph when a single canvas is required.
         CRect bounds(0, 0, 0, 0);
         for (auto tile = images; tile; tile = tile->next)
             bounds |= CRect(tile->dst_x, tile->dst_y, tile->dst_x + tile->w, tile->dst_y + tile->h);
 
         auto frame = newFrame(1);
-        auto& bitmap = Allocate(*frame, 0, NormalizeLibassAllocationRect(bounds, space), cfg);
+        auto& bitmap = Allocate(*frame, 0, NormalizeLibassAllocationRect(bounds, space));
         for (auto tile = images; tile; tile = tile->next)
             CompositeTile(bitmap, *tile, cfg);
         return frame;
@@ -977,7 +977,7 @@ CComPtr<IXySubRenderFrame> LibassCompositor::Composite(const ASS_Image* images,
     for (size_t i = 0; i < components.size(); ++i) {
         const auto& component = components[i];
         const RECT rect = NormalizeLibassAllocationRect(component.allocation_rect, space);
-        auto& bitmap = Allocate(*frame, i, rect, cfg);
+        auto& bitmap = Allocate(*frame, i, rect);
         for (int index : component.tile_indices)
             CompositeTile(bitmap, *tiles[index].image, cfg);
     }

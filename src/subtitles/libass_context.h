@@ -2,6 +2,7 @@
 #include <ass/ass.h>
 #include "LibassRenderOptions.h"
 #include "libass_compositor.h"
+#include <climits>
 #include <memory>
 #include <vector>
 
@@ -47,7 +48,9 @@ struct ASS_Context
     bool LoadASSFile(CString path);
     bool LoadASSTrack(char* data, int size, std::vector<AssPacket>& packets,
         IPin* pin = nullptr, IFilterGraph* graph = nullptr);
-    void ProcessChunk(const AssPacket& packet);
+    bool AcceptPacket(AssPacket packet);
+    void PruneEvents(long long time_ms);
+    long long HeaderPruneDeadline() const { return m_header_prune_deadline; }
     void FlushEvents();
     ASS_Image* RenderImages(long long time_ms);
     void SetMaxBitmapCount(int limit);
@@ -61,6 +64,7 @@ struct ASS_Context
         size = m_source_size;
         return m_packets ? nullptr : m_source.get();
     }
+    bool IsStreaming() const { return m_assloaded && m_packets; }
     bool HasEvents() const { return m_assloaded && m_track && m_track->n_events > 0; }
 private:
     // The enclosing subtitle owns the style.
@@ -69,6 +73,9 @@ private:
     size_t m_source_size = 0;
     // Non-null only for an embedded track. The subtitle owns the packet list.
     std::vector<AssPacket>* m_packets = nullptr;
+    // CodecPrivate is reparsed on style changes. Its events can only shrink
+    // until a new track opens, even if time moves back or pruning is disabled.
+    long long m_header_prune_deadline = LLONG_MIN;
     std::vector<CStringA> m_extra_style_overrides;
 
     // Borrowed from the input connection. Track rebuilds need the same fonts.
@@ -78,8 +85,7 @@ private:
     void LoadASSFont();
 
     LibassCompositor m_compositor;
-    CComPtr<IXySubRenderFrame> m_last_frame;
-    XySubRenderFrameConfig m_last_config{};
+    CComPtr<XySubRenderFrame> m_last_frame;
     CSize m_last_storage{0, 0};
     int m_max_bitmap_count = INT_MAX;
 

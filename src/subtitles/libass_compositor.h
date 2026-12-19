@@ -9,12 +9,11 @@
 class LibassCompositor
 {
 public:
-    CComPtr<IXySubRenderFrame> Composite(const ASS_Image* images,
+    CComPtr<XySubRenderFrame> Composite(const ASS_Image* images,
         const XySubRenderFrameConfig& config, int max_bitmap_count);
 
 private:
     std::vector<XySubRenderFrame::SharedBitmap> m_current, m_previous;
 
-    XyBitmap& Allocate(XySubRenderFrame& frame, size_t index, const RECT& rect,
-                       const XySubRenderFrameConfig& config);
+    XyBitmap& Allocate(XySubRenderFrame& frame, size_t index, const RECT& rect);
 };

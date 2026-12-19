@@ -235,11 +235,6 @@ void ASS_Context::ConfigureRendering()
     m_last_frame.Release();
     ConfigureRenderer(m_renderer.get(), m_options);
     ApplyDefaultStyle();
-
-    // Only a demuxer can supply old events again after a backward seek.
-    if (m_packets) {
-        ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
-    }
 }
 
 static void ProcessPacket(ASS_Track* track, const AssPacket& packet)
@@ -294,7 +289,11 @@ bool ASS_Context::BuildTrack()
         ass_process_force_style(track.get());
     }
 
-    if (m_packets && m_track && m_track->n_events) {
+    if (m_packets && m_track) {
+        // Prune only the original header. Packets may have arrived after
+        // the cutoff, including legitimate reuse of a released ReadOrder.
+        if (track->n_events)
+            ass_prune_events(track.get(), m_header_prune_deadline);
         for (const auto& packet : *m_packets)
             ProcessPacket(track.get(), packet);
         if (track->n_events != m_track->n_events) return false;
@@ -328,39 +327,56 @@ bool ASS_Context::LoadASSTrack(char* data, int size, std::vector<AssPacket>& pac
     m_source = std::make_unique<char[]>(size_t(size) + 1);
     if (size) memcpy(m_source.get(), data, size);
     m_source_size = size;
+    packets.clear();
     m_packets = &packets;
     m_pin = pin;
     m_graph = graph;
     return BuildTrack();
 }
 
-void ASS_Context::ProcessChunk(const AssPacket& packet)
+bool ASS_Context::AcceptPacket(AssPacket packet)
 {
+    // ass_process_chunk returns void and rejects malformed or duplicate events.
+    const int before = m_track->n_events;
     ProcessPacket(m_track.get(), packet);
+    if (m_track->n_events == before) return false;
+    m_packets->push_back(std::move(packet));
+    return true;
 }
 
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
+    m_header_prune_deadline = LLONG_MAX;
+    if (m_packets) m_packets->clear();
     m_last_frame.Release();
 }
 
 ASS_Image* ASS_Context::RenderImages(long long time_ms)
 {
-    const int count = m_track->n_events;
     int changed = 0;
     ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time_ms, &changed);
     // Even a raw image query consumes libass's change notification.
     if (changed) m_last_frame.Release();
-    if (m_packets && m_track->n_events < count) {
-        // Mirror libass's strict deadline, including its rounding to milliseconds.
-        const auto deadline = time_ms - static_cast<long long>(m_options.prune_delay * 1000.0);
-        auto& packets = *m_packets;
-        packets.erase(std::remove_if(packets.begin(), packets.end(), [deadline](const AssPacket& p) {
-            return p.StartMs() + p.DurationMs() < deadline;
-        }), packets.end());
-    }
+    PruneEvents(time_ms);
     return image;
+}
+
+void ASS_Context::PruneEvents(long long time_ms)
+{
+    if (!m_packets || !m_track || m_options.prune_delay < 0) return;
+    const long long deadline = time_ms - static_cast<long long>(m_options.prune_delay * 1000.0);
+    const int count = m_track->n_events;
+    ass_prune_events(m_track.get(), deadline);
+    if (m_track->n_events == count) return;
+    m_header_prune_deadline = (std::max)(m_header_prune_deadline, deadline);
+
+    // Match libass's strict deadline and millisecond rounding. Pruning also
+    // releases ReadOrder values for legitimate reuse within the segment.
+    auto& packets = *m_packets;
+    packets.erase(std::remove_if(packets.begin(), packets.end(), [deadline](const AssPacket& p) {
+        return p.StartMs() + p.DurationMs() < deadline;
+    }), packets.end());
 }
 
 void ASS_Context::SetMaxBitmapCount(int limit)
@@ -386,12 +402,11 @@ HRESULT ASS_Context::RenderSubtitleFrame(IXySubRenderFrame** output, long long t
 
     const ASS_Image* images = RenderImages(time_ms);
     // libass tracks its images, not the consumer's geometry or color conversion.
-    if (!m_last_frame || m_last_storage != storage || !(m_last_config == config)) {
+    if (!m_last_frame || m_last_storage != storage || !(m_last_frame->config == config)) {
         m_last_frame = m_compositor.Composite(images, config, m_max_bitmap_count);
-        m_last_config = config;
         m_last_storage = storage;
     }
-    return m_last_frame.CopyTo(output);
+    return m_last_frame.QueryInterface(output);
 }
 
 void ASS_Context::UnloadASS()
@@ -403,6 +418,7 @@ void ASS_Context::UnloadASS()
     m_graph = nullptr;
     m_source.reset();
     m_packets = nullptr;
+    m_header_prune_deadline = LLONG_MIN;
     m_extra_style_overrides.clear();
     m_track.reset();
     m_renderer.reset();

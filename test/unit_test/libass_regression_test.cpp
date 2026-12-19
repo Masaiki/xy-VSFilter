@@ -249,7 +249,7 @@ namespace
     }
 
     Canvas CompositeReference(ASS_Image *images, int width, int height,
-                              XyColorSpace color_space, XyRgbOutput rgb = {})
+                              XyColorSpace color_space, XyRenderSettings rgb = {})
     {
         Canvas canvas = EmptyCanvas(width, height, color_space);
         const bool planar = canvas.planar;
@@ -936,11 +936,11 @@ TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
 {
     const RenderCase render_case = { 640, 360, 1500 };
     for (const int limit : { 1, 16 }) {
-        subtitle_->m_rgb_output.tv_level = false;
+        subtitle_->m_render_settings.tv_level = false;
         CComPtr<IXySubRenderFrame> previous = Render(render_case, kFormats[0], limit);
         ASSERT_TRUE(previous != NULL);
         subtitle_->Deinit();
-        subtitle_->m_rgb_output.tv_level = true;
+        subtitle_->m_render_settings.tv_level = true;
 
         CComPtr<IXySubRenderFrame> frame;
         const RECT target = { 0, 0, render_case.width, render_case.height };
@@ -950,7 +950,7 @@ TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
         if (frame) {
             EXPECT_NE(previous.p, frame.p);
             const Canvas expected = CompositeReference(
-                RawImages(render_case), render_case.width, render_case.height, XY_CS_ARGB, subtitle_->m_rgb_output);
+                RawImages(render_case), render_case.width, render_case.height, XY_CS_ARGB, subtitle_->m_render_settings);
             EXPECT_TRUE(CanvasEquals(expected,
                 CaptureFrame(frame, render_case.width, render_case.height), "range_after_Deinit"));
         } else {
