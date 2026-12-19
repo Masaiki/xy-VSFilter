@@ -47,8 +47,6 @@ class XySubFilterConsumer
 
     bool AdjustFrameSize(CSize& s);
 
-    HRESULT TryNotCopy( IMediaSample* pIn, const CMediaType& mt, const BITMAPINFOHEADER& bihIn );
-
     ColorConvTable::PreMulArgbToAyuv SubtitleConversion() const;
 
 protected:
@@ -113,7 +111,6 @@ protected:
 
     /* ResX2 */
     CAutoVectorPtr<BYTE> m_pTempPicBuff;
-    HRESULT Copy(BYTE* pSub, BYTE* pIn, CSize sub, CSize in, int bpp, const GUID& subtype, DWORD black);
     // segment start time, absolute time
     CRefTime m_tPrev;
     REFERENCE_TIME CalcCurrentTime();

@@ -136,7 +136,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
 
     memset(&m_CurrentVIH2, 0, sizeof(VIDEOINFOHEADER2));
 
-    m_donot_follow_upstream_preferred_order = !m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
+    m_followUpstreamOrder = m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
 
     m_video_yuv_matrix_decided_by_sub = ColorConvTable::NONE;
     m_video_yuv_range_decided_by_sub = ColorConvTable::RANGE_NONE;
@@ -202,74 +202,6 @@ void CDirectVobSubFilter::GetOutputSize(int& w, int& h, int& arx, int& ary)
 	}
 }
 
-HRESULT CDirectVobSubFilter::TryNotCopy(IMediaSample* pIn, const CMediaType& mt, const BITMAPINFOHEADER& bihIn )
-{
-    CSize sub(m_w, m_h);
-    CSize in(bihIn.biWidth, bihIn.biHeight);
-    BYTE* pDataIn = NULL;
-    if(FAILED(pIn->GetPointer(&pDataIn)) || !pDataIn)
-        return S_FALSE;
-    if(IsHighDepth422Or444(m_spd.type))
-    {
-        const LONGLONG size = LONGLONG(in.cx) * in.cy * (bihIn.biBitCount / 8);
-        if(pIn->GetSize() < size) return VFW_E_BUFFER_UNDERFLOW;
-        if(sub != in)
-        {
-            m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
-            if(!m_spd.bits) return E_OUTOFMEMORY;
-            return CopyExtendedYuv(m_spd.bits, pDataIn, bihIn);
-        }
-    }
-    if( sub==in )
-    {
-        m_spd.bits = pDataIn;
-    }
-    else
-    {
-        m_spd.bits = static_cast<BYTE*>(m_pTempPicBuff);
-        bool fYV12 = (mt.subtype == MEDIASUBTYPE_YV12 || mt.subtype == MEDIASUBTYPE_I420 || mt.subtype == MEDIASUBTYPE_IYUV);	
-        bool fNV12 = (mt.subtype == MEDIASUBTYPE_NV12 || mt.subtype == MEDIASUBTYPE_NV21);        
-        bool fP010 = (mt.subtype == MEDIASUBTYPE_P010 || mt.subtype == MEDIASUBTYPE_P016);
-
-        int bpp = fP010 ? 16 : (fYV12||fNV12) ? 8 : bihIn.biBitCount;
-        DWORD black = fP010 ? 0x10001000 : (fYV12||fNV12) ? 0x10101010 : (bihIn.biCompression == '2YUY') ? 0x80108010 : 0;
-
-
-        if(FAILED(Copy((BYTE*)m_pTempPicBuff, pDataIn, sub, in, bpp, mt.subtype, black)))
-            return E_FAIL;
-
-        if(fYV12)
-        {
-            BYTE* pSubV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cx >>= 1; sub.cy >>= 1; in.cx >>= 1; in.cy >>= 1;
-            BYTE* pSubU = pSubV + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInU = pInV + (in.cx*bpp>>3)*in.cy;
-            if(FAILED(Copy(pSubV, pInV, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-            if(FAILED(Copy(pSubU, pInU, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-        }
-        else if (fP010)
-        {
-            BYTE* pSubUV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInUV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cy >>= 1; in.cy >>= 1;
-            if(FAILED(Copy(pSubUV, pInUV, sub, in, bpp, mt.subtype, 0x80008000)))
-                return E_FAIL;
-        }
-        else if(fNV12) {
-            BYTE* pSubUV = (BYTE*)m_pTempPicBuff + (sub.cx*bpp>>3)*sub.cy;
-            BYTE* pInUV = pDataIn + (in.cx*bpp>>3)*in.cy;
-            sub.cy >>= 1;
-            in.cy >>= 1;
-            if(FAILED(Copy(pSubUV, pInUV, sub, in, bpp, mt.subtype, 0x80808080)))
-                return E_FAIL;
-        }
-    }    
-    return S_OK;
-}
-
 HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 {
 	HRESULT hr;
@@ -312,15 +244,9 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	BITMAPINFOHEADER bihIn;
 	ExtractBIH(&mt, &bihIn);
 
-    hr = TryNotCopy(pIn, mt, bihIn); 
-    if( hr!=S_OK )
-    {
-        //fix me: log error
-        return hr;
-    }
-	//
-
-	SubPicDesc spd = m_spd;
+    SubPicDesc spd = m_spd;
+    hr = PrepareVideoFrame(pIn, bihIn, m_pTempPicBuff, spd.bits);
+    if(hr != S_OK) return hr;
 
 	CComPtr<IMediaSample> pOut;
 	BYTE* pDataOut = NULL;
@@ -517,41 +443,9 @@ HRESULT CDirectVobSubFilter::CompleteConnect(PIN_DIRECTION dir, IPin* pReceivePi
     else if(dir == PINDIR_OUTPUT)
     {
         DumpGraph(m_pGraph,0);
-        const CMediaType* mtIn = &(m_pInput->CurrentMediaType());
-        const CMediaType* mtOut = &(m_pOutput->CurrentMediaType());
-        CMediaType desiredMt;
-        const bool can_transform = CheckTransform(mtIn, mtOut) == S_OK;
-        const bool can_reconnect = mtIn->subtype != mtOut->subtype
-            && GetReconnectType(*mtOut, desiredMt) == S_OK;
-        if ( can_reconnect )
-        {
-            if (SUCCEEDED(ReconnectPin(m_pInput, &desiredMt)))
-            {
-                reconnected = true;
-                XY_LOG_INFO(_T("Reconnect succeeded!")<<GuidNames[desiredMt.subtype]);
-            }
-            else
-            {
-                XY_LOG_ERROR("Failed to reconnect input pin!"<<GuidNames[desiredMt.subtype]);
-                return E_FAIL;
-            }
-        }
-        else if(!can_transform)
-        {
-            XY_LOG_ERROR("Can neither transform with the current in/out media type or reconnect with out media type!"
-                <<XY_LOG_VAR_2_STR(GuidNames[mtIn->subtype])<<XY_LOG_VAR_2_STR(GuidNames[mtOut->subtype]));
-            if(m_pInput->IsConnected())
-            {
-                m_pInput->GetConnected()->Disconnect();
-                m_pInput->Disconnect();
-            }
-            if(m_pOutput->IsConnected())
-            {
-                m_pOutput->GetConnected()->Disconnect();
-                m_pOutput->Disconnect();
-            }
-            return VFW_E_TYPE_NOT_ACCEPTED;
-        }
+        const HRESULT hr = ReconnectInputIfNeeded();
+        if(FAILED(hr)) return hr;
+        reconnected = hr == S_OK;
     }
     if (!reconnected && m_pOutput->IsConnected())
     {
@@ -2551,7 +2445,7 @@ STDMETHODIMP CDirectVobSubFilter::XySetBool( unsigned field, bool value )
     switch(field)
     {
     case DirectVobSubXyOptions::BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER:
-        m_donot_follow_upstream_preferred_order = !m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
+        m_followUpstreamOrder = m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER];
         break;
     case DirectVobSubXyOptions::BOOL_COMBINE_BITMAPS:
     case DirectVobSubXyOptions::BOOL_IS_MOVABLE:

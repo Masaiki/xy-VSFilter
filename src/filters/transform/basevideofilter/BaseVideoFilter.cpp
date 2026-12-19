@@ -214,20 +214,6 @@ UINT GetInputColorSpaceNumber()
     return countof(InputFmts);
 }
 
-ColorSpaceId Subtype2OutputColorSpaceId( const GUID& subtype, ColorSpaceId startId /*=0 */ )
-{
-    ColorSpaceId i=startId;
-    int num = GetOutputColorSpaceNumber();
-    for(i=startId;i<num;i++)
-    {
-        if (*(OutputFmts[i].subtype)==subtype)
-        {
-            break;
-        }
-    }
-    return i<num ? i:-1;
-}
-
 //
 // CBaseVideoFilter
 //
@@ -236,7 +222,6 @@ CBaseVideoFilter::CBaseVideoFilter(TCHAR* pName, LPUNKNOWN lpunk, HRESULT* phr, 
 	: CTransformFilter(pName, lpunk, clsid)
 	, m_cBuffers(cBuffers)
     , m_inputFmtCount(-1),m_outputFmtCount(-1)
-    , m_donot_follow_upstream_preferred_order(false)
 {
 	if(phr) 
         *phr = S_OK;
@@ -511,6 +496,80 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 	}
 
 	return S_FALSE;
+}
+
+// Center one legacy plane, preserving the existing even horizontal alignment
+// and the DWORD padding pattern for each pixel format.
+static void CopyCenteredPlane(BYTE* dst, CSize out, const BYTE* src, CSize in, int bytes, DWORD black)
+{
+    const int srcPitch = in.cx * bytes;
+    const int dstPitch = out.cx * bytes;
+    const int margin = out.cx - in.cx;
+    const int left = (margin / 2) & ~1;
+    const int leftBytes = left * bytes;
+    const int rightBytes = (left + (margin & 1)) * bytes;
+    const int top = (out.cy - in.cy) / 2;
+    for(int y = 0; y < out.cy; ++y, dst += dstPitch)
+    {
+        const int srcY = y - top;
+        if(srcY < 0 || srcY >= in.cy)
+        {
+            memsetd(dst, black, leftBytes + srcPitch + rightBytes);
+            continue;
+        }
+        memsetd(dst, black, leftBytes);
+        memcpy(dst + leftBytes, src + srcY * srcPitch, srcPitch);
+        memsetd(dst + leftBytes + srcPitch, black, rightBytes);
+    }
+}
+
+HRESULT CBaseVideoFilter::PrepareVideoFrame(IMediaSample* sample, const BITMAPINFOHEADER& input,
+                                            BYTE* scratch, BYTE*& bits)
+{
+    BYTE* src = nullptr;
+    if(FAILED(sample->GetPointer(&src)) || !src) return S_FALSE;
+
+    const GUID& type = m_pInput->CurrentMediaType().subtype;
+    const CSize in(input.biWidth, input.biHeight), out(m_w, m_h);
+    if(IsHighDepthYuv(type) && sample->GetSize() < LONGLONG(in.cx) * in.cy * (input.biBitCount / 8))
+        return VFW_E_BUFFER_UNDERFLOW;
+
+    // Only the per-frame descriptor borrows the input sample's memory.
+    if(in == out)
+    {
+        bits = src;
+        return S_OK;
+    }
+    if(!scratch) return E_OUTOFMEMORY;
+    bits = scratch;
+    if(IsPlanar422(type) || IsPacked444(type))
+        return CopyExtendedYuv(bits, src, input);
+    if(out.cx < in.cx || out.cx >= 2 * in.cx) return E_FAIL; // No horizontal scaling.
+
+    const bool planar = type == MEDIASUBTYPE_YV12 || type == MEDIASUBTYPE_I420 || type == MEDIASUBTYPE_IYUV;
+    const bool nv = type == MEDIASUBTYPE_NV12 || type == MEDIASUBTYPE_NV21;
+    const bool p01x = type == MEDIASUBTYPE_P010 || type == MEDIASUBTYPE_P016;
+    if(!planar && !nv && !p01x)
+    {
+        CopyCenteredPlane(bits, out, src, in, input.biBitCount / 8, input.biCompression == '2YUY' ? 0x80108010 : 0);
+        return S_OK;
+    }
+
+    // The chroma planes have half the luma height. Interleaved UV retains
+    // the luma pitch, while separate U and V planes each have half the pitch.
+    const int bytes = p01x ? 2 : 1;
+    CopyCenteredPlane(bits, out, src, in, bytes, p01x ? 0x10001000 : 0x10101010);
+    const CSize chromaIn(planar ? in.cx / 2 : in.cx, in.cy / 2);
+    const CSize chromaOut(planar ? out.cx / 2 : out.cx, out.cy / 2);
+    BYTE* dstUV = bits + out.cx * out.cy * bytes;
+    const BYTE* srcUV = src + in.cx * in.cy * bytes;
+    for(int plane = 0; plane < (planar ? 2 : 1); ++plane)
+    {
+        CopyCenteredPlane(dstUV, chromaOut, srcUV, chromaIn, bytes, p01x ? 0x80008000 : 0x80808080);
+        dstUV += chromaOut.cx * chromaOut.cy * bytes;
+        srcUV += chromaIn.cx * chromaIn.cy * bytes;
+    }
+    return S_OK;
 }
 
 // Extension/cropping is done before subtitle composition. P21x has separate
@@ -821,6 +880,40 @@ HRESULT CBaseVideoFilter::GetReconnectType(const CMediaType& output, CMediaType&
     return S_OK;
 }
 
+// Called only after the output pin has negotiated its allocator. S_FALSE
+// means the current input can be used without reconnecting the decoder.
+HRESULT CBaseVideoFilter::ReconnectInputIfNeeded()
+{
+    const CMediaType& input = m_pInput->CurrentMediaType();
+    const CMediaType& output = m_pOutput->CurrentMediaType();
+    CMediaType desired;
+    if(input.subtype != output.subtype && GetReconnectType(output, desired) == S_OK)
+    {
+        if(FAILED(ReconnectPin(m_pInput, &desired)))
+        {
+            XY_LOG_ERROR("Failed to reconnect input pin!" << GuidNames[desired.subtype]);
+            return E_FAIL;
+        }
+        return S_OK;
+    }
+    if(CheckTransform(&input, &output) == S_OK)
+        return S_FALSE;
+
+    XY_LOG_ERROR("Cannot convert or reconnect " << GuidNames[input.subtype]
+                 << " to " << GuidNames[output.subtype]);
+    if(m_pInput->IsConnected())
+    {
+        m_pInput->GetConnected()->Disconnect();
+        m_pInput->Disconnect();
+    }
+    if(m_pOutput->IsConnected())
+    {
+        m_pOutput->GetConnected()->Disconnect();
+        m_pOutput->Disconnect();
+    }
+    return VFW_E_TYPE_NOT_ACCEPTED;
+}
+
 HRESULT CBaseVideoFilter::CheckOutputType(const CMediaType& mtOut)
 {
 	int wout = 0, hout = 0, arxout = 0, aryout = 0;
@@ -1028,10 +1121,8 @@ void CBaseVideoFilter::InitOutputColorSpaces()
     ColorSpaceId preferredOrder[MAX_COLOR_SPACE_NUM];
     UINT count = 0;
     GetOutputColorspaces(preferredOrder, &count);
-    if( CombineOutputPriority(preferredOrder, &count)==S_OK )
-    {
-        //log
-    }
+    if(m_pInput->IsConnected())
+        count = SelectOutputFormats(preferredOrder, count);
     m_outputFmtCount = count;
     XY_LOG_DEBUG(XY_LOG_VAR_2_STR(m_outputFmtCount));
     for (UINT i=0;i<count;i++)
@@ -1059,112 +1150,47 @@ void CBaseVideoFilter::GetOutputColorspaces( ColorSpaceId *preferredOrder, UINT 
     }
 }
 
-HRESULT CBaseVideoFilter::GetUpstreamOutputPriority( int *priorities, UINT count )
-{    
-    memset(priorities, 0, count*sizeof(priorities[0]));
+// Intersect the enabled Colors list with the decoder's supported formats.
+// Keep the first occurrence of each format, including distinct RGB layouts
+// sharing a subtype. Manual order only uses the ranks for membership.
+UINT CBaseVideoFilter::SelectOutputFormats(ColorSpaceId* order, UINT count)
+{
+    UINT rank[countof(OutputFmts)] = {};
+    UINT next = 1;
+    auto record = [&](const GUID& subtype) {
+        for(UINT i = 0; i < countof(OutputFmts); ++i)
+            if(!rank[i] && *OutputFmts[i].subtype == subtype)
+                rank[i] = next++;
+    };
 
-    if( ! m_pInput->IsConnected() )
-        return VFW_E_ALREADY_CONNECTED;
-
-    int priority = count;
-    // Rank the connected high-depth format first when following upstream order.
+    // A connected high-depth format is supported even if not re-advertised.
     const GUID& input = m_pInput->CurrentMediaType().subtype;
     if(IsHighDepthYuv(input))
-        priorities[Subtype2OutputColorSpaceId(input)] = priority--;
+        record(input);
 
-    CComPtr<IEnumMediaTypes> pEnumMediaTypes = NULL;
-    HRESULT hr;
-    hr = m_pInput->GetConnected()->EnumMediaTypes( &pEnumMediaTypes );
-    if (FAILED(hr)) {
-        return hr;
-    }
-    ASSERT(pEnumMediaTypes);     
-    
-    hr = pEnumMediaTypes->Reset();
-    if (FAILED(hr)) {
-        return hr;
-    }
-    CMediaType *pMediaType = NULL;
-    ULONG ulMediaCount = 0;
-
-    // attempt to remember a specific error code if there is one
-    HRESULT hrFailure = S_OK;
-    
-    for (;;) {
-
-        /* Retrieve the next media type NOTE each time round the loop the
-           enumerator interface will allocate another AM_MEDIA_TYPE structure
-           If we are successful then we copy it into our output object, if
-           not then we must delete the memory allocated before returning */
-
-        hr = pEnumMediaTypes->Next(1, (AM_MEDIA_TYPE**)&pMediaType,&ulMediaCount);
-        if (hr != S_OK) {
-            if (S_OK == hrFailure) {
-                hrFailure = VFW_E_NO_ACCEPTABLE_TYPES;
-            }
-            return hrFailure;
-        }
-        ASSERT(ulMediaCount == 1);
-        ASSERT(pMediaType);
-
-        ColorSpaceId pos = Subtype2OutputColorSpaceId(pMediaType->subtype, 0);
-        while(pos>=0 && pos<count)
-        {
-            // Decoders can enumerate VideoInfo and VideoInfo2 for one subtype.
-            if(priorities[pos] == 0)
-                priorities[pos] = priority--;
-            pos = Subtype2OutputColorSpaceId(pMediaType->subtype, pos+1);
-        }
-
-        DeleteMediaType(pMediaType);
-    }
-    return S_OK;
-}
-
-HRESULT CBaseVideoFilter::CombineOutputPriority( ColorSpaceId *preferredOrder, UINT *count )
-{
-    int priorities1[MAX_COLOR_SPACE_NUM];
-    UINT total_count = GetOutputColorSpaceNumber();
-
-    if( GetUpstreamOutputPriority(priorities1, total_count) == VFW_E_ALREADY_CONNECTED )
+    CComPtr<IEnumMediaTypes> types;
+    if(SUCCEEDED(m_pInput->GetConnected()->EnumMediaTypes(&types))
+    && SUCCEEDED(types->Reset()))
     {
-        return VFW_E_ALREADY_CONNECTED;
+        AM_MEDIA_TYPE* mt = nullptr;
+        ULONG fetched = 0;
+        while(types->Next(1, &mt, &fetched) == S_OK)
+        {
+            record(mt->subtype);
+            DeleteMediaType(mt);
+        }
     }
-    if (!m_donot_follow_upstream_preferred_order)
+
+    UINT enabled = 0;
+    for(UINT i = 0; i < count; ++i)
     {
-        for (UINT i=0;i<*count;i++)
-        {
-            int c = preferredOrder[i];
-            priorities1[c] = (priorities1[c]<<16) + c;
-        }
-        std::sort(priorities1, priorities1+total_count);
-        int i=total_count-1;
-        for (;i>=0;i--)
-        {
-            if( priorities1[i]>=(1<<16) )//enabled 
-            {
-                preferredOrder[total_count-1-i] = (priorities1[i] & 0xffff);
-            }
-            else
-            {
-                break;
-            }
-        }
-        *count = total_count-1 - i;
+        const ColorSpaceId id = order[i];
+        if(id >= 0 && id < countof(OutputFmts) && rank[id])
+            order[enabled++] = id;
     }
-    else
-    {
-        int j = 0;
-        for (UINT i=0;i<*count;i++)
-        {
-            int c = preferredOrder[i];
-            if (priorities1[c] > 0) {
-                preferredOrder[j++] = c;
-            }
-        }
-        *count = j;
-    }
-    return S_OK;
+    if(m_followUpstreamOrder)
+        std::sort(order, order + enabled, [&](int a, int b) { return rank[a] < rank[b]; });
+    return enabled;
 }
 
 //

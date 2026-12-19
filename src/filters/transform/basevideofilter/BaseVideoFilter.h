@@ -38,15 +38,17 @@ CString GetColorSpaceName(ColorSpaceId colorSpace, ColorSpaceDir inputOrOutput);
 void BlendHighDepthOsd(BYTE* line, const BYTE* text, int width, const GUID& subtype);
 UINT GetOutputColorSpaceNumber();
 UINT GetInputColorSpaceNumber();
-ColorSpaceId Subtype2OutputColorSpaceId( const GUID& subtype, ColorSpaceId startPos =0 );
 
 class CBaseVideoFilter : public CTransformFilter
 {
 private:
     HRESULT Receive(IMediaSample* pIn);
 	HRESULT ReconnectOutput(int w, int h);
+    UINT SelectOutputFormats(ColorSpaceId* order, UINT count);
+    HRESULT GetReconnectType(const CMediaType& output, CMediaType& desired);
     HRESULT BuildOutputType(int index, bool videoInfo2, CMediaType* pmt);
     HRESULT UpdateColorInfo(IMediaSample* sample);
+    HRESULT CopyExtendedYuv(BYTE* dst, const BYTE* src, const BITMAPINFOHEADER& in);
     bool m_checkColorInfo = false;
 
 	// these are private for a reason, don't bother them
@@ -57,7 +59,7 @@ private:
 
 protected:
 	CCritSec m_csReceive;
-    bool m_donot_follow_upstream_preferred_order;
+    bool m_followUpstreamOrder = true;
 
 	int m_w, m_h, m_arx, m_ary;
 
@@ -76,14 +78,14 @@ protected:
 	virtual HRESULT Transform(IMediaSample* pIn) = 0;
 	virtual HRESULT IsVideoInterlaced() {return false;}
 
-    HRESULT CopyExtendedYuv(BYTE* dst, const BYTE* src, const BITMAPINFOHEADER& in);
+    // InitVideoFrame provides scratch space for the full output layout when
+    // dimensions differ. Otherwise bits borrows the input for this sample only.
+    HRESULT PrepareVideoFrame(IMediaSample* sample, const BITMAPINFOHEADER& input, BYTE* scratch, BYTE*& bits);
     void InitInputColorSpaces();
     void InitOutputColorSpaces();
     virtual void GetInputColorspaces(ColorSpaceId *preferredOrder, UINT *count);
     virtual void GetOutputColorspaces(ColorSpaceId *preferredOrder, UINT *count);
-    HRESULT GetUpstreamOutputPriority(int *priorities, UINT count);
-    HRESULT CombineOutputPriority( ColorSpaceId *preferredOrder, UINT *count );
-    HRESULT GetReconnectType(const CMediaType& output, CMediaType& desired);
+    HRESULT ReconnectInputIfNeeded();
     int GetInputSubtypePosition(const GUID& subtype);
     int GetOutputSubtypePosition( const GUID& subtype, int startPos =0 );    
 public:
