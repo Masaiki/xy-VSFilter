@@ -8,7 +8,8 @@
       "name": "log4cplus",
       "features": ["unicode"]
     },
-    "gtest"
+    "gtest",
+    "unrar"
   ],
   "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489"
 }

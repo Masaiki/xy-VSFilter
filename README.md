@@ -190,9 +190,13 @@ script as administrator. The [CI workflow](.github/workflows/main.yml) shows the
 setup, including the Visual C++ 2010 Redistributable for VSYASM.
 
 The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
-and GoogleTest from [vcpkg](https://github.com/microsoft/vcpkg).
-[vcpkg.json](vcpkg.json) pins their versions, and the build installs them into
-`vcpkg_installed\` on first use. Use a full clone of vcpkg, not a shallow one,
+GoogleTest and UnRAR from [vcpkg](https://github.com/microsoft/vcpkg).
+The [UnRAR overlay](ports/unrar) builds the archive API as a static library so
+the filters can read compressed VobSub subtitles without UnRAR.dll.
+
+The [manifest](vcpkg.json) pins the registry baseline. Each overlay pins its
+source revision or version and checksum. The first build installs the dependencies
+into `vcpkg_installed\`. Use a full clone of vcpkg, not a shallow one,
 because the build reads the pinned versions from its Git history. Point the
 `VCPKG_ROOT` environment variable at it, or pass `/p:VcpkgRoot=<path>` to MSBuild.
 

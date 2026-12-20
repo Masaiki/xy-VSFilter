@@ -24,11 +24,8 @@
 #include <algorithm>
 #include "TextFile.h"
 #include "VobSubFile.h"
-#ifndef USE_UNRAR_STATIC
-#include "unrar.h"
-#else
-#include "unrar/dll.hpp"
-#endif
+#include <memory>
+#include <unrar.h>
 
 //
 
@@ -767,104 +764,46 @@ static int CALLBACK MyCallbackProc(UINT msg, LPARAM UserData, LPARAM P1, LPARAM 
 
 bool CVobSubFile::ReadRar(CString fn)
 {
-#ifndef USE_UNRAR_STATIC
-#ifdef _WIN64
-    HMODULE h = LoadLibrary(_T("unrar64.dll"));
-#else
-    HMODULE h = LoadLibrary(_T("unrar.dll"));
-#endif
-    if(!h) return(false);
-
-    RAROpenArchiveEx OpenArchiveEx = (RAROpenArchiveEx)GetProcAddress(h, "RAROpenArchiveEx");
-    RARCloseArchive  CloseArchive  = (RARCloseArchive)GetProcAddress(h, "RARCloseArchive");
-    RARReadHeaderEx  ReadHeaderEx  = (RARReadHeaderEx)GetProcAddress(h, "RARReadHeaderEx");
-    RARProcessFile   ProcessFile   = (RARProcessFile)GetProcAddress(h, "RARProcessFile");
-    RARSetCallback   SetCallback   = (RARSetCallback)GetProcAddress(h, "RARSetCallback");
-
-    if (!(OpenArchiveEx && CloseArchive && ReadHeaderEx && ProcessFile && SetCallback)) {
-        FreeLibrary(h);
-        return false;
-    }
-
-#else
-
-#define OpenArchiveEx      RAROpenArchiveEx
-#define CloseArchive       RARCloseArchive
-#define ReadHeaderEx       RARReadHeaderEx
-#define ProcessFile        RARProcessFile
-#define SetCallback        RARSetCallback
-#endif /* USE_UNRAR_STATIC */
-
-    RAROpenArchiveDataEx OpenArchiveData;
-    ZeroMemory(&OpenArchiveData, sizeof(OpenArchiveData));
-
-    OpenArchiveData.ArcNameW = (LPTSTR)(LPCTSTR)fn;
-    char fnA[MAX_PATH];
-    size_t size;
-    if (wcstombs_s(&size, fnA, fn, fn.GetLength())) {
-        fnA[0] = 0;
-    }
-    OpenArchiveData.ArcName = fnA;
-    OpenArchiveData.OpenMode = RAR_OM_EXTRACT;
-    OpenArchiveData.CmtBuf = 0;
     RarSubBuffer output = {};
-    OpenArchiveData.Callback = MyCallbackProc;
-    OpenArchiveData.UserData = reinterpret_cast<LPARAM>(&output);
-    HANDLE hArcData = OpenArchiveEx(&OpenArchiveData);
-    if (!hArcData) {
-#ifndef USE_UNRAR_STATIC
-        FreeLibrary(h);
-#endif
+    RAROpenArchiveDataEx options = {};
+    options.ArcNameW = fn.GetBuffer();
+    options.OpenMode = RAR_OM_EXTRACT;
+    options.Callback = MyCallbackProc;
+    options.UserData = reinterpret_cast<LPARAM>(&output);
+    std::unique_ptr<void, decltype(&RARCloseArchive)> archive(RAROpenArchiveEx(&options), RARCloseArchive);
+    fn.ReleaseBuffer();
+    if (!archive) {
         return false;
     }
 
-    RARHeaderDataEx HeaderDataEx;
-    HeaderDataEx.CmtBuf = nullptr;
-
-    while (ReadHeaderEx(hArcData, &HeaderDataEx) == 0) {
-        CString subfn(HeaderDataEx.FileNameW);
-
-        if (!subfn.Right(4).CompareNoCase(_T(".sub"))) {
-            CAutoVectorPtr<BYTE> buff;
-            if (HeaderDataEx.UnpSizeHigh || !HeaderDataEx.UnpSize || !buff.Allocate(HeaderDataEx.UnpSize)) {
-                CloseArchive(hArcData);
-#ifndef USE_UNRAR_STATIC
-                FreeLibrary(h);
-#endif
+    RARHeaderDataEx header = {};
+    while (RARReadHeaderEx(archive.get(), &header) == 0) {
+        CString name(header.FileNameW);
+        if (name.Right(4).CompareNoCase(_T(".sub")) != 0) {
+            if (RARProcessFile(archive.get(), RAR_SKIP, nullptr, nullptr)) {
                 return false;
             }
-
-            output.data = buff;
-            output.remaining = HeaderDataEx.UnpSize;
-
-            if (ProcessFile(hArcData, RAR_TEST, nullptr, nullptr) || output.remaining) {
-                CloseArchive(hArcData);
-#ifndef USE_UNRAR_STATIC
-                FreeLibrary(h);
-#endif
-
-                return false;
-            }
-
-            m_sub.SetLength(HeaderDataEx.UnpSize);
-            m_sub.SeekToBegin();
-            m_sub.Write(buff, HeaderDataEx.UnpSize);
-            m_sub.SeekToBegin();
-
-            break;
+            continue;
         }
 
-        if (ProcessFile(hArcData, RAR_SKIP, nullptr, nullptr)) {
-            break;
+        CAutoVectorPtr<BYTE> buffer;
+        if (header.UnpSizeHigh || !header.UnpSize || !buffer.Allocate(header.UnpSize)) {
+            return false;
         }
+
+        output.data = buffer;
+        output.remaining = header.UnpSize;
+        if (RARProcessFile(archive.get(), RAR_TEST, nullptr, nullptr) || output.remaining) {
+            return false;
+        }
+
+        m_sub.SetLength(header.UnpSize);
+        m_sub.SeekToBegin();
+        m_sub.Write(buffer, header.UnpSize);
+        m_sub.SeekToBegin();
+        return true;
     }
-
-    CloseArchive(hArcData);
-#ifndef USE_UNRAR_STATIC
-    FreeLibrary(h);
-#endif
-
-    return m_sub.GetLength() != 0;
+    return false;
 }
 
 bool CVobSubFile::ReadIfo(CString fn)
