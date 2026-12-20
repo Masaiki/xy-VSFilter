@@ -749,16 +749,22 @@ struct RarSubBuffer {
 
 static int CALLBACK MyCallbackProc(UINT msg, LPARAM UserData, LPARAM P1, LPARAM P2)
 {
-    if (msg == UCM_PROCESSDATA) {
-        auto& output = *reinterpret_cast<RarSubBuffer*>(UserData);
-        if (size_t(P2) > output.remaining) {
-            return -1;
-        }
-        memcpy(output.data, reinterpret_cast<const void*>(P1), size_t(P2));
-        output.data += P2;
-        output.remaining -= P2;
+    if (msg == UCM_CHANGEVOLUME || msg == UCM_CHANGEVOLUMEW) {
+        // Accept an automatic volume change, but never prompt or retry a missing volume.
+        return P2 == RAR_VOL_NOTIFY ? 1 : -1;
+    }
+    if (msg != UCM_PROCESSDATA) {
+        // In particular, do not approve UCM_LARGEDICT overrides of UnRAR's limit.
+        return -1;
     }
 
+    auto& output = *reinterpret_cast<RarSubBuffer*>(UserData);
+    if (size_t(P2) > output.remaining) {
+        return -1;
+    }
+    memcpy(output.data, reinterpret_cast<const void*>(P1), size_t(P2));
+    output.data += P2;
+    output.remaining -= P2;
     return 1;
 }
 
