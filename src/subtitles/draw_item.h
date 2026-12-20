@@ -74,7 +74,7 @@ public:
 public:
     static CRectCoor2 GetDirtyRect( CompositeDrawItem& item );
 
-    static void Draw(XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList,
+    static CComPtr<XySubRenderFrame> Draw(CompositeDrawItemListList& compDrawItemListList,
         const XySubRenderFrameConfig& config, bool allowAddition);
     static void DrawDirect(SubPicDesc& target, CompositeDrawItemListList& compDrawItemListList);
 };

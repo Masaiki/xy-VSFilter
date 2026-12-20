@@ -709,12 +709,7 @@ namespace
                 subtitle_->m_ass_context.m_renderer.get(),
                 render_case.width,
                 render_case.height);
-            int changed = 0;
-            return ass_render_frame(
-                subtitle_->m_ass_context.m_renderer.get(),
-                subtitle_->m_ass_context.m_track.get(),
-                render_case.time_ms,
-                &changed);
+            return subtitle_->m_ass_context.RenderImages(render_case.time_ms);
         }
 
         CComPtr<IXySubRenderFrame> Render(
@@ -724,7 +719,6 @@ namespace
         {
             EXPECT_HRESULT_SUCCEEDED(
                 subtitle_->SetMaxBitmapCount(max_bitmap_count));
-            subtitle_->m_last_frame = NULL;
             CComPtr<IXySubRenderFrame> frame;
             const RECT target = {
                 0, 0, render_case.width, render_case.height
@@ -1408,7 +1402,7 @@ TEST_F(LibassRegressionTest, EmptyFramesClearPreviouslyRenderedSubtitles)
             ASSERT_HRESULT_SUCCEEDED(previous->GetBitmapCount(&count));
             ASSERT_GT(count, 0);
 
-            // Keep m_last_frame intact to exercise visible-to-empty cache invalidation
+            // Keep the cached frame intact to exercise visible-to-empty cache invalidation
             // and a second request for the same empty frame.
             for (int repeat = 0; repeat < 2; ++repeat) {
                 CComPtr<IXySubRenderFrame> frame;

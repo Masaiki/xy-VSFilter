@@ -81,6 +81,7 @@
     <ClCompile Include="HdmvSub.cpp" />
     <ClCompile Include="hdmv_subtitle_provider.cpp" />
     <ClCompile Include="libass_context.cpp" />
+    <ClCompile Include="libass_compositor.cpp" />
     <ClCompile Include="mod_style.cpp" />
     <ClCompile Include="Rasterizer.cpp">
       <AssemblerOutput>AssemblyAndSourceCode</AssemblerOutput>
@@ -129,6 +130,7 @@
     <ClInclude Include="HdmvSub.h" />
     <ClInclude Include="hdmv_subtitle_provider.h" />
     <ClInclude Include="libass_context.h" />
+    <ClInclude Include="libass_compositor.h" />
     <ClInclude Include="LibassHinting.h" />
     <ClInclude Include="LibassRenderOptions.h" />
     <ClInclude Include="LibassLog.h" />

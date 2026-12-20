@@ -114,6 +114,9 @@
     <ClCompile Include="libass_context.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="libass_compositor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="csri_loader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -228,6 +231,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="libass_context.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="libass_compositor.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LibassHinting.h">
