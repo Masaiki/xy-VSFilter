@@ -576,6 +576,9 @@ private:
         CText::PendingPath pending;
     } m_lookahead;
     void ResetLegacyCache();
+    size_t m_header_entries = 0;
+    void DecodeAssPacket(const AssPacket& packet);
+    void PruneEmbeddedEvents(long long time_ms);
     void EvictInactive(int now, double fps);
     void PrepareUpcoming(int now, double fps, double elapsedMs);
 
@@ -628,6 +631,12 @@ public:
     bool Init(const CRectCoor2& video_rect, const CRectCoor2& subtitle_target_rect,
         const SIZE& original_video_size); // will call Deinit()
     void Deinit();
+    SubtitleRenderBackend ActualRenderBackend() const;
+    void SetRenderBackend(SubtitleRenderBackend backend);
+    void OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin = nullptr, IFilterGraph* graph = nullptr);
+    void ResetEmbeddedEvents();
+    void ReceiveAssPacket(AssPacket packet);
+    void ReplayAssPackets();
     void SetTextRendererMode(TextRendererMode mode);
     void SetVsFilterCompatibilityMode(VsFilterCompatibilityMode mode);
     void SetLibassRenderOptions(const LibassRenderOptions &options);

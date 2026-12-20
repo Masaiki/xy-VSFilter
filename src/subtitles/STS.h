@@ -173,6 +173,42 @@ public:
     void operator = (const STSSegment& stss) {start = stss.start; end = stss.end; animated = stss.animated; subs.Copy(stss.subs);}
 };
 
+// Keep Matroska payloads verbatim. Only the destination parser knows the
+// header's field order. CSRI also needs the original 100 ns timestamps.
+struct AssPacket
+{
+    CStringA data;
+    REFERENCE_TIME start, stop;
+
+    long long StartMs() const { return start / 10000; }
+    long long EndMs() const { return StartMs() + DurationMs(); }
+    long long DurationMs() const { return (stop - start) / 10000; }
+};
+
+// A segment is the lifetime of streamed events. ReadOrder controls ordering,
+// not identity. Each backend parses the same bytes on delivery and replay.
+struct EmbeddedAssTrack
+{
+    CStringA header;
+    bool ass2 = false;
+    // Borrowed from the input connection for embedded font lookup.
+    IPin* pin = nullptr;
+    IFilterGraph* graph = nullptr;
+
+    void Append(AssPacket packet);
+    void ResetEvents();
+    void Prune(long long deadline);
+    const std::vector<AssPacket>& Packets() const { return m_packets; }
+    long long HeaderDeadline() const { return m_header_deadline; }
+
+private:
+    std::vector<AssPacket> m_packets;
+    long long m_next_end = LLONG_MAX;
+    // CodecPrivate may contain Dialogue lines. They must not reappear when
+    // reparsing the header, even if playback moves back or pruning stops.
+    long long m_header_deadline = LLONG_MIN;
+};
+
 class CSimpleTextSubtitle
 {
     friend class CSubtitleEditorDlg;
@@ -319,9 +355,13 @@ private:
     int  m_deferred_charset;
     bool m_opening_from_memory;
 
+protected:
+    // Declared before the context so its non-owning view survives until teardown.
+    EmbeddedAssTrack m_embedded;
+
 public:
-    IPin* m_pPin;
-    IFilterGraph *m_pGraph;
+    bool HasEmbeddedAss() const { return !m_embedded.header.IsEmpty(); }
+    bool HasAssSource() const { return HasEmbeddedAss() || m_ass_context.m_assloaded; }
     ASS_Context m_ass_context{m_defaultStyle};
     CSRI_Context m_csri_context;
     SubtitleRenderBackend m_render_backend;

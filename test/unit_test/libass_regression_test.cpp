@@ -1088,6 +1088,87 @@ namespace
                 row[x] = kStubCsriBox;
         }
     }
+
+    std::vector<AssPacket> g_csri_packets;
+
+    csri_inst* OpenStream(csri_rend*, const void* data, size_t length, csri_openflag*)
+    {
+        g_csri_packets.clear();
+        if (std::string(static_cast<const char*>(data), length).find("Dialogue:") != std::string::npos)
+            g_csri_packets.push_back({"Header", 0, 10000000});
+        return &g_csri_packets;
+    }
+
+    void PushPacket(csri_inst*, const void* data, size_t length, double start, double stop)
+    {
+        g_csri_packets.push_back({CStringA(static_cast<const char*>(data), static_cast<int>(length)),
+            static_cast<REFERENCE_TIME>(start * 1e7 + 0.5), static_cast<REFERENCE_TIME>(stop * 1e7 + 0.5)});
+    }
+
+    void DiscardStream(csri_inst*, int all)
+    {
+        EXPECT_EQ(1, all);
+        g_csri_packets.clear();
+    }
+
+    void* QueryStreamWithDiscard(csri_rend*, csri_ext_id)
+    {
+        static csri_stream_ext stream = {OpenStream, PushPacket, DiscardStream};
+        return &stream;
+    }
+
+    void* QueryStream(csri_rend*, csri_ext_id)
+    {
+        static csri_stream_ext stream = {OpenStream, PushPacket, nullptr};
+        return &stream;
+    }
+}
+
+TEST_F(LibassRegressionTest, CsriReceivesOriginalPacketsWithoutLibassAdmission)
+{
+    wchar_t module[MAX_PATH] = {};
+    ASSERT_NE(0u, GetModuleFileNameW(NULL, module, _countof(module)));
+    CStringW path(module);
+    auto loader = std::make_shared<CSRI_Loader>();
+    ASSERT_TRUE(loader->load(path.Left(path.ReverseFind(L'\\') + 1) + L"VSFilter.dll"));
+    loader->csri_renderer_default = StubCsriRenderer;
+    loader->csri_close = StubCsriClose;
+    loader->csri_query_ext = QueryStream;
+    subtitle_->m_csri_context.m_loader = loader;
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_CSRI);
+    char header[] = "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    subtitle_->OpenEmbeddedAss(header, sizeof(header) - 1, false);
+    subtitle_->ResetEmbeddedEvents();
+    ASSERT_EQ(SUBTITLE_RENDER_BACKEND_CSRI, subtitle_->ActualRenderBackend());
+    EXPECT_FALSE(subtitle_->m_ass_context.m_assloaded);
+    subtitle_->ReceiveAssPacket({"3,0", 10000001, 20001234});
+    subtitle_->ReceiveAssPacket({"3,0,Default,,0,0,0,,A,B", 30000000, 40000000});
+    ASSERT_EQ(2u, g_csri_packets.size());
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+    ASSERT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, subtitle_->ActualRenderBackend());
+    ASSERT_EQ(1, subtitle_->m_ass_context.m_track->n_events);
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_CSRI);
+    ASSERT_EQ(2u, g_csri_packets.size());
+    EXPECT_STREQ("3,0", g_csri_packets[0].data.GetString());
+    EXPECT_EQ(10000001LL, g_csri_packets[0].start);
+    EXPECT_EQ(20001234LL, g_csri_packets[0].stop);
+    EXPECT_STREQ("3,0,Default,,0,0,0,,A,B", g_csri_packets[1].data.GetString());
+    subtitle_->ResetEmbeddedEvents();
+    EXPECT_TRUE(g_csri_packets.empty());
+
+    loader->csri_query_ext = QueryStreamWithDiscard;
+    char withEvent[] = "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+        "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Header\n";
+    subtitle_->OpenEmbeddedAss(withEvent, sizeof(withEvent) - 1, false);
+    ASSERT_EQ(1u, g_csri_packets.size());
+    subtitle_->ResetEmbeddedEvents();
+    EXPECT_TRUE(g_csri_packets.empty());
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    subtitle_->ReceiveAssPacket({"3,0,Default,,0,0,0,,New", 20000000, 30000000});
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_CSRI);
+    ASSERT_EQ(1u, g_csri_packets.size());
+    EXPECT_STREQ("3,0,Default,,0,0,0,,New", g_csri_packets[0].data.GetString());
 }
 
 TEST_F(LibassRegressionTest, CsriVideoOffsetTranslatesFrameAndRects)

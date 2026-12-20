@@ -589,6 +589,227 @@ TEST_F(LibassBitmapTest, SingleYuvBitmapNormalizesOddOffset)
     }
 }
 
+TEST_F(LibassBitmapTest, EmbeddedSwitchRetainsCurrentAndFutureEventsUntilSeek)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    LibassRenderOptions options;
+    options.use_embedded_fonts = false;
+    subtitle_->SetLibassRenderOptions(options);
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    subtitle_->ResetEmbeddedEvents();
+
+    subtitle_->ReceiveAssPacket({"1,0,Default,,0,0,0,,{\\p1\\pos(20,30)}m 0 0 l 35 0 35 25 0 25",
+                                 10000000, 30000000});
+    subtitle_->ReceiveAssPacket({"2,0,Default,,0,0,0,,{\\p1\\pos(180,130)}m 0 0 l 35 0 35 25 0 25",
+                                 40000000, 60000000});
+    for (auto backend : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER,
+                         SUBTITLE_RENDER_BACKEND_LIBASS}) {
+        subtitle_->SetRenderBackend(backend);
+        ASSERT_EQ(backend, subtitle_->ActualRenderBackend());
+        for (auto t : {15000000LL, 45000000LL}) {
+            auto frame = Render(t, MSP_RGBA, 1);
+            ASSERT_TRUE(frame != nullptr);
+            EXPECT_EQ(1, BitmapCount(frame));
+        }
+    }
+    subtitle_->ResetEmbeddedEvents();
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    EXPECT_TRUE(subtitle_->GetStartPosition(15000000, kFps) == nullptr);
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+    auto empty = Render(45000000, MSP_RGBA, 1);
+    ASSERT_TRUE(empty != nullptr);
+    EXPECT_EQ(0, BitmapCount(empty));
+}
+
+TEST_F(LibassBitmapTest, ReadOrderDoesNotDiscardEventsAcrossRebuildsAndPruning)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    LibassRenderOptions options;
+    options.use_embedded_fonts = false;
+    options.prune_delay = 0;
+    subtitle_->SetLibassRenderOptions(options);
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    auto& context = subtitle_->m_ass_context;
+
+    // Legacy may split the two lines into separate bitmaps. Check the displayed
+    // regions on the flattened canvas, independent of bitmap grouping.
+    auto expectLines = [&](REFERENCE_TIME time, bool left, bool right) {
+        auto frame = Render(time, MSP_RGBA, 1);
+        ASSERT_TRUE(frame != nullptr);
+        const auto canvas = FlattenFrame(frame);
+        bool ink[2] = {};
+        for (int y = 0; y < canvas.height; ++y)
+            for (int x = 0; x < canvas.width; ++x)
+                if (canvas.bytes[(y * canvas.width + x) * 4 + 3] != 255)
+                    ink[x >= canvas.width / 2] = true;
+        EXPECT_EQ(left, ink[0]);
+        EXPECT_EQ(right, ink[1]);
+    };
+    const char longer[] = "{\\an7\\pos(360,60)}Longer";
+    for (auto initial : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER}) {
+        SCOPED_TRACE(initial);
+        subtitle_->ResetEmbeddedEvents();
+        subtitle_->SetRenderBackend(initial);
+        subtitle_->ReceiveAssPacket({"1,0,Default,,0,0,0,,{\\an7\\pos(40,60)}First", 10000000, 20000000});
+        subtitle_->ReceiveAssPacket({CStringA("1,0,Default,,0,0,0,,") + longer, 10000000, 80000000});
+        subtitle_->ReceiveAssPacket({"2,0,Default,,0,0,0,,Future", 100000000, 120000000});
+        if (initial == SUBTITLE_RENDER_BACKEND_LIBASS) {
+            ASSERT_EQ(3, context.m_track->n_events);
+            EXPECT_STREQ(longer, context.m_track->events[1].Text);
+        } else {
+            EXPECT_FALSE(context.m_assloaded);
+            ASSERT_TRUE(context.m_track == nullptr);
+            const auto* segment = subtitle_->GetSegment(0);
+            ASSERT_TRUE(segment != nullptr);
+            EXPECT_EQ(2u, segment->subs.GetCount());
+        }
+        expectLines(15000000, true, true);
+
+        // Only First has expired. Its sibling must stay visible throughout.
+        expectLines(30000000, false, true);
+        options.style_overrides = initial == SUBTITLE_RENDER_BACKEND_LIBASS ? L"FontSize=80" : L"FontSize=90";
+        subtitle_->SetLibassRenderOptions(options);
+        EXPECT_TRUE(context.m_options.style_overrides == options.style_overrides);
+        for (auto backend : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER,
+                             SUBTITLE_RENDER_BACKEND_LIBASS}) {
+            subtitle_->SetRenderBackend(backend);
+            ASSERT_EQ(backend, subtitle_->ActualRenderBackend());
+            expectLines(30000000, false, true);
+            if (backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
+                ASSERT_EQ(2, context.m_track->n_events);
+                EXPECT_STREQ(longer, context.m_track->events[0].Text);
+                EXPECT_STREQ("Future", context.m_track->events[1].Text);
+            }
+        }
+        subtitle_->ReceiveAssPacket({"1,0,Default,,0,0,0,,Reused", 40000000, 50000000});
+        ASSERT_EQ(3, context.m_track->n_events);
+        EXPECT_STREQ("Reused", context.m_track->events[2].Text);
+
+        // During a gap Legacy providers skip RenderEx. Prune on the position query.
+        subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        auto next = subtitle_->GetStartPosition(90000000, kFps);
+        ASSERT_TRUE(next != nullptr);
+        EXPECT_EQ(100000000LL, subtitle_->GetStart(next, kFps));
+        subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+        ASSERT_EQ(1, context.m_track->n_events);
+        EXPECT_STREQ("Future", context.m_track->events[0].Text);
+        expectLines(30000000, false, false);
+    }
+}
+
+TEST_F(LibassBitmapTest, DuplicatePacketsAndStyleEditsSurviveLazyLibassLoad)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    subtitle_->ResetEmbeddedEvents();
+    auto& context = subtitle_->m_ass_context;
+    ASSERT_TRUE(subtitle_->HasAssSource());
+    context.SetExtraStyleOverrides({"FontSize=73"});
+    AssPacket packet{"0,0,Default,,0,0,0,,Two, copies", 10000000, 20000000};
+    subtitle_->ReceiveAssPacket(packet);
+    subtitle_->ReceiveAssPacket(packet);
+    ASSERT_TRUE(context.m_track == nullptr);
+    ASSERT_TRUE(subtitle_->GetSegment(0) != nullptr);
+    EXPECT_EQ(2u, subtitle_->GetSegment(0)->subs.GetCount());
+    for (int i = 0; i < 2; ++i) {
+        subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+        ASSERT_TRUE(context.m_assloaded);
+        ASSERT_EQ(2, context.m_track->n_events);
+        EXPECT_EQ(73, context.m_track->styles[context.m_track->events[0].Style].FontSize);
+        EXPECT_STREQ("Two, copies", context.m_track->events[1].Text);
+        subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        ASSERT_TRUE(context.m_track == nullptr);
+        ASSERT_TRUE(subtitle_->GetSegment(0) != nullptr);
+        EXPECT_EQ(2u, subtitle_->GetSegment(0)->subs.GetCount());
+    }
+    subtitle_->ResetEmbeddedEvents();
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+    EXPECT_EQ(0, context.m_track->n_events);
+}
+
+TEST(EmbeddedAssTrackTest, PrunesByRoundedEndEvenForUnsortedAndLatePackets)
+{
+    EmbeddedAssTrack track;
+    track.Append({"future", 40000000, 60000000});
+    track.Append({"past", 19999, 30001}); // 1 ms start + 1 ms duration
+    track.Prune(2);
+    EXPECT_EQ(2u, track.Packets().size());
+    track.Prune(3);
+    ASSERT_EQ(1u, track.Packets().size());
+    EXPECT_STREQ("future", track.Packets()[0].data.GetString());
+    track.Append({"late", 0, 10000});
+    track.Prune(3);
+    ASSERT_EQ(1u, track.Packets().size());
+    EXPECT_STREQ("future", track.Packets()[0].data.GetString());
+    track.ResetEvents();
+    EXPECT_TRUE(track.Packets().empty());
+}
+
+TEST_F(LibassBitmapTest, PartialCodecHeaderPruningSurvivesStyleRebuild)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    header += "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Past\n"
+              "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,Future\n";
+    LibassRenderOptions options;
+    options.use_embedded_fonts = false;
+    options.prune_delay = 0;
+    subtitle_->SetLibassRenderOptions(options);
+    ASSERT_TRUE(subtitle_->Open(reinterpret_cast<BYTE*>(&header[0]), static_cast<int>(header.size()),
+                                DEFAULT_CHARSET, L"Embedded"));
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    auto& context = subtitle_->m_ass_context;
+    ASSERT_EQ(2, context.m_track->n_events);
+    Render(30000000, MSP_RGBA, 1);
+    ASSERT_EQ(1, context.m_track->n_events);
+    // Neither moving back nor disabling pruning should bring the past event back.
+    options.prune_delay = -1;
+    options.style_overrides = L"FontSize=80";
+    subtitle_->SetLibassRenderOptions(options);
+    EXPECT_TRUE(context.m_options.style_overrides == options.style_overrides);
+    ASSERT_EQ(1, context.m_track->n_events);
+    EXPECT_STREQ("Future", context.m_track->events[0].Text);
+    for (auto backend : {SUBTITLE_RENDER_BACKEND_VSFILTER, SUBTITLE_RENDER_BACKEND_LIBASS}) {
+        subtitle_->SetRenderBackend(backend);
+        CComPtr<IXySubRenderFrame> past;
+        ASSERT_HRESULT_SUCCEEDED(subtitle_->RenderEx(&past, MSP_RGBA, kFrameRect,
+            kFrameRect, kFrameSize, 15000000, kFps));
+        if (past) EXPECT_EQ(0, BitmapCount(past));
+        auto future = Render(45000000, MSP_RGBA, 1);
+        ASSERT_TRUE(future != nullptr);
+        EXPECT_EQ(1, BitmapCount(future));
+    }
+}
+
+TEST_F(LibassBitmapTest, CodecHeaderEventsSurviveSwitchButNotNewSegment)
+{
+    std::string header(kBitmapTestAss, strstr(kBitmapTestAss, "Dialogue:"));
+    header += "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Header\n";
+    LibassRenderOptions options;
+    options.use_embedded_fonts = false;
+    subtitle_->SetLibassRenderOptions(options);
+    ASSERT_TRUE(subtitle_->Open(reinterpret_cast<BYTE*>(&header[0]), static_cast<int>(header.size()),
+                                 DEFAULT_CHARSET, L"Embedded"));
+    subtitle_->OpenEmbeddedAss(&header[0], static_cast<int>(header.size()), false);
+    subtitle_->ReceiveAssPacket({"42,0,Default,,0,0,0,,Packet", 40000000, 50000000});
+    for (auto backend : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER,
+                         SUBTITLE_RENDER_BACKEND_LIBASS}) {
+        subtitle_->SetRenderBackend(backend);
+        for (auto time : {15000000LL, 45000000LL}) {
+            auto frame = Render(time, MSP_RGBA, 1);
+            ASSERT_TRUE(frame != nullptr);
+            EXPECT_EQ(1, BitmapCount(frame));
+        }
+    }
+    subtitle_->ResetEmbeddedEvents();
+    options.style_overrides = L"FontSize=60";
+    subtitle_->SetLibassRenderOptions(options);
+    EXPECT_EQ(0, subtitle_->m_ass_context.m_track->n_events);
+    subtitle_->ReceiveAssPacket({"42,0,Default,,0,0,0,,New segment", 60000000, 70000000});
+    ASSERT_EQ(1, subtitle_->m_ass_context.m_track->n_events);
+    EXPECT_STREQ("New segment", subtitle_->m_ass_context.m_track->events[0].Text);
+}
+
 TEST_F(LibassBitmapTest, CombineBitmapsOptionHasSingleAndMultiBitmapModes)
 {
     const REFERENCE_TIME time = 25000000;

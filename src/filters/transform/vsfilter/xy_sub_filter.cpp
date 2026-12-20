@@ -612,29 +612,25 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
             }
 
             hr = ConfigureCsriRenderer(normalized);
-            if (SUCCEEDED(hr) && m_csri_loader->is_loaded()) {
-                for (POSITION pos = m_pSubStreams.GetHeadPosition(); pos;)
-                {
-                    CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
-                    auto rts = dynamic_cast<CRenderedTextSubtitle *>(pSubStream.p);
-                    if (!rts) {
-                        continue;
-                    }
-
-                    rts->m_csri_context.m_loader = m_csri_loader;
-                    if (rts->m_csri_context.has_memory_source()) {
-                        if (!rts->m_csri_context.csri_reload_memory()) {
-                            XY_LOG_WARN(L"Failed to reopen embedded CSRI subtitle '" << rts->m_name.GetString() << L"'");
-                        }
-                        continue;
-                    }
-
-                    const CStringW ext = PathFindExtensionW(rts->m_path);
-                    if (ext.CompareNoCase(L".ass") == 0 || ext.CompareNoCase(L".ssa") == 0) {
-                        if (!rts->m_csri_context.csri_load_file(rts->m_path)) {
-                            XY_LOG_WARN(L"Failed to reopen CSRI subtitle '" << rts->m_name.GetString()
-                                << L"' from '" << rts->m_path.GetString() << L"'");
-                        }
+            for (POSITION pos = m_pSubStreams.GetHeadPosition(); pos;)
+            {
+                CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
+                auto rts = dynamic_cast<CRenderedTextSubtitle *>(pSubStream.p);
+                if (!rts) {
+                    continue;
+                }
+                rts->m_csri_context.m_loader = m_csri_loader;
+                if (rts->HasEmbeddedAss()) {
+                    if (rts->m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI)
+                        rts->ReplayAssPackets();
+                    continue;
+                }
+                if (!m_csri_loader->is_loaded()) continue;
+                const CStringW ext = PathFindExtensionW(rts->m_path);
+                if (ext.CompareNoCase(L".ass") == 0 || ext.CompareNoCase(L".ssa") == 0) {
+                    if (!rts->m_csri_context.csri_load_file(rts->m_path)) {
+                        XY_LOG_WARN(L"Failed to reopen CSRI subtitle '" << rts->m_name.GetString()
+                            << L"' from '" << rts->m_path.GetString() << L"'");
                     }
                 }
             }
@@ -734,7 +730,7 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
             CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
             auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
             if (rts) {
-                rts->m_render_backend = backend;
+                rts->SetRenderBackend(backend);
             }
         }
         m_context_id++;
@@ -874,20 +870,8 @@ SubtitleRenderBackend XySubFilter::GetActualSubtitleRenderBackend()
 {
     CAutoLock cAutoLock(&m_csFilter);
 
-    const auto configured_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     auto rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream);
-    if (!rts) {
-        return SUBTITLE_RENDER_BACKEND_VSFILTER;
-    }
-
-    if (configured_backend == SUBTITLE_RENDER_BACKEND_CSRI && rts->m_csri_context.m_csri_loaded) {
-        return SUBTITLE_RENDER_BACKEND_CSRI;
-    }
-    if (configured_backend == SUBTITLE_RENDER_BACKEND_LIBASS && rts->m_ass_context.m_assloaded) {
-        return SUBTITLE_RENDER_BACKEND_LIBASS;
-    }
-
-    return SUBTITLE_RENDER_BACKEND_VSFILTER;
+    return rts ? rts->ActualRenderBackend() : SUBTITLE_RENDER_BACKEND_VSFILTER;
 }
 
 //
@@ -1014,7 +998,7 @@ HRESULT XySubFilter::SetCurStyles( const SubStyle sub_style[], int count )
             if (sub_style[i].style)
             {
                 const auto& edited = *static_cast<STSStyle*>(sub_style[i].style);
-                if (rts->m_ass_context.m_assloaded && *style != edited)
+                if (rts->HasAssSource() && *style != edited)
                     rts->m_original_styles.emplace(sub_style[i].name, *style);
                 *style = edited;
                 changed = true;
@@ -2186,7 +2170,7 @@ void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= t
                 XY_LOG_ERROR("Failed to set default style");
             }
             pRTS->SetForceDefaultStyle(m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]);
-            if (pRTS->m_ass_context.m_assloaded) {
+            if (pRTS->HasAssSource()) {
                 // Always derive the full set of edits from the original styles.
                 // A toggle or track rebuild must not lose earlier property edits.
                 std::vector<CStringA> overrides;

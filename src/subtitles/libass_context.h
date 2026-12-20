@@ -1,9 +1,9 @@
 #pragma once
 #include <ass/ass.h>
 #include "LibassRenderOptions.h"
+#include <climits>
 #include <memory>
 #include <vector>
-#include <unordered_map>
 
 struct STSStyle;
 
@@ -22,11 +22,13 @@ struct ASS_TrackDeleter
     void operator()(ASS_Track *p) { if (p) ass_free_track(p); }
 };
 
+struct AssPacket;
+struct EmbeddedAssTrack;
+
 struct ASS_Context
 {
     explicit ASS_Context(STSStyle& default_style);
     bool m_assloaded = false;
-    bool m_assfontloaded = false;
     LibassRenderOptions m_options;
     std::unique_ptr<ASS_Library, ASS_LibraryDeleter> m_ass;
     std::unique_ptr<ASS_Renderer, ASS_RendererDeleter> m_renderer;
@@ -35,17 +37,18 @@ struct ASS_Context
     void ApplyDefaultStyle();
     void SetExtraStyleOverrides(std::vector<CStringA> extra);
     bool LoadASSFile(CString path);
-    bool LoadASSTrack(char *data, int size);
-    void ProcessChunk(const char* data, int size, long long start, long long duration);
+    bool LoadASSTrack(const EmbeddedAssTrack& source);
+    void ReleaseRenderer();
+    void ProcessPacket(const AssPacket& packet);
+    void PruneEvents(long long deadline);
     void FlushEvents();
     ASS_Image* RenderFrame(long long time, int* changed);
-    void LoadASSFont(IPin *pPin, IFilterGraph *pGraph);
     void UnloadASS();
     // Valid until the track is replaced or unloaded. Style changes reuse these bytes.
     const char* FileSource(size_t& size) const
     {
         size = m_source_size;
-        return m_streaming ? nullptr : m_source.get();
+        return m_source.get();
     }
     bool HasEvents() const { return m_assloaded && m_track && m_track->n_events > 0; }
 private:
@@ -53,10 +56,12 @@ private:
     const STSStyle& m_default_style;
     std::unique_ptr<char[]> m_source;
     size_t m_source_size = 0;
-    bool m_streaming = false;
-    // Only accepted, still-buffered packets, keyed by Matroska ReadOrder.
-    std::unordered_map<int, CStringA> m_packets;
+    // Read-only during rebuilds. The enclosing subtitle owns the stream.
+    const EmbeddedAssTrack* m_embedded = nullptr;
     std::vector<CStringA> m_extra_style_overrides;
+
+    bool m_fonts_loaded = false;
+    void LoadASSFont();
 
     bool BuildTrack();
     void ConfigureRendering();

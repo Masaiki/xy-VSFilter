@@ -2211,7 +2211,7 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
             CComPtr<ISubStream> pSubStream = m_pSubStreams.GetNext(pos);
             auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream.p);
             if (rts) {
-                rts->m_render_backend = backend;
+                rts->SetRenderBackend(backend);
             }
         }
         InvalidateSubtitle();
@@ -2325,16 +2325,7 @@ SubtitleRenderBackend CDirectVobSubFilter::GetActualSubtitleRenderBackend()
     }
 
     auto rts = dynamic_cast<CRenderedTextSubtitle*>(pSubStream);
-    if (!rts) {
-        return SUBTITLE_RENDER_BACKEND_VSFILTER;
-    }
-
-    const auto configured_backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-    if (configured_backend == SUBTITLE_RENDER_BACKEND_LIBASS && rts->m_ass_context.m_assloaded) {
-        return SUBTITLE_RENDER_BACKEND_LIBASS;
-    }
-
-    return SUBTITLE_RENDER_BACKEND_VSFILTER;
+    return rts ? rts->ActualRenderBackend() : SUBTITLE_RENDER_BACKEND_VSFILTER;
 }
 
 //

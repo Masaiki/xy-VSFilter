@@ -228,8 +228,9 @@ TEST(LibassOptionsTest, RemovingOverridesRestoresOriginalTrack)
 
 TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
 {
-    STSStyle style;
-    ASS_Context context(style);
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    auto& context = renderer.m_ass_context;
     char header[] =
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
         "[V4+ Styles]\n"
@@ -237,13 +238,22 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
         "[Events]\nFormat: Layer, Start, End, Name, Style, MarginL, MarginR, MarginV, Effect, Text\n";
     LibassRenderOptions options;
     options.prune_delay = 0;
-    context.ApplyRenderOptions(options);
-    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
-    char old[] = "1,0,,Default,0,0,0,,Expired";
-    char live[] = "2,1,Actor,Default,5,6,7,,Still, visible";
-    context.ProcessChunk(old, sizeof(old) - 1, 0, 1000);
-    context.ProcessChunk(live, sizeof(live) - 1, 2000, 2000);
-    ASSERT_NE(nullptr, RenderOptionsFrame(context, 2500));
+    renderer.SetLibassRenderOptions(options);
+    renderer.OpenEmbeddedAss(header, sizeof(header) - 1, false);
+    ASSERT_TRUE(context.m_assloaded);
+    renderer.ReceiveAssPacket({"1,0,,Default,0,0,0,,Expired", 0, 10000000});
+    renderer.ReceiveAssPacket({"2,1,Actor,Default,5,6,7,,Still, visible", 20000000, 40000000});
+    // A malformed packet is independently rejected by the parser on every rebuild.
+    renderer.ReceiveAssPacket({"3,0", 0, 80000000});
+    ASSERT_EQ(2, context.m_track->n_events);
+    CComPtr<IXySubRenderFrame> frame;
+    const RECT rect = {0, 0, 640, 360};
+    const SIZE size = {640, 360};
+    ASSERT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, 25000000, 25.0));
+    ASSERT_TRUE(frame != nullptr);
+    int count = 0;
+    ASSERT_EQ(S_OK, frame->GetBitmapCount(&count));
+    EXPECT_GT(count, 0);
     ASSERT_EQ(1, context.m_track->n_events);
     options.style_overrides = L"FontSize=80";
     context.ApplyRenderOptions(options);
@@ -258,7 +268,7 @@ TEST(LibassOptionsTest, RebuildKeepsOnlyBufferedStreamEvents)
     context.ApplyRenderOptions(options);
     ASSERT_EQ(1, context.m_track->n_events);
     EXPECT_EQ(25, context.m_track->styles[context.m_track->events[0].Style].FontSize);
-    context.FlushEvents();
+    renderer.ResetEmbeddedEvents();
     context.SetExtraStyleOverrides({"FontSize=30"});
     EXPECT_EQ(0, context.m_track->n_events);
 }

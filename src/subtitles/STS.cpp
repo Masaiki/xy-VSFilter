@@ -2251,8 +2251,44 @@ bool CSimpleTextSubtitle::CopyStyles(const CSTSStyleMap& styles, bool fAppend)
     return(true);
 }
 
+void EmbeddedAssTrack::Append(AssPacket packet)
+{
+    m_next_end = (std::min)(m_next_end, packet.EndMs());
+    m_packets.push_back(std::move(packet));
+}
+
+void EmbeddedAssTrack::ResetEvents()
+{
+    m_packets.clear();
+    m_next_end = LLONG_MAX;
+    m_header_deadline = LLONG_MAX;
+}
+
+void EmbeddedAssTrack::Prune(long long deadline)
+{
+    m_header_deadline = (std::max)(m_header_deadline, deadline);
+    // Avoid scanning a whole segment on every frame. Match libass's strict
+    // cutoff and separate millisecond rounding of start and duration.
+    if (deadline <= m_next_end) return;
+    m_next_end = LLONG_MAX;
+    auto kept = std::remove_if(m_packets.begin(), m_packets.end(), [&](const AssPacket& packet) {
+        const auto end = packet.EndMs();
+        if (end < deadline) return true;
+        m_next_end = (std::min)(m_next_end, end);
+        return false;
+    });
+    m_packets.erase(kept, m_packets.end());
+}
+
 void CSimpleTextSubtitle::Empty()
 {
+    // Embedded backends are views of m_embedded. A file's libass track is
+    // loaded before parsing, and parsing calls Empty(), so keep it here.
+    if (HasEmbeddedAss()) {
+        m_ass_context.UnloadASS();
+        m_csri_context.csri_unload();
+    }
+    m_embedded = {};
     m_dstScreenSize = CSize(0, 0);
     m_mod_resource_path.Empty();
     m_mod_image_cache.Clear();
