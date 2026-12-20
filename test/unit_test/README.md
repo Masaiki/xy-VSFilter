@@ -1,7 +1,7 @@
 # Regression tests
 
 Run from PowerShell 7 with Visual Studio 2022 C++/MFC tools, the Windows SDK,
-VSYASM, and vcpkg (`VCPKG_ROOT`) set up as described in the
+and vcpkg (`VCPKG_ROOT`) set up as described in the
 [build instructions](../../README.md#building-from-source):
 
 ```powershell

@@ -55,8 +55,8 @@
   <ItemDefinitionGroup>
     <Link>
       <AdditionalLibraryDirectories>$(OutDir);$(OutDir)..</AdditionalLibraryDirectories>
-      <AdditionalDependencies Condition="'$(Configuration)'=='Debug'">usp10.lib;subtitlesD.lib;subpicD.lib;basevideofilterD.lib;strmbaseD.lib;dsutilD.lib;KasumiD.lib;systemD.lib;delayimp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalDependencies Condition="'$(Configuration)'=='Release'">usp10.lib;subtitlesR.lib;subpicR.lib;basevideofilterR.lib;strmbaseR.lib;dsutilR.lib;KasumiR.lib;systemR.lib;delayimp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Debug'">usp10.lib;subtitlesD.lib;subpicD.lib;basevideofilterD.lib;strmbaseD.lib;dsutilD.lib;delayimp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Release'">usp10.lib;subtitlesR.lib;subpicR.lib;basevideofilterR.lib;strmbaseR.lib;dsutilR.lib;delayimp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Console</SubSystem>
     </Link>
     <ClCompile>

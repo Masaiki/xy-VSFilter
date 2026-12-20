@@ -92,16 +92,6 @@ jobs:
           Write-Host "vcpkg binary cache: $($files.Count) file(s) restored."
           "VCPKG_CACHE_FINGERPRINT=$hash" >> $env:GITHUB_ENV
 
-      - name: Install VS2010 Redistributable for VSYASM
-        shell: pwsh
-        run: choco install vcredist2010 -y
-
-      - name: Install VSYASM
-        shell: cmd
-        run: |
-          git clone https://github.com/ShiftMediaProject/VSYASM.git
-          .\VSYASM\install_script.bat
-
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
 

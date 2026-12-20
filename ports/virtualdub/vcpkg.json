@@ -1,0 +1,19 @@
+{
+  "name": "virtualdub",
+  "version-date": "2026-08-09",
+  "description": "VirtualDub Kasumi, system and filter SDK headers from MPC-HC",
+  "homepage": "https://github.com/clsid2/mpc-hc",
+  "license": "GPL-2.0-or-later AND Zlib",
+  "supports": "windows & !uwp & (x86 | x64) & static",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "yasm",
+      "host": true,
+      "features": ["tools"]
+    }
+  ]
+}

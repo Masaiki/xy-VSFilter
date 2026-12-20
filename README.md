@@ -185,14 +185,13 @@ Review logs for private paths before sharing them.
 ## Building from source
 
 Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell 7.
-Install [VSYASM](https://github.com/ShiftMediaProject/VSYASM) using its `install_script.bat`
-script as administrator. The [CI workflow](.github/workflows/main.yml) shows the
-setup, including the Visual C++ 2010 Redistributable for VSYASM.
 
 The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
-GoogleTest and UnRAR from [vcpkg](https://github.com/microsoft/vcpkg).
+GoogleTest, UnRAR and VirtualDub from [vcpkg](https://github.com/microsoft/vcpkg).
 The [UnRAR overlay](ports/unrar) builds the archive API as a static library so
 the filters can read compressed VobSub subtitles without UnRAR.dll.
+The [VirtualDub overlay](ports/virtualdub) builds Kasumi and system from MPC-HC
+and installs the filter SDK headers. vcpkg also provides YASM for the build.
 
 The [manifest](vcpkg.json) pins the registry baseline. Each overlay pins its
 source revision or version and checksum. The first build installs the dependencies
