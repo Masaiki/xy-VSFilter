@@ -75,8 +75,6 @@ if ($msbuildCommand) {
     }
 }
 $solutionPath = Join-Path -Path $repoRoot -ChildPath 'VSFilter.sln'
-$gtestProject = Join-Path -Path $repoRoot `
-    -ChildPath 'src\thirdparty\gtest\msvc\gtest.vcxproj'
 $unitTestProject = Join-Path -Path $repoRoot `
     -ChildPath 'test\unit_test\unit_test.vcxproj'
 $releaseProject = Join-Path -Path $repoRoot `
@@ -85,7 +83,6 @@ $unitTestExe = Join-Path -Path $repoRoot -ChildPath (
     "bin\lib_17.0\$Platform\$Configuration\unit_test.exe")
 $testScript = Join-Path -Path $repoRoot `
     -ChildPath 'test\unit_test\fixtures\libass_regression.ass'
-$gtestConfiguration = "$Configuration Unicode"
 
 function Invoke-CheckedProcess {
     param(
@@ -237,25 +234,6 @@ try {
     Invoke-CheckedProcess -FilePath $msbuildPath `
         -Arguments $unitTestBuildArguments `
         -Description 'VSFilter dependency solution target'
-
-    $gtestBuildLog = Join-Path -Path $resultsPath `
-        -ChildPath 'gtest-build.log'
-    $gtestBuildArguments = @(
-        $gtestProject,
-        '/t:Build',
-        '/m',
-        '/verbosity:minimal',
-        '/p:WindowsTargetPlatformVersion=10.0',
-        '/p:PlatformToolset=v143',
-        "/p:Configuration=$gtestConfiguration",
-        "/p:Platform=$Platform",
-        "/p:SolutionDir=$repoRoot\",
-        '/fl',
-        "/flp:logfile=$gtestBuildLog;verbosity=normal"
-    )
-    Invoke-CheckedProcess -FilePath $msbuildPath `
-        -Arguments $gtestBuildArguments `
-        -Description 'GoogleTest project'
 
     $unitTestProjectLog = Join-Path -Path $resultsPath `
         -ChildPath 'unit-test-project-build.log'

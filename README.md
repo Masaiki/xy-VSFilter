@@ -189,7 +189,8 @@ Install [VSYASM](https://github.com/ShiftMediaProject/VSYASM) using its `install
 script as administrator. The [CI workflow](.github/workflows/main.yml) shows the
 setup, including the Visual C++ 2010 Redistributable for VSYASM.
 
-libass and its dependencies come from [vcpkg](https://github.com/microsoft/vcpkg).
+The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
+and GoogleTest from [vcpkg](https://github.com/microsoft/vcpkg).
 [vcpkg.json](vcpkg.json) pins their versions, and the build installs them into
 `vcpkg_installed\` on first use. Use a full clone of vcpkg, not a shallow one,
 because the build reads the pinned versions from its Git history. Point the

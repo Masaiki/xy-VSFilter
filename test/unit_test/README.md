@@ -30,7 +30,7 @@ CI requires complete Git history and the `3.0.0.4` baseline tag so the DLL numer
 version is not silently reset. XML is first written under a temporary ASCII-named
 directory, then moved to `ResultsDirectory`, including Unicode destination paths.
 The repository path itself must still be representable in the Windows ANSI code
-page used by the bundled GoogleTest.
+page used by GoogleTest.
 
 To select or repeat tests after building, run from the repository root:
 
