@@ -419,44 +419,38 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
     }
 }
 
-void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList,
+CComPtr<XySubRenderFrame> CompositeDrawItem::Draw(CompositeDrawItemListList& compDrawItemListList,
     const XySubRenderFrameConfig& config, bool allowAddition )
 {
-    if (!output)
-    {
-        return;
-    }
-    *output = NULL;
-
     CAtlArray<GroupedDrawItems> grouped_draw_items;
     BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, allowAddition);
 
-    *output = XySubRenderFrame::Create(config, grouped_draw_items.GetCount());
-    XySubRenderFrame& frame = **output;
+    CComPtr<XySubRenderFrame> frame = DEBUG_NEW XySubRenderFrame(config, grouped_draw_items.GetCount());
     BitmapMruCache* cache = CacheManager::GetBitmapMruCache();
     std::vector<size_t> new_bitmaps;
     for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i) {
         auto& group = grouped_draw_items[i];
         const size_t id = group.GetBitmapId(config);
-        frame.m_bitmap_ids[i] = id;
         if (POSITION pos = cache->Lookup(id)) {
-            frame.m_bitmaps[i] = cache->GetAt(pos);
+            frame->AddBitmap(cache->GetAt(pos), id);
         } else {
-            frame.m_bitmaps[i].reset(XyBitmap::CreateBitmap(group.clip_rect, config.bitmap_layout));
+            frame->AddBitmap(boost::make_shared<XyBitmap>(group.clip_rect, config.InvertedSpace()), id);
             group.PrepareMasks();
             new_bitmaps.push_back(i);
         }
     }
     RunDrawTasks(new_bitmaps.size(), [&](size_t i) {
         const size_t group = new_bitmaps[i];
-        grouped_draw_items[group].Render(frame.m_bitmaps[group].get(), frame.m_xy_color_space);
+        grouped_draw_items[group].Render(frame->At(group).pixels.get(), config.xy_color_space);
     });
 
     // Publish only finished pixels, including the final alpha conversion.
     // Replay hits and misses in draw order so worker timing cannot affect MRU order.
-    for (size_t i = 0; i < frame.m_bitmaps.GetCount(); ++i) {
-        cache->UpdateCache(static_cast<size_t>(frame.m_bitmap_ids[i]), frame.m_bitmaps[i]);
+    for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i) {
+        const auto& bitmap = frame->At(i);
+        cache->UpdateCache(static_cast<size_t>(bitmap.id), bitmap.pixels);
     }
+    return frame;
 }
 
 void CompositeDrawItem::DrawDirect(SubPicDesc& target,
@@ -662,8 +656,7 @@ void GroupedDrawItems::Render(XyBitmap* tmp, XyColorSpace color_space)
             DrawItem::Draw(tmp, item, clip_rect);
         }
     }
-    if (color_space==XY_CS_ARGB_F)
-        XyBitmap::FlipAlphaValue(tmp->bits, tmp->w, tmp->h, tmp->pitch);
+    tmp->FinishInvertedAlpha(color_space);
 #ifdef XY_DBG_SHOW_BITMAP_BOX_IN_COLOR
     if (color_space==XY_CS_ARGB_F||color_space==XY_CS_ARGB)//not support plannar format yet
     {

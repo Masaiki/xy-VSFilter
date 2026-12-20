@@ -367,7 +367,6 @@ public:
     TextRendererMode m_text_renderer_mode;
     VsFilterCompatibilityMode m_vsfilter_compatibility_mode;
     std::map<CStringW, STSStyle> m_original_styles;
-    CComPtr<IXySubRenderFrame> m_last_frame;
 };
 
 extern BYTE   CharSetList[];

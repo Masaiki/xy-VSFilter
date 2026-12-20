@@ -1,6 +1,7 @@
 #pragma once
 #include <ass/ass.h>
 #include "LibassRenderOptions.h"
+#include "libass_compositor.h"
 #include <climits>
 #include <memory>
 #include <vector>
@@ -42,7 +43,11 @@ struct ASS_Context
     void ProcessPacket(const AssPacket& packet);
     void PruneEvents(long long deadline);
     void FlushEvents();
-    ASS_Image* RenderFrame(long long time, int* changed);
+    ASS_Image* RenderImages(long long time_ms);
+    void SetMaxBitmapCount(int limit);
+    void ResetFrameCache();
+    HRESULT RenderSubtitleFrame(IXySubRenderFrame** output, long long time_ms,
+        const SIZE& storage, const XySubRenderFrameConfig& config);
     void UnloadASS();
     // Valid until the track is replaced or unloaded. Style changes reuse these bytes.
     const char* FileSource(size_t& size) const
@@ -62,6 +67,11 @@ private:
 
     bool m_fonts_loaded = false;
     void LoadASSFont();
+
+    LibassCompositor m_compositor;
+    CComPtr<XySubRenderFrame> m_last_frame;
+    CSize m_last_storage{0, 0};
+    int m_max_bitmap_count = INT_MAX;
 
     bool BuildTrack();
     void ConfigureRendering();

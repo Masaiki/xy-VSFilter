@@ -940,7 +940,6 @@ namespace
     {
         if (FAILED(subtitle->SetMaxBitmapCount(options.max_bitmaps)))
             return false;
-        subtitle->m_last_frame = NULL;
 
         CComPtr<IXySubRenderFrame> frame;
         const RECT rect = { 0, 0, options.width, options.height };
