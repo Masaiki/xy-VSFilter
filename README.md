@@ -185,13 +185,20 @@ Review logs for private paths before sharing them.
 ## Building from source
 
 Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell 7.
-Install [VSYASM](https://github.com/ShiftMediaProject/VSYASM) using its `install_script.bat`
-script as administrator. The [CI workflow](.github/workflows/main.yml) shows the
-setup, including the Visual C++ 2010 Redistributable for VSYASM.
 
-libass and its dependencies come from [vcpkg](https://github.com/microsoft/vcpkg).
-[vcpkg.json](vcpkg.json) pins their versions, and the build installs them into
-`vcpkg_installed\` on first use. Use a full clone of vcpkg, not a shallow one,
+The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
+GoogleTest, UnRAR and VirtualDub from [vcpkg](https://github.com/microsoft/vcpkg).
+The [log4cplus overlay](ports/log4cplus) disables the internal worker pool
+so that unloading a filter does not wait for logging threads under the Windows
+loader lock. Logging from multiple threads remains supported.
+The [UnRAR overlay](ports/unrar) builds the archive API as a static library so
+the filters can read compressed VobSub subtitles without UnRAR.dll.
+The [VirtualDub overlay](ports/virtualdub) builds Kasumi and system from MPC-HC
+and installs the filter SDK headers. vcpkg also provides YASM for the build.
+
+The [manifest](vcpkg.json) pins the registry baseline. Each overlay pins its
+source revision or version and checksum. The first build installs the dependencies
+into `vcpkg_installed\`. Use a full clone of vcpkg, not a shallow one,
 because the build reads the pinned versions from its Git history. Point the
 `VCPKG_ROOT` environment variable at it, or pass `/p:VcpkgRoot=<path>` to MSBuild.
 
@@ -213,6 +220,13 @@ takes several minutes. The Release build produces both DLLs in
 `bin\lib_17.0\x64\Release\`. Use
 `-Platform Win32` for 32-bit builds. See the [regression test guide](test/unit_test/README.md)
 and [pixel comparison guide](test/pixel_regression/README.md) for details.
+
+For diagnostic logging, set `ENABLE_XY_LOG` to `1` in
+[vsfilter_config.h](include/vsfilter_config.h) and rebuild. Copy
+[the sample configuration](test/vsfilter.dll.properties) next to the target
+DLL as `<DLL filename>.properties` (for example, `XySubFilter.dll.properties`).
+Set `log4cplus.appender.OUTFILE.File` to a writable path before loading the
+filter. Use synchronous appenders. Logging is disabled by default.
 
 To register a locally built DLL without the install script, run
 `regsvr32.exe "<full path to the DLL>"` from an elevated Command Prompt.

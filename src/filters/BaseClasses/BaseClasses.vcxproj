@@ -56,7 +56,7 @@
       <UseUnicodeForAssemblerListing>true</UseUnicodeForAssemblerListing>
     </ClCompile>
     <Lib>
-      <AdditionalDependencies>strmiids.lib</AdditionalDependencies>
+      <AdditionalDependencies>strmiids.lib;winmm.lib</AdditionalDependencies>
       <UseUnicodeResponseFiles>true</UseUnicodeResponseFiles>
     </Lib>
   </ItemDefinitionGroup>

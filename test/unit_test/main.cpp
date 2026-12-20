@@ -37,7 +37,7 @@ int wmain(int argc, wchar_t ** argv)
     }
 
     testing::InitGoogleTest(&argc, argv);
-    if (testing::GTEST_FLAG(list_tests)) {
+    if (GTEST_FLAG_GET(list_tests)) {
         return RUN_ALL_TESTS();
     }
 

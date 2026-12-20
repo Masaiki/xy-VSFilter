@@ -45,15 +45,6 @@ END_MESSAGE_MAP()
 CVSFilterApp::CVSFilterApp()
 {
     _CrtSetDbgFlag(_CrtSetDbgFlag(_CRTDBG_REPORT_FLAG) | _CRTDBG_LEAK_CHECK_DF);
-#if ENABLE_XY_LOG
-    LPTSTR  strDLLPath = DEBUG_NEW TCHAR[_MAX_PATH];
-    ::GetModuleFileName( reinterpret_cast<HINSTANCE>(&__ImageBase), strDLLPath, _MAX_PATH);
-    CString dllPath = strDLLPath;
-    dllPath += ".properties";
-    xy_logger::doConfigure( dllPath.GetString() );
-    delete [] strDLLPath;
-#endif
-
 #if (defined XY_SUB_FILTER_DLL)
     free((void*)m_pszProfileName);
     m_pszProfileName = _tcsdup(_T("XySubFilter"));

@@ -11,7 +11,11 @@
   </ItemDefinitionGroup>
 
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgRoot)' != ''" />
+  <!-- The pinned vcpkg.targets only tracks the two root JSON files for incremental installs. -->
+  <ItemGroup>
+    <_ZVcpkgInstallManifestDependenciesInputs Include="$(MSBuildThisFileDirectory)ports\**\*" />
+  </ItemGroup>
   <Target Name="RequireVcpkgRoot" BeforeTargets="PrepareForBuild" Condition="'$(VcpkgRoot)' == ''">
-    <Error Text="libass is provided by vcpkg. Set the VCPKG_ROOT environment variable to a vcpkg checkout, or pass /p:VcpkgRoot=&lt;path&gt;." />
+    <Error Text="Build dependencies are provided by vcpkg. Set the VCPKG_ROOT environment variable to a vcpkg checkout, or pass /p:VcpkgRoot=&lt;path&gt;." />
   </Target>
 </Project>

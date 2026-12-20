@@ -61,15 +61,6 @@
     <ResourceCompile Include="VSFilter.rc" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\..\thirdparty\mfc\afxctrlcontainer.cpp">
-      <ExcludedFromBuild Condition="'$(Configuration)'=='Debug' Or '$(VisualStudioVersion)'&gt;'10.0'">true</ExcludedFromBuild>
-    </ClCompile>
-    <ClCompile Include="..\..\..\thirdparty\mfc\afxglobals.cpp">
-      <ExcludedFromBuild Condition="'$(Configuration)'=='Debug' Or '$(VisualStudioVersion)'&gt;'10.0'">true</ExcludedFromBuild>
-    </ClCompile>
-    <ClCompile Include="..\..\..\thirdparty\mfc\winmdi.cpp">
-      <ExcludedFromBuild>true</ExcludedFromBuild>
-    </ClCompile>
     <ClCompile Include="DirectVobSub.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
     <ClCompile Include="once_logger.cpp">
@@ -83,7 +74,9 @@
     <ClCompile Include="vfr.cpp" />
     <ClCompile Include="VSFilter.cpp" />
     <ClCompile Include="XyOptionsImpl.cpp" />
-    <ClCompile Include="xy_logger.cpp" />
+    <ClCompile Include="xy_logger.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="xy_sub_filter_consumer.cpp" />
     <ClCompile Include="xy_sub_filter_consumer_dll.cpp" />
   </ItemGroup>

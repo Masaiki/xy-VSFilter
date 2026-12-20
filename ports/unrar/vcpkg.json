@@ -1,0 +1,14 @@
+{
+  "name": "unrar",
+  "version": "7.3.1",
+  "description": "UnRAR archive API for statically linked Windows filters",
+  "homepage": "https://www.rarlab.com",
+  "license": null,
+  "supports": "windows & !uwp & (x86 | x64) & static",
+  "dependencies": [
+    {
+      "name": "vcpkg-msbuild",
+      "host": true
+    }
+  ]
+}

@@ -2,19 +2,16 @@
 /* author: xy                                                           */
 /* date: 20110512                                                       */
 /************************************************************************/
-#include "stdafx.h"
+#include "vsfilter_config.h"
+#include <afxwin.h>
+#include <streams.h>
 #include "xy_logger.h"
 #include <fstream>
 #include <moreuuids.h>
 
-#ifdef UNICODE
-
-#define XY_TEXT(x)  L##x
-
-#else //UNICODE
-
-#define XY_TEXT(x)  x
-
+#if ENABLE_XY_LOG
+#include <log4cplus/initializer.h>
+EXTERN_C IMAGE_DOS_HEADER __ImageBase;
 #endif
 
 std::ostream& operator<<(std::ostream& os, const POINT& obj)
@@ -61,29 +58,24 @@ namespace xy_logger
 {
 
 #if ENABLE_XY_LOG
-    int g_log_once_id=0;
-    
-    log4cplus::Logger g_logger = log4cplus::Logger::getInstance( XY_TEXT("global_logger_xy") );
-#endif
-
-bool doConfigure(const log4cplus::tstring& configFilename)
+log4cplus::Logger& getLogger()
 {
-#if ENABLE_XY_LOG
-    log4cplus::Hierarchy& h = log4cplus::Logger::getDefaultHierarchy();
-    unsigned flags = 0;
-    log4cplus::PropertyConfigurator::doConfigure(configFilename, h, flags);
-#endif
-    return true;
+    // Configure on first use, after the DLL's static constructors have run.
+    static log4cplus::Initializer initializer;
+    static auto logger = [] {
+        wchar_t module[MAX_PATH];
+        DWORD length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), module, MAX_PATH);
+        if (length && length < MAX_PATH) {
+            std::wstring path = std::wstring(module) + L".properties";
+            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                log4cplus::PropertyConfigurator::doConfigure(path);
+            }
+        }
+        return log4cplus::Logger::getInstance(L"global_logger_xy");
+    }();
+    return logger;
 }
-
-bool doConfigure( log4cplus::tistream& property_stream )
-{
-#if ENABLE_XY_LOG
-    log4cplus::PropertyConfigurator p(property_stream);
-    p.configure();
 #endif
-    return true;
-}
 
 void write_file(const char * filename, const void * buff, int size)
 {
