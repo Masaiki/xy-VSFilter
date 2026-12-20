@@ -2447,6 +2447,137 @@ void CRenderedTextSubtitle::Deinit(bool clear_ass_tag_cache, bool reset_geometry
     XyFwGroupedDrawItemsHashKey::GetCacher()->RemoveAll();
 }
 
+void CRenderedTextSubtitle::ResetEmbeddedEvents()
+{
+    m_last_frame.Release();
+    m_embedded.ResetEvents();
+    m_header_entries = 0;
+    RemoveAllEntries();
+    CreateSegments();
+    if (m_ass_context.m_assloaded) m_ass_context.FlushEvents();
+    // CSRI's discard callback is optional. Reopen streams without it.
+    if (m_csri_context.m_csri_loaded && !m_csri_context.DiscardEvents())
+        ReplayAssPackets();
+}
+
+SubtitleRenderBackend CRenderedTextSubtitle::ActualRenderBackend() const
+{
+    if (m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded)
+        return SUBTITLE_RENDER_BACKEND_LIBASS;
+    if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)
+        return SUBTITLE_RENDER_BACKEND_CSRI;
+    return SUBTITLE_RENDER_BACKEND_VSFILTER;
+}
+
+void CRenderedTextSubtitle::SetRenderBackend(SubtitleRenderBackend backend)
+{
+    if (backend == m_render_backend) return;
+    m_render_backend = backend;
+    ResetLegacyCache();
+    if (HasEmbeddedAss()) ReplayAssPackets();
+    else m_last_frame.Release();
+}
+
+void CRenderedTextSubtitle::ReplayAssPackets()
+{
+    if (!HasEmbeddedAss()) return;
+    m_last_frame.Release();
+    m_ass_context.ReleaseRenderer();
+    m_csri_context.csri_unload();
+
+    // Legacy parsed any Dialogue lines in CodecPrivate at connection time.
+    const auto previous = m_entries.GetCount();
+    m_entries.SetCount(m_header_entries);
+    if (m_header_entries) {
+        const auto deadline = m_embedded.HeaderDeadline();
+        auto* first = m_entries.GetData();
+        auto* kept = std::remove_if(first, first + m_header_entries,
+            [deadline](const STSEntry& entry) { return entry.end < deadline; });
+        m_header_entries = kept - first;
+        m_entries.SetCount(m_header_entries);
+    }
+    if (previous != m_header_entries)
+        CreateSegments();
+    if (m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
+        if (m_ass_context.LoadASSTrack(m_embedded)) return;
+        XY_LOG_WARN("Cannot open embedded libass track, using VSFilter");
+    } else if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI) {
+        const auto& header = m_embedded.header;
+        if (!m_csri_context.csri_load_memory(header.GetString(), header.GetLength())) {
+            XY_LOG_WARN("Cannot open embedded CSRI track, using VSFilter");
+        } else if (m_embedded.HeaderDeadline() == LLONG_MAX) {
+            // A prior NewSegment also cleared events parsed from CodecPrivate.
+            m_csri_context.DiscardEvents();
+        }
+    }
+    for (const auto& packet : m_embedded.Packets())
+        DecodeAssPacket(packet);
+}
+
+void CRenderedTextSubtitle::OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin, IFilterGraph* graph)
+{
+    m_ass_context.UnloadASS();
+    m_csri_context.csri_unload();
+    m_embedded = {};
+    m_embedded.ass2 = ass2;
+    m_header_entries = m_entries.GetCount();
+    if (!header || size <= 0) return; // Headerless ASS2 still has separate top and bottom margins.
+    m_embedded.header.SetString(header, size);
+    m_embedded.pin = pin;
+    m_embedded.graph = graph;
+    ReplayAssPackets();
+}
+
+void CRenderedTextSubtitle::PruneEmbeddedEvents(long long time_ms)
+{
+    const auto delay = m_ass_context.m_options.prune_delay;
+    if (!HasEmbeddedAss() || delay < 0) return;
+    const auto deadline = time_ms - static_cast<long long>(delay * 1000.0);
+    m_embedded.Prune(deadline);
+    if (m_ass_context.m_assloaded) m_ass_context.PruneEvents(deadline);
+}
+
+void CRenderedTextSubtitle::ReceiveAssPacket(AssPacket packet)
+{
+    if (packet.data.IsEmpty()) return;
+    DecodeAssPacket(packet);
+    if (HasEmbeddedAss()) m_embedded.Append(std::move(packet));
+}
+
+void CRenderedTextSubtitle::DecodeAssPacket(const AssPacket& packet)
+{
+    const auto backend = ActualRenderBackend();
+    if (backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
+        m_ass_context.ProcessPacket(packet);
+        return;
+    }
+    if (backend == SUBTITLE_RENDER_BACKEND_CSRI) {
+        m_csri_context.push_packet(packet.data.GetString(), packet.data.GetLength(),
+                                   packet.start / 1e7, packet.stop / 1e7);
+        return;
+    }
+
+    const int fields = m_embedded.ass2 ? 10 : 9;
+    CAtlList<CStringW> parts;
+    CStringW text = UTF8To16(packet.data);
+    Explode(text.Trim(), parts, ',', fields);
+    if (parts.GetCount() != fields) return;
+
+    const int readOrder = wcstol(parts.RemoveHead(), nullptr, 10);
+    const int layer = wcstol(parts.RemoveHead(), nullptr, 10);
+    const CStringW style = parts.RemoveHead();
+    const CStringW actor = parts.RemoveHead();
+    CRect margins;
+    margins.left = wcstol(parts.RemoveHead(), nullptr, 10);
+    margins.right = wcstol(parts.RemoveHead(), nullptr, 10);
+    margins.top = wcstol(parts.RemoveHead(), nullptr, 10);
+    margins.bottom = m_embedded.ass2 ? wcstol(parts.RemoveHead(), nullptr, 10) : margins.top;
+    const CStringW effect = parts.RemoveHead();
+    if (!parts.GetHead().IsEmpty())
+        Add(parts.GetHead(), true, static_cast<int>(packet.StartMs()), static_cast<int>(packet.stop / 10000),
+            style, actor, effect, margins, layer, readOrder);
+}
+
 void CRenderedTextSubtitle::SetTextRendererMode(TextRendererMode mode)
 {
     mode = NormalizeTextRendererMode(mode);
@@ -4194,8 +4325,7 @@ STDMETHODIMP CRenderedTextSubtitle::NonDelegatingQueryInterface(REFIID riid, voi
 STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetStartPosition(REFERENCE_TIME rt, double fps)
 {
     m_fps = fps;
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
         // POSITION is pointer-sized. If it cannot hold a full REFERENCE_TIME,
         // store milliseconds instead. Add one so zero remains the NULL sentinel.
 #if UINTPTR_MAX < INT64_MAX
@@ -4207,6 +4337,8 @@ STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetStartPosition(REFERENCE_TIME r
 
     int iSegment;
     rt /= 10000i64;
+    // During a gap providers can return the next position without calling RenderEx.
+    PruneEmbeddedEvents(rt);
     const STSSegment *stss = SearchSubs((int)rt, fps, &iSegment, NULL);
     if(stss==NULL) {
         TRACE_PARSER("No subtitle at "<<XY_LOG_VAR_2_STR(rt));
@@ -4217,8 +4349,7 @@ STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetStartPosition(REFERENCE_TIME r
 
 STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetNext(POSITION pos)
 {
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
         return NULL;
     }
     int iSegment = (int)pos;
@@ -4232,8 +4363,7 @@ STDMETHODIMP_(POSITION) CRenderedTextSubtitle::GetNext(POSITION pos)
 
 STDMETHODIMP_(REFERENCE_TIME) CRenderedTextSubtitle::GetStart(POSITION pos, double fps)
 {
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
 #if UINTPTR_MAX < INT64_MAX
         return ((REFERENCE_TIME)(DWORD_PTR)pos - 1) * 10000i64;
 #else
@@ -4245,8 +4375,7 @@ STDMETHODIMP_(REFERENCE_TIME) CRenderedTextSubtitle::GetStart(POSITION pos, doub
 
 STDMETHODIMP_(REFERENCE_TIME) CRenderedTextSubtitle::GetStop(POSITION pos, double fps)
 {
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
 #if UINTPTR_MAX < INT64_MAX
         return ((REFERENCE_TIME)(DWORD_PTR)pos - 1) * 10000i64 + 10000i64;
 #else
@@ -4259,8 +4388,7 @@ STDMETHODIMP_(REFERENCE_TIME) CRenderedTextSubtitle::GetStop(POSITION pos, doubl
 //@start, @stop: -1 if segment not found; @stop may < @start if subIndex exceed uppper bound
 STDMETHODIMP_(VOID) CRenderedTextSubtitle::GetStartStop(POSITION pos, double fps, /*out*/REFERENCE_TIME &start, /*out*/REFERENCE_TIME &stop)
 {
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
 #if UINTPTR_MAX < INT64_MAX
         start = ((REFERENCE_TIME)(DWORD_PTR)pos - 1) * 10000i64;
         stop = start + 10000i64;
@@ -4279,8 +4407,7 @@ STDMETHODIMP_(VOID) CRenderedTextSubtitle::GetStartStop(POSITION pos, double fps
 
 STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
 {
-    if ((m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) || 
-        (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)) {
+    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
         return true;
     }
     unsigned int iSegment = (int)pos-1;
@@ -6074,6 +6201,8 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
     render_frame_creater->SetColorSpace(color_space);
 
+    PruneEmbeddedEvents(rt / 10000);
+
     if( m_video_rect != CRect(render_video_rect.left*MAX_SUB_PIXEL,
                               render_video_rect.top*MAX_SUB_PIXEL,
                               render_video_rect.right*MAX_SUB_PIXEL,
@@ -6091,7 +6220,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         }
     }
 
-	if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded && (color_space == XY_CS_ARGB || color_space == XY_CS_ARGB_F)) {
+	if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_CSRI && (color_space == XY_CS_ARGB || color_space == XY_CS_ARGB_F)) {
 		csri_fmt fmt = {
 			CSRI_F_BGRA,
 			render_video_rect.Width(),
@@ -6132,12 +6261,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 		return S_OK;
 	}
 
-    if (m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded) {
-        if (!m_ass_context.m_assfontloaded) {
-            m_ass_context.LoadASSFont(m_pPin, m_pGraph);
-            m_ass_context.m_assfontloaded = true;
-        }
-
+    if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) {
         const XySubRenderFrameConfig cfg = render_frame_creater->SnapshotConfig(
             color_space, video_rect, video_rect);
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);

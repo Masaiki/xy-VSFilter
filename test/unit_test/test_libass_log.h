@@ -59,9 +59,11 @@ TEST(LibassLogTest, CapturesEmbeddedTrackInitialization)
 {
     GetLibassLog().Append("embedded callback test");
     STSStyle style;
+    EmbeddedAssTrack source;
     ASS_Context context(style);
     char header[] = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 480\n";
-    ASSERT_TRUE(context.LoadASSTrack(header, sizeof(header) - 1));
+    source.header = header;
+    ASSERT_TRUE(context.LoadASSTrack(source));
     const std::string snapshot = GetLibassLog().Snapshot();
     const size_t marker = snapshot.find("embedded callback test");
     ASSERT_NE(std::string::npos, marker);

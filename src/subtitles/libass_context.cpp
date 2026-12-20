@@ -2,6 +2,7 @@
 #include "libass_context.h"
 #include "STS.h"
 #include "LibassLog.h"
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -232,11 +233,12 @@ void ASS_Context::ConfigureRendering()
 {
     ConfigureRenderer(m_renderer.get(), m_options);
     ApplyDefaultStyle();
+}
 
-    // Only a demuxer can supply old events again after a backward seek.
-    if (m_streaming) {
-        ass_configure_prune(m_track.get(), static_cast<long long>(m_options.prune_delay * 1000.0));
-    }
+static void ProcessChunk(ASS_Track* track, const AssPacket& packet)
+{
+    ass_process_chunk(track, packet.data.GetString(), packet.data.GetLength(),
+                      packet.StartMs(), packet.DurationMs());
 }
 
 bool ASS_Context::BuildTrack()
@@ -253,10 +255,12 @@ bool ASS_Context::BuildTrack()
     ass_set_extract_fonts(library.get(), m_options.use_embedded_fonts);
 
     decltype(m_track) track;
-    if (m_streaming) {
+    if (m_embedded) {
         track.reset(ass_new_track(library.get()));
         if (!track) return false;
-        ass_process_codec_private(track.get(), m_source.get(), static_cast<int>(m_source_size));
+        const auto& header = m_embedded->header;
+        ass_process_codec_private(track.get(), header.GetString(), header.GetLength());
+        ass_set_check_readorder(track.get(), 0);
     } else {
         std::string text;
         if (!DecodeSubtitleText(m_source.get(), m_source_size, &text)) {
@@ -285,17 +289,12 @@ bool ASS_Context::BuildTrack()
         ass_process_force_style(track.get());
     }
 
-    if (m_streaming && m_track) {
-        // Packet field order is defined by the codec header. Do not serialize
-        // ASS_Event back into a guessed format, or resurrect pruned events.
-        for (int i = 0; i < m_track->n_events; ++i) {
-            const ASS_Event& e = m_track->events[i];
-            const auto packet = m_packets.find(e.ReadOrder);
-            if (packet == m_packets.end()) continue; // already in the codec header
-            ass_process_chunk(track.get(), packet->second.GetString(), packet->second.GetLength(),
-                              e.Start, e.Duration);
-        }
-        if (track->n_events != m_track->n_events) return false;
+    if (m_embedded) {
+        // The cutoff applies only to the header. Later packets may legitimately
+        // precede it and are already pruned by the stream owner.
+        ass_prune_events(track.get(), m_embedded->HeaderDeadline());
+        for (const auto& packet : m_embedded->Packets())
+            ProcessChunk(track.get(), packet);
     }
 
     ass_set_fonts(renderer.get(), nullptr, nullptr, ASS_FONTPROVIDER_DIRECTWRITE, nullptr, 0);
@@ -303,7 +302,7 @@ bool ASS_Context::BuildTrack()
     m_renderer = std::move(renderer);
     m_ass = std::move(library);
     ConfigureRendering();
-    m_assfontloaded = !m_streaming;
+    m_fonts_loaded = !m_embedded;
     m_assloaded = true;
     return true;
 }
@@ -315,58 +314,49 @@ bool ASS_Context::LoadASSFile(CString path)
     FILE* fp = _wfopen(path.GetString(), L"rb");
     if (!fp) return false;
     m_source = read_file_bytes(fp, &m_source_size);
-    m_streaming = false;
     return m_source && BuildTrack();
 }
 
-bool ASS_Context::LoadASSTrack(char* data, int size)
+bool ASS_Context::LoadASSTrack(const EmbeddedAssTrack& source)
 {
-    UnloadASS();
-    if (size < 0 || (size && !data)) return false;
-    m_source = std::make_unique<char[]>(size_t(size) + 1);
-    if (size) memcpy(m_source.get(), data, size);
-    m_source_size = size;
-    m_streaming = true;
+    m_embedded = &source;
     return BuildTrack();
 }
 
-void ASS_Context::ProcessChunk(const char* data, int size, long long start, long long duration)
+void ASS_Context::ProcessPacket(const AssPacket& packet)
 {
-    const int index = m_track->n_events;
-    ass_process_chunk(m_track.get(), data, size, start, duration);
-    if (m_track->n_events > index)
-        m_packets.emplace(m_track->events[index].ReadOrder, CStringA(data, size));
+    ProcessChunk(m_track.get(), packet);
 }
 
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
-    m_packets.clear();
+}
+
+void ASS_Context::PruneEvents(long long deadline)
+{
+    ass_prune_events(m_track.get(), deadline);
 }
 
 ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
 {
-    const int count = m_track->n_events;
-    ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
-    if (m_streaming && m_track->n_events < count) {
-        // libass prunes at the end of rendering. Keep exactly its survivors.
-        decltype(m_packets) retained;
-        for (int i = 0; i < m_track->n_events; ++i) {
-            auto packet = m_packets.find(m_track->events[i].ReadOrder);
-            if (packet != m_packets.end()) retained.emplace(packet->first, std::move(packet->second));
-        }
-        m_packets.swap(retained);
-    }
-    return image;
+    if (!m_fonts_loaded) LoadASSFont();
+    return ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
 }
 
 void ASS_Context::UnloadASS()
 {
-    m_assloaded = false;
-    m_assfontloaded = false;
+    ReleaseRenderer();
     m_source.reset();
-    m_packets.clear();
+    m_source_size = 0;
     m_extra_style_overrides.clear();
+}
+
+void ASS_Context::ReleaseRenderer()
+{
+    m_assloaded = false;
+    m_fonts_loaded = false;
+    m_embedded = nullptr;
     m_track.reset();
     m_renderer.reset();
     m_ass.reset();
@@ -375,18 +365,16 @@ void ASS_Context::UnloadASS()
 #include <DSMPropertyBag.h>
 #include <comdef.h>
 
-void ASS_Context::LoadASSFont(IPin *pPin, IFilterGraph *pGraph)
+void ASS_Context::LoadASSFont()
 {
-    if (!m_options.use_embedded_fonts) {
-        m_assfontloaded = true;
-        return;
-    }
+    m_fonts_loaded = true;
+    if (!m_options.use_embedded_fonts || !m_embedded->graph || !m_embedded->pin) return;
 
     // Try to load fonts in the container
     CComPtr<IAMGraphStreams> graphStreams;
     CComPtr<IDSMResourceBag> bag;
-    if (SUCCEEDED(pGraph->QueryInterface(IID_PPV_ARGS(&graphStreams))) &&
-        SUCCEEDED(graphStreams->FindUpstreamInterface(pPin, IID_PPV_ARGS(&bag), AM_INTF_SEARCH_FILTER)))
+    if (SUCCEEDED(m_embedded->graph->QueryInterface(IID_PPV_ARGS(&graphStreams))) &&
+        SUCCEEDED(graphStreams->FindUpstreamInterface(m_embedded->pin, IID_PPV_ARGS(&bag), AM_INTF_SEARCH_FILTER)))
     {
         for (DWORD i = 0; i < bag->ResGetCount(); ++i)
         {
