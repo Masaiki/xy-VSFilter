@@ -2793,29 +2793,6 @@ int CSimpleTextSubtitle::TranslateSegmentEnd(int i, double fps)
         0);
 }
 
-void CSimpleTextSubtitle::TranslateSegmentStartEnd(int i, double fps, /*out*/int& start, /*out*/int& end)
-{
-    int n = m_segments.GetCount();
-    if(i < 0 || n <= i)
-    {
-        start=-1;
-        end=-1;
-    }
-    else
-    {
-        if(m_mode == TIME)
-        {
-            start = m_segments[i].start;
-            end = m_segments[i].end;
-        }
-        else //m_mode == FRAME
-        {
-            start = (int)(m_segments[i].start*1000/fps);
-            end = (int)(m_segments[i].end*1000/fps);
-        }
-    }
-}
-
 STSStyle* CSimpleTextSubtitle::GetStyle(int i)
 {
     STSStyle* style = NULL;

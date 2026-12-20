@@ -64,12 +64,11 @@ protected:
     CSimpleTextSubtitle::YCbCrMatrix m_script_selected_yuv;
     CSimpleTextSubtitle::YCbCrRange m_script_selected_range;
 
-    bool m_fLazyInit;
 public:
     CFilter() 
         : CUnknown(NAME("CFilter"), NULL)
         , CDirectVobSub(DirectVobFilterOptions, &m_csSubLock)
-        , m_fps(-1), m_SubPicProviderId(0), m_fLazyInit(false)
+        , m_fps(-1), m_SubPicProviderId(0)
     {
         m_xy_str_opt[STRING_NAME] = L"CFilter";
 
@@ -86,7 +85,6 @@ public:
         CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
         CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
 
-        SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel( static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]) );
         
         m_script_selected_yuv = CSimpleTextSubtitle::YCbCrMatrix_AUTO;
         m_script_selected_range = CSimpleTextSubtitle::YCbCrRange_AUTO;
@@ -185,6 +183,11 @@ public:
             }
         }
 
+        if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(m_pSubPicProvider.p)) {
+            rts->m_render_settings.matrix = yuv_matrix;
+            rts->m_render_settings.range = yuv_range;
+            rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
+        }
         ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
     }
 
@@ -194,12 +197,6 @@ public:
         if(!m_pSubPicProvider)
             return(false);
 
-        if(!m_fLazyInit)
-        {
-            m_fLazyInit = true;
-
-            SetYuvMatrix(dst);
-        }
         CSize size(dst.w, dst.h);
 
         if(!m_simple_provider)
@@ -215,6 +212,7 @@ public:
 
         if(m_SubPicProviderId != (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider)
         {
+            SetYuvMatrix(dst);
             CSize playres(0,0);
             CLSID clsid;
             CComQIPtr<IPersist> tmp = m_pSubPicProvider;

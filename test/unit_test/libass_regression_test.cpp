@@ -249,18 +249,18 @@ namespace
     }
 
     Canvas CompositeReference(ASS_Image *images, int width, int height,
-                              XyColorSpace color_space)
+                              XyColorSpace color_space, XyRenderSettings rgb = {})
     {
         Canvas canvas = EmptyCanvas(width, height, color_space);
         const bool planar = canvas.planar;
         const size_t plane_size = static_cast<size_t>(width) * height;
-        XySubRenderFrameCreater *frame_creater =
-            XySubRenderFrameCreater::GetDefaultCreater();
+        const RECT rect = {0, 0, width, height};
+        const XySubRenderFrameConfig config(color_space, rect, rect, rgb);
 
         for (ASS_Image *image = images; image; image = image->next) {
             const DWORD argb =
                 (image->color << 24) ^ (image->color >> 8) ^ 0xFF000000;
-            const DWORD color = frame_creater->TransColor(argb);
+            const DWORD color = config.TransColor(argb);
             const BYTE color_a = static_cast<BYTE>(color >> 24);
 
             for (int y = 0; y < image->h; ++y) {
@@ -940,15 +940,13 @@ TEST_F(LibassRegressionTest, FileAndMemoryInputsProvideTheSameLegacyEvents)
 
 TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
 {
-    XySubRenderFrameCreater *creator = XySubRenderFrameCreater::GetDefaultCreater();
-    const bool saved_tv_level = creator->GetRgbOutputTvLevel();
     const RenderCase render_case = { 640, 360, 1500 };
     for (const int limit : { 1, 16 }) {
-        creator->SetRgbOutputTvLevel(false);
+        subtitle_->m_render_settings.tv_level = false;
         CComPtr<IXySubRenderFrame> previous = Render(render_case, kFormats[0], limit);
         ASSERT_TRUE(previous != NULL);
         subtitle_->Deinit();
-        creator->SetRgbOutputTvLevel(true);
+        subtitle_->m_render_settings.tv_level = true;
 
         CComPtr<IXySubRenderFrame> frame;
         const RECT target = { 0, 0, render_case.width, render_case.height };
@@ -958,13 +956,12 @@ TEST_F(LibassRegressionTest, DeinitInvalidatesRgbRangeCache)
         if (frame) {
             EXPECT_NE(previous.p, frame.p);
             const Canvas expected = CompositeReference(
-                RawImages(render_case), render_case.width, render_case.height, XY_CS_ARGB);
+                RawImages(render_case), render_case.width, render_case.height, XY_CS_ARGB, subtitle_->m_render_settings);
             EXPECT_TRUE(CanvasEquals(expected,
                 CaptureFrame(frame, render_case.width, render_case.height), "range_after_Deinit"));
         } else {
             ADD_FAILURE() << "No frame after Deinit";
         }
-        creator->SetRgbOutputTvLevel(saved_tv_level);
     }
 }
 

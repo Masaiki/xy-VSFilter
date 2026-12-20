@@ -7,6 +7,7 @@
  * See NOTICE-VSFilterMod.md for provenance and licensing.
  */
 
+#include "xy_bitmap.h"
 #include <cstdint>
 #include <vector>
 #include <atlstr.h>
@@ -158,20 +159,22 @@ private:
         bool operator==(const Layer& rhs) const;
     };
 
+    XySubRenderFrameConfig m_config;
     Layer m_layers[2];
     int m_layer_count;
     size_t m_hash;
 
     ModPaintSource();
     friend boost::shared_ptr<const ModPaintSource> CreateModPaintSource(
-        const ModStyleState&, int, int, const DWORD*, int);
+        const ModStyleState&, int, int, const DWORD*, int, const XySubRenderFrameConfig&);
 };
 
 typedef boost::shared_ptr<const ModPaintSource> SharedPtrConstModPaintSource;
 
 bool HasVariableModPaint(const ModStyleState& state, int first_layer, int second_layer = -1);
 SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
-    int first_layer, int second_layer, const DWORD* solid_colors, int fade_alpha);
+    int first_layer, int second_layer, const DWORD* solid_colors, int fade_alpha,
+    const XySubRenderFrameConfig& config);
 
 enum ModEffectFeature : uint32_t
 {

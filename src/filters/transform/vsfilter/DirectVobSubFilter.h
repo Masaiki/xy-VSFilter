@@ -52,7 +52,7 @@ class CDirectVobSubFilter
     ColorConvTable::YuvMatrixType m_video_yuv_matrix_decided_by_sub;
     ColorConvTable::YuvRangeType m_video_yuv_range_decided_by_sub;
 
-    void SetYuvMatrix();
+    void SetYuvMatrix(ISubStream* stream);
 protected:
 	void GetOutputSize(int& w, int& h, int& arx, int& ary);
 	HRESULT Transform(IMediaSample* pIn);    

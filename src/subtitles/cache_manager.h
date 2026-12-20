@@ -296,6 +296,7 @@ private:
     PKeys m_key;
     CRect m_clip_rect;
     XyColorSpace m_color_space;
+    int m_subpixel_level;
 
     friend struct GroupedDrawItems;
 };

@@ -97,8 +97,10 @@ STDMETHODIMP SimpleSubPicProvider::GetSubPicProvider( IUnknown** subpic_provider
 
 STDMETHODIMP SimpleSubPicProvider::SetFPS( double fps )
 {
-    m_fps = fps;
-
+    if (m_fps != fps) {
+        m_fps = fps;
+        Invalidate();
+    }
     return S_OK;
 }
 
@@ -113,7 +115,7 @@ STDMETHODIMP SimpleSubPicProvider::Invalidate( REFERENCE_TIME rtInvalidate /*= -
 {
     CAutoLock cQueueLock(&m_csLock);
 
-    if( m_pSubPic && m_subpic_stop >= rtInvalidate)
+    if (m_pSubPic && (rtInvalidate == -1 || m_subpic_stop >= rtInvalidate))
     {
         m_pSubPic = NULL;
     }
@@ -174,7 +176,7 @@ bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME rtNow, IXySubRenderFram
 
     *sub_render_frame = NULL;
 
-    if(m_subpic_start <= rtNow && rtNow < m_subpic_stop && m_pSubPic)
+    if(m_pSubPic && m_subpic_start <= rtNow && rtNow < m_subpic_stop)
     {
         (*sub_render_frame = m_pSubPic)->AddRef();
     }
@@ -193,6 +195,8 @@ bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME rtNow, IXySubRenderFram
 
                 if(rtStart <= rtNow && rtNow < rtStop)
                 {
+                    // A failed or empty render must not give the previous frame a new interval.
+                    m_pSubPic.Release();
                     RenderTo(sub_render_frame, rtNow, rtNow+1, fps, true);
                 }
             }

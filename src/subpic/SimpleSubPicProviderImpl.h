@@ -53,7 +53,7 @@ protected:
     CComPtr<ISubPicExAllocator> m_pAllocator;
 
     CCritSec m_csLock;
-    REFERENCE_TIME m_subpic_start,m_subpic_stop;
+    REFERENCE_TIME m_subpic_start = 0, m_subpic_stop = 0;
     CComPtr<IXySubRenderFrame> m_pSubPic;
 
     IXyOptions *m_consumer;

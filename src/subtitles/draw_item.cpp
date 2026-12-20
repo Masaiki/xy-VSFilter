@@ -419,7 +419,8 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
     }
 }
 
-void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList, bool allowAddition )
+void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListList& compDrawItemListList,
+    const XySubRenderFrameConfig& config, bool allowAddition )
 {
     if (!output)
     {
@@ -430,20 +431,18 @@ void CompositeDrawItem::Draw( XySubRenderFrame**output, CompositeDrawItemListLis
     CAtlArray<GroupedDrawItems> grouped_draw_items;
     BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, allowAddition);
 
-    XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-
-    *output = render_frame_creater->NewXySubRenderFrame(grouped_draw_items.GetCount());
+    *output = XySubRenderFrame::Create(config, grouped_draw_items.GetCount());
     XySubRenderFrame& frame = **output;
     BitmapMruCache* cache = CacheManager::GetBitmapMruCache();
     std::vector<size_t> new_bitmaps;
     for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i) {
         auto& group = grouped_draw_items[i];
-        const size_t id = group.GetBitmapId(frame.m_xy_color_space);
+        const size_t id = group.GetBitmapId(config);
         frame.m_bitmap_ids[i] = id;
         if (POSITION pos = cache->Lookup(id)) {
             frame.m_bitmaps[i] = cache->GetAt(pos);
         } else {
-            frame.m_bitmaps[i].reset(render_frame_creater->CreateBitmap(group.clip_rect));
+            frame.m_bitmaps[i].reset(XyBitmap::CreateBitmap(group.clip_rect, config.bitmap_layout));
             group.PrepareMasks();
             new_bitmaps.push_back(i);
         }
@@ -704,10 +703,11 @@ void GroupedDrawItems::DrawDirect(XyBitmap* bitmap)
     }
 }
 
-size_t GroupedDrawItems::GetBitmapId(XyColorSpace color_space)
+size_t GroupedDrawItems::GetBitmapId(const XySubRenderFrameConfig& config)
 {
     auto* key = DEBUG_NEW GroupedDrawItemsHashKey();
-    key->m_color_space = color_space;
+    key->m_color_space = config.xy_color_space;
+    key->m_subpixel_level = config.subpixel.GetSubpixelLevel();
     key->m_clip_rect = clip_rect;
     GroupedDrawItemsHashKey::Keys *inner_key = DEBUG_NEW GroupedDrawItemsHashKey::Keys();
     ASSERT(inner_key);

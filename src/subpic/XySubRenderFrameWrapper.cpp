@@ -8,12 +8,13 @@
 #endif
 
 XySubRenderFrameWrapper::XySubRenderFrameWrapper( CMemSubPic * inner_obj, const CRect& output_rect
-    , const CRect& clip_rect, ULONGLONG id, HRESULT *phr/*=NULL*/ )
+    , const CRect& clip_rect, ULONGLONG id, XyColorSpace space, HRESULT *phr/*=NULL*/ )
     : CUnknown(NAME("XySubRenderFrameWrapper"), NULL, phr)
     , m_inner_obj(inner_obj)
     , m_output_rect(output_rect)
     , m_clip_rect(clip_rect)
     , m_id(id)
+    , m_space(space)
 {
     ASSERT(m_inner_obj);
     if (!m_inner_obj && phr)
@@ -58,7 +59,7 @@ STDMETHODIMP XySubRenderFrameWrapper::GetXyColorSpace( int *xyColorSpace )
     {
         return S_FALSE;
     }
-    *xyColorSpace = XY_CS_ARGB_F;
+    *xyColorSpace = m_space;
     return S_OK;
 }
 
