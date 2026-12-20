@@ -23,6 +23,7 @@
 
 #include <atlsync.h>
 #include "DirectVobSub.h"
+#include "SubtitleStreams.h"
 #include "../BaseVideoFilter/BaseVideoFilter.h"
 #include "../../../subtitles/VobSubFile.h"
 #include "../../../subtitles/RTS.h"
@@ -49,19 +50,12 @@ class CDirectVobSubFilter
 
 	bool AdjustFrameSize(CSize& s);
 
-    ColorConvTable::YuvMatrixType m_video_yuv_matrix_decided_by_sub;
-    ColorConvTable::YuvRangeType m_video_yuv_range_decided_by_sub;
-
-    void SetYuvMatrix(ISubStream* stream);
+    void SetYuvMatrix();
 protected:
 	void GetOutputSize(int& w, int& h, int& arx, int& ary);
 	HRESULT Transform(IMediaSample* pIn);    
     HRESULT GetIsEmbeddedSubStream(int iSelected, bool *fIsEmbedded);
 
-    void UpdateLanguageCount();
-
-    // XyOptionsImpl
-    void UpdateLibassRenderOptions();
 public:
     CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUID& clsid = __uuidof(CDirectVobSubFilter));
 	virtual ~CDirectVobSubFilter();
@@ -86,7 +80,7 @@ public:
 			StopStreaming(),
 			NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
 
-    CAtlArray<CTextInputPin*> m_pTextInput;
+    CAtlArray<CSubtitleInputPin*> m_pTextInput;
 
     //CBaseVideoFilter
     void GetInputColorspaces(ColorSpaceId *preferredOrder, UINT *count);
@@ -163,12 +157,9 @@ protected:
 
 	CCritSec m_csSubLock;
 
-	CInterfaceList<ISubStream> m_pSubStreams;
-    CAtlList<bool> m_fIsSubStreamEmbeded;
+    SubtitleStreams m_streams;
 
-	DWORD_PTR m_nSubtitleId;
 	void UpdateSubtitle(bool fApplyDefStyle = true);
-	void SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle = true);
 	void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
 	SubtitleRenderBackend GetActualSubtitleRenderBackend();
 
@@ -193,9 +184,6 @@ private:
 	SystrayIconData m_tbid;
 
 	VIDEOINFOHEADER2 m_CurrentVIH2;
-
-	bool m_bExternalSubtitle = false;
-	std::vector<ISubStream*> m_ExternalSubstreams;
 };
 
 /* The "auto-loading" version */

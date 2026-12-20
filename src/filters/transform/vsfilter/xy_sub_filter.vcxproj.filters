@@ -23,6 +23,9 @@
     <ClCompile Include="DirectVobSub.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SubtitleStreams.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DirectVobSubPropPage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -77,6 +80,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="DirectVobSub.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SubtitleStreams.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DirectVobSubPropPage.h">
