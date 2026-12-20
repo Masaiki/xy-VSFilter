@@ -6,6 +6,8 @@ vcpkg_from_github(
     REPO clsid2/mpc-hc
     REF 77ce67620d8c9a06d06da4e053a27391c5e30afb
     SHA512 710b723d7f8093f97d10efd258e85a475aba0e4e133ff2fc1c502f764536e057ef2f096d8f5315359b5d9c2e80b872134ad845d7be0341b16af3d95cd5452044
+    # MSVC Debug must evaluate side effects in VDVERIFY, including lock releases.
+    PATCHES debug-verify.patch
 )
 
 file(COPY "${CURRENT_PORT_DIR}/CMakeLists.txt" DESTINATION "${source_path}")

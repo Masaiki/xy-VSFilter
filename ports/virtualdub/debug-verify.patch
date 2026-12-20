@@ -1,0 +1,11 @@
+--- a/src/thirdparty/VirtualDub/h/vd2/system/vdtypes.h
++++ b/src/thirdparty/VirtualDub/h/vd2/system/vdtypes.h
+@@ -331,6 +331,6 @@
+     #define VDASSERT(exp)       do  { } while (0)
+     #define VDASSERTPTR(exp)    do  { } while (0)
+-	#define VDVERIFY(exp)		do 	{ } while (0)
+-	#define VDVERIFYPTR(exp) 	do 	{ } while (0)
++	#define VDVERIFY(exp)		(exp)
++	#define VDVERIFYPTR(exp)	(exp)
+ #endif
+ // MPC-HC custom code end
