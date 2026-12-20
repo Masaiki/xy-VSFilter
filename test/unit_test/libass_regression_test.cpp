@@ -224,11 +224,6 @@ namespace
         return output.str();
     }
 
-    BYTE Div255(unsigned int value)
-    {
-        return static_cast<BYTE>((value + 1 + ((value + 1) >> 8)) >> 8);
-    }
-
     Canvas EmptyCanvas(int width, int height, XyColorSpace color_space)
     {
         const bool planar = color_space == XY_CS_AYUV_PLANAR;
@@ -276,72 +271,21 @@ namespace
                     const size_t output =
                         static_cast<size_t>(output_y) * width + output_x;
 
+                    // Independent integer reference, irrespective of SIMD block boundaries.
+                    const unsigned alpha = (coverage * color_a + 127) / 255;
+                    auto over = [alpha](BYTE& dst, unsigned src) {
+                        dst = static_cast<BYTE>((src * alpha + dst * (255 - alpha) + 127) / 255);
+                    };
                     if (planar) {
-                        BYTE &dst_a = canvas.bytes[output];
-                        BYTE &dst_y = canvas.bytes[plane_size + output];
-                        BYTE &dst_u = canvas.bytes[plane_size * 2 + output];
-                        BYTE &dst_v = canvas.bytes[plane_size * 3 + output];
-                        if (x < (image->w & ~15)) {
-                            const unsigned int src_a =
-                                ((static_cast<unsigned int>(coverage) + 1) *
-                                 color_a) >> 8;
-                            const unsigned int comp_a = 0x100 - src_a;
-                            const unsigned int dst_blend =
-                                ((dst_a ^ 0xFF) * comp_a + 0x80) >> 8;
-
-                            dst_a = static_cast<BYTE>(
-                                0xFF - min(src_a + dst_blend, 0xFFu));
-                            dst_y = static_cast<BYTE>(
-                                (((color >> 16) & 0xFF) * src_a +
-                                 dst_y * comp_a + 0x80) >> 8);
-                            dst_u = static_cast<BYTE>(
-                                (((color >> 8) & 0xFF) * src_a +
-                                 dst_u * comp_a + 0x80) >> 8);
-                            dst_v = static_cast<BYTE>(
-                                ((color & 0xFF) * src_a +
-                                 dst_v * comp_a + 0x80) >> 8);
-                        } else {
-                            const BYTE src_a = Div255(
-                                static_cast<unsigned int>(coverage) * color_a);
-                            const BYTE comp_a = static_cast<BYTE>(~src_a);
-
-                            dst_a = static_cast<BYTE>(
-                                (src_a + Div255(
-                                    static_cast<unsigned int>(dst_a ^ 0xFF) *
-                                    comp_a)) ^ 0xFF);
-                            dst_y = Div255(
-                                ((color >> 16) & 0xFF) * src_a +
-                                static_cast<unsigned int>(dst_y) * comp_a);
-                            dst_u = Div255(
-                                ((color >> 8) & 0xFF) * src_a +
-                                static_cast<unsigned int>(dst_u) * comp_a);
-                            dst_v = Div255(
-                                (color & 0xFF) * src_a +
-                                static_cast<unsigned int>(dst_v) * comp_a);
-                        }
+                        over(canvas.bytes[output], 0);
+                        over(canvas.bytes[plane_size + output], (color >> 16) & 255);
+                        over(canvas.bytes[2 * plane_size + output], (color >> 8) & 255);
+                        over(canvas.bytes[3 * plane_size + output], color & 255);
                     } else {
-                        BYTE *dst = canvas.bytes.data() + output * 4;
-                        const unsigned int src_a =
-                            ((static_cast<unsigned int>(coverage) + 1) *
-                             color_a) >> 8;
-                        const unsigned int comp_a = 0x100 - src_a;
-                        const unsigned int dst_opacity =
-                            color_space == XY_CS_ARGB_F
-                            ? dst[3] : dst[3] ^ 0xFF;
-
-                        dst[0] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[0]) * comp_a +
-                             (color & 0xFF) * (src_a + 1)) >> 8);
-                        dst[1] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[1]) * comp_a +
-                             ((color >> 8) & 0xFF) * (src_a + 1)) >> 8);
-                        dst[2] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[2]) * comp_a +
-                             ((color >> 16) & 0xFF) * (src_a + 1)) >> 8);
-                        const BYTE output_opacity = static_cast<BYTE>(
-                            (dst_opacity * comp_a >> 8) + src_a);
-                        dst[3] = color_space == XY_CS_ARGB_F
-                            ? output_opacity : output_opacity ^ 0xFF;
+                        BYTE* dst = canvas.bytes.data() + output * 4;
+                        for (int c = 0; c < 3; ++c)
+                            over(dst[c], (color >> (8 * c)) & 255);
+                        over(dst[3], color_space == XY_CS_ARGB_F ? 255 : 0);
                     }
                 }
             }

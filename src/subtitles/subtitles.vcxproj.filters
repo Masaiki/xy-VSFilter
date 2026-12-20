@@ -236,6 +236,9 @@
     <ClInclude Include="libass_compositor.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="subtitle_blend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="LibassHinting.h">
       <Filter>Header Files</Filter>
     </ClInclude>
