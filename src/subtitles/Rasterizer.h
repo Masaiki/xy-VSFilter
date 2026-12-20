@@ -224,17 +224,6 @@ private:
 
     typedef unsigned char byte;
 
-    struct DM
-    {
-        enum
-        {
-            SSE2 = 1,
-            ALPHA_MASK = 1<<1,
-            SINGLE_COLOR = 1<<2,
-            BODY = 1<<3,
-            AYUV_PLANAR = 1<<4
-        };
-    };
 public:
     static const float GAUSSIAN_BLUR_THREHOLD;
 public:

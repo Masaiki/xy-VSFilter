@@ -8,6 +8,7 @@
 #include "xy_clipper_paint_machine.h"
 #include "../SubPic/ISubPic.h"
 #include "xy_bitmap.h"
+#include "subtitle_blend.h"
 
 #if ENABLE_XY_LOG_TRACE_DRAW
 #  define TRACE_DRAW(msg) XY_LOG_TRACE(msg)
@@ -16,40 +17,6 @@
 #endif
 
 using namespace std;
-
-namespace
-{
-BYTE MultiplyModCoverage(BYTE coverage, BYTE color_alpha)
-{
-    return static_cast<BYTE>((static_cast<unsigned>(coverage) * color_alpha + 32) >> 6);
-}
-
-void BlendPackedPixel(DWORD* destination, DWORD color, BYTE alpha)
-{
-    const int inverse_alpha = 256 - alpha;
-    const int source_alpha = alpha + 1;
-    *destination =
-        ((((*destination & 0x00ff00ff) * inverse_alpha
-            + (color & 0x00ff00ff) * source_alpha) & 0xff00ff00) >> 8)
-        | ((((*destination & 0x0000ff00) * inverse_alpha
-            + (color & 0x0000ff00) * source_alpha) & 0x00ff0000) >> 8)
-        | ((((*destination >> 8) & 0x00ff0000) * inverse_alpha) & 0xff000000);
-}
-
-void BlendPlanarPixel(BYTE* destination_a, BYTE* destination_y,
-    BYTE* destination_u, BYTE* destination_v, DWORD color, BYTE alpha)
-{
-    const int inverse_alpha = 256 - alpha;
-    const int source_alpha = alpha + 1;
-    *destination_y = static_cast<BYTE>(
-        (*destination_y * inverse_alpha + ((color >> 16) & 0xff) * source_alpha) >> 8);
-    *destination_u = static_cast<BYTE>(
-        (*destination_u * inverse_alpha + ((color >> 8) & 0xff) * source_alpha) >> 8);
-    *destination_v = static_cast<BYTE>(
-        (*destination_v * inverse_alpha + (color & 0xff) * source_alpha) >> 8);
-    *destination_a = static_cast<BYTE>((*destination_a * inverse_alpha) >> 8);
-}
-}
 
 //////////////////////////////////////////////////////////////////////////
 //
@@ -170,54 +137,27 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
         && result.right <= bitmap->x + bitmap->w
         && result.bottom <= bitmap->y + bitmap->h);
 
-    if (bitmap->type == XyBitmap::PLANNA) {
-        const int destination_offset = bitmap->pitch * (result.top - bitmap->y)
-            + result.left - bitmap->x;
-        BYTE* destination_a = bitmap->plans[0] + destination_offset;
-        BYTE* destination_y = bitmap->plans[1] + destination_offset;
-        BYTE* destination_u = bitmap->plans[2] + destination_offset;
-        BYTE* destination_v = bitmap->plans[3] + destination_offset;
-        for (int row = 0; row < height; ++row) {
-            const int paint_y = height - row - 1 + mod_y_offset;
-            for (int column = 0; column < width; ++column) {
-                const int paint_x = result.left - mod_overlay_x + column;
-                const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
-                const DWORD color = draw_item.mod_paint_source->GetColor(
-                    layer, paint_x, paint_y, mod_gradient_width,
-                    mod_gradient_height, subpixel_x, subpixel_y,
-                    image_clip_diff);
-                const BYTE alpha = MultiplyModCoverage(source[column],
-                    static_cast<BYTE>(color >> 24));
-                BlendPlanarPixel(&destination_a[column], &destination_y[column],
-                    &destination_u[column], &destination_v[column], color, alpha);
+    const bool planar = bitmap->type == XyBitmap::PLANNA;
+    const int left = result.left - bitmap->x;
+    for (int row = 0; row < height; ++row) {
+        const int offset = (result.top - bitmap->y + row) * bitmap->pitch;
+        const int paint_y = height - row - 1 + mod_y_offset;
+        for (int column = 0; column < width; ++column) {
+            const int paint_x = result.left - mod_overlay_x + column;
+            const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
+            const DWORD color = draw_item.mod_paint_source->GetColor(
+                layer, paint_x, paint_y, mod_gradient_width, mod_gradient_height,
+                subpixel_x, subpixel_y, image_clip_diff);
+            const BYTE alpha = static_cast<BYTE>((source[column] * (color >> 24) + 32) >> 6);
+            if (planar) {
+                const int pos = offset + left + column;
+                SubtitleBlend::PlanarPixel(bitmap->plans[0] + pos, bitmap->plans[1] + pos,
+                    bitmap->plans[2] + pos, bitmap->plans[3] + pos, color, alpha);
+            } else {
+                SubtitleBlend::PackedPixel(bitmap->plans[0] + offset + 4 * (left + column), color, alpha);
             }
-            source += overlay->mOverlayPitch;
-            destination_a += bitmap->pitch;
-            destination_y += bitmap->pitch;
-            destination_u += bitmap->pitch;
-            destination_v += bitmap->pitch;
         }
-    } else {
-        const int destination_offset = bitmap->pitch * (result.top - bitmap->y)
-            + (result.left - bitmap->x) * 4;
-        BYTE* destination_row = bitmap->plans[0] + destination_offset;
-        for (int row = 0; row < height; ++row) {
-            DWORD* destination = reinterpret_cast<DWORD*>(destination_row);
-            const int paint_y = height - row - 1 + mod_y_offset;
-            for (int column = 0; column < width; ++column) {
-                const int paint_x = result.left - mod_overlay_x + column;
-                const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
-                const DWORD color = draw_item.mod_paint_source->GetColor(
-                    layer, paint_x, paint_y, mod_gradient_width,
-                    mod_gradient_height, subpixel_x, subpixel_y,
-                    image_clip_diff);
-                const BYTE alpha = MultiplyModCoverage(source[column],
-                    static_cast<BYTE>(color >> 24));
-                BlendPackedPixel(&destination[column], color, alpha);
-            }
-            source += overlay->mOverlayPitch;
-            destination_row += bitmap->pitch;
-        }
+        source += overlay->mOverlayPitch;
     }
     return result;
 }

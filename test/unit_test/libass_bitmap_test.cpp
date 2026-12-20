@@ -10,6 +10,7 @@
 #include "xy_malloc.h"
 #include "xy_bitmap.h"
 #include "libass_compositor.h"
+#include "subtitle_blend.h"
 
 namespace
 {
@@ -227,11 +228,6 @@ namespace
         return canvas;
     }
 
-    BYTE Div255(unsigned int value)
-    {
-        return static_cast<BYTE>((value + 1 + ((value + 1) >> 8)) >> 8);
-    }
-
     Canvas CompositeReference(ASS_Image *images, XyColorSpace color_space)
     {
         const bool planar = color_space == XY_CS_AYUV_PLANAR;
@@ -264,63 +260,21 @@ namespace
                     const size_t output =
                         static_cast<size_t>(output_y) * canvas.width + output_x;
 
+                    // Independent integer reference, irrespective of SIMD block boundaries.
+                    const unsigned alpha = (coverage * color_a + 127) / 255;
+                    auto over = [alpha](BYTE& dst, unsigned src) {
+                        dst = static_cast<BYTE>((src * alpha + dst * (255 - alpha) + 127) / 255);
+                    };
                     if (planar) {
-                        BYTE &dst_a = canvas.bytes[output];
-                        BYTE &dst_y = canvas.bytes[plane_size + output];
-                        BYTE &dst_u = canvas.bytes[plane_size * 2 + output];
-                        BYTE &dst_v = canvas.bytes[plane_size * 3 + output];
-                        if (x < (image->w & ~15)) {
-                            const unsigned int src_a =
-                                ((static_cast<unsigned int>(coverage) + 1) * color_a) >> 8;
-                            const unsigned int comp_a = 0x100 - src_a;
-                            const unsigned int dst_blend =
-                                ((dst_a ^ 0xFF) * comp_a + 0x80) >> 8;
-
-                            dst_a = static_cast<BYTE>(
-                                0xFF - min(src_a + dst_blend, 0xFFu));
-                            dst_y = static_cast<BYTE>(
-                                (((color >> 16) & 0xFF) * src_a + dst_y * comp_a + 0x80) >> 8);
-                            dst_u = static_cast<BYTE>(
-                                (((color >> 8) & 0xFF) * src_a + dst_u * comp_a + 0x80) >> 8);
-                            dst_v = static_cast<BYTE>(
-                                ((color & 0xFF) * src_a + dst_v * comp_a + 0x80) >> 8);
-                        } else {
-                            const BYTE src_a =
-                                Div255(static_cast<unsigned int>(coverage) * color_a);
-                            const BYTE comp_a = static_cast<BYTE>(~src_a);
-
-                            dst_a = static_cast<BYTE>(
-                                (src_a + Div255(static_cast<unsigned int>(dst_a ^ 0xFF) * comp_a))
-                                 ^ 0xFF);
-                            dst_y = Div255(((color >> 16) & 0xFF) * src_a
-                                         + static_cast<unsigned int>(dst_y) * comp_a);
-                            dst_u = Div255(((color >> 8) & 0xFF) * src_a
-                                         + static_cast<unsigned int>(dst_u) * comp_a);
-                            dst_v = Div255((color & 0xFF) * src_a
-                                         + static_cast<unsigned int>(dst_v) * comp_a);
-                        }
+                        over(canvas.bytes[output], 0);
+                        over(canvas.bytes[plane_size + output], (color >> 16) & 255);
+                        over(canvas.bytes[2 * plane_size + output], (color >> 8) & 255);
+                        over(canvas.bytes[3 * plane_size + output], color & 255);
                     } else {
-                        BYTE *dst = canvas.bytes.data() + output * 4;
-                        const unsigned int src_a =
-                            ((static_cast<unsigned int>(coverage) + 1) * color_a) >> 8;
-                        const unsigned int comp_a = 0x100 - src_a;
-                        const unsigned int dst_opacity =
-                            color_space == XY_CS_ARGB_F ? dst[3] : dst[3] ^ 0xFF;
-
-                        dst[0] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[0]) * comp_a
-                             + (color & 0xFF) * (src_a + 1)) >> 8);
-                        dst[1] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[1]) * comp_a
-                             + ((color >> 8) & 0xFF) * (src_a + 1)) >> 8);
-                        dst[2] = static_cast<BYTE>(
-                            (static_cast<unsigned int>(dst[2]) * comp_a
-                             + ((color >> 16) & 0xFF) * (src_a + 1)) >> 8);
-                        const BYTE output_opacity = static_cast<BYTE>(
-                            (dst_opacity * comp_a >> 8) + src_a);
-                        dst[3] = color_space == XY_CS_ARGB_F
-                            ? output_opacity
-                            : output_opacity ^ 0xFF;
+                        BYTE* dst = canvas.bytes.data() + output * 4;
+                        for (int c = 0; c < 3; ++c)
+                            over(dst[c], (color >> (8 * c)) & 255);
+                        over(dst[3], color_space == XY_CS_ARGB_F ? 255 : 0);
                     }
                 }
             }
@@ -336,6 +290,133 @@ namespace
         const Canvas actual_canvas = FlattenFrame(actual);
         EXPECT_EQ(expected_canvas.planar, actual_canvas.planar);
         EXPECT_EQ(expected_canvas.bytes, actual_canvas.bytes);
+    }
+}
+
+TEST(SubtitleBlendTest, CoverageAndOpacityMatchAcrossLayoutsAndTails)
+{
+    // Repeat all coverage values in the vector loop and rotate the tail through them.
+    const int width = 259;
+    BYTE mask[width], packed[4 * width], normal[4 * width];
+    BYTE a[width], y[width], u[width], v[width];
+    for (int opacity = 0; opacity < 256; ++opacity) {
+        for (int x = 0; x < width; ++x) {
+            mask[x] = static_cast<BYTE>(x + opacity);
+            packed[4*x] = normal[4*x] = v[x] = 17;
+            packed[4*x+1] = normal[4*x+1] = u[x] = 39;
+            packed[4*x+2] = normal[4*x+2] = y[x] = 103;
+            packed[4*x+3] = a[x] = 113;
+            normal[4*x+3] = 142;
+        }
+        const DWORD color = 0x00fb8000;
+        const BYTE scale = static_cast<BYTE>(opacity);
+        SubtitleBlend::PackedRow(packed, mask, width, color, scale);
+        SubtitleBlend::PackedRow(normal, mask, width, color, scale, true);
+        SubtitleBlend::PlanarRow(a, y, u, v, mask, width, color, scale);
+        for (int x = 0; x < width; ++x) {
+            const int alpha = (mask[x] * opacity + 127) / 255;
+            auto expected = [alpha](int dst, int src) {
+                return (dst * (255 - alpha) + src * alpha + 127) / 255;
+            };
+            ASSERT_EQ(expected(17, 0), v[x]);
+            ASSERT_EQ(expected(39, 128), u[x]);
+            ASSERT_EQ(expected(103, 251), y[x]);
+            ASSERT_EQ(expected(113, 0), a[x]);
+            const BYTE planar[] = {v[x], u[x], y[x], a[x]};
+            ASSERT_EQ(0, memcmp(packed + 4*x, planar, 4));
+            ASSERT_EQ(0, memcmp(normal + 4*x, planar, 3));
+            ASSERT_EQ(255 - a[x], normal[4*x+3]);
+        }
+    }
+}
+
+TEST(SubtitleBlendTest, SolidFillMatchesFullCoverageOnUnalignedSpans)
+{
+    const int width = 19;
+    BYTE mask[width];
+    memset(mask, 255, sizeof(mask));
+    for (BYTE opacity : {0, 1, 127, 128, 254, 255}) {
+        BYTE solid[4 * width + 2], masked[sizeof(solid)];
+        memset(solid, 73, sizeof(solid));
+        memset(masked, 73, sizeof(masked));
+        SubtitleBlend::PackedRow(solid + 1, nullptr, width, 0x1532fe, opacity);
+        SubtitleBlend::PackedRow(masked + 1, mask, width, 0x1532fe, opacity);
+        EXPECT_EQ(0, memcmp(solid, masked, sizeof(solid)));
+        EXPECT_EQ(73, solid[0]);
+        EXPECT_EQ(73, solid[sizeof(solid) - 1]);
+        auto planar = [&](BYTE* dst, const BYTE* coverage) {
+            SubtitleBlend::PlanarRow(dst, dst + width, dst + 2 * width, dst + 3 * width,
+                                     coverage, width, 0x1532fe, opacity);
+        };
+        planar(solid + 1, nullptr);
+        planar(masked + 1, mask);
+        EXPECT_EQ(0, memcmp(solid, masked, sizeof(solid)));
+        EXPECT_EQ(73, solid[sizeof(solid) - 1]);
+    }
+}
+
+TEST(SubtitleBlendTest, BitmapSubtitleFillPreservesTransparentPixelsAndUsesInvertedAlpha)
+{
+    // PGS/DVB draw straight colors into inverted-alpha, premultiplied surfaces.
+    // Include both a full vector and the last pixel of the span.
+    const int width = 17;
+    for (bool planar : {false, true}) {
+        BYTE pixels[4 * width] = {};
+        SubPicDesc target = {};
+        target.type = planar ? MSP_AYUV_PLANAR : MSP_RGBA;
+        target.bits = pixels;
+        target.w = width;
+        target.h = 1;
+        target.pitch = planar ? width : width * 4;
+        auto channel = [&](int x, int c) -> BYTE& {
+            return pixels[planar ? c * width + x : 4 * x + 3 - c];
+        };
+        for (int x = 0; x < width; ++x) channel(x, 0) = 255;
+        auto expect = [&](BYTE a, BYTE r, BYTE g, BYTE b) {
+            for (int x = 0; x < width; ++x) {
+                EXPECT_EQ(a, channel(x, 0));
+                EXPECT_EQ(r, channel(x, 1));
+                EXPECT_EQ(g, channel(x, 2));
+                EXPECT_EQ(b, channel(x, 3));
+            }
+        };
+        Rasterizer::FillSolidRect(target, 0, 0, width, 1, 0x80ff8000);
+        expect(127, 128, 64, 0);
+        Rasterizer::FillSolidRect(target, 0, 0, width, 1, 0x00ffffff);
+        expect(127, 128, 64, 0);
+        Rasterizer::FillSolidRect(target, 0, 0, width, 1, 0x800000ff);
+        expect(63, 64, 32, 128);
+        Rasterizer::FillSolidRect(target, 0, 0, width, 1, 0xff123456);
+        expect(0, 0x12, 0x34, 0x56);
+    }
+}
+
+TEST(SubtitleBlendTest, ClippedKaraokeUsesOverlayCoordinatesForBothLayouts)
+{
+    SharedPtrOverlay overlay(new Overlay());
+    overlay->mOverlayWidth = overlay->mOverlayPitch = 48;
+    overlay->mOverlayHeight = 1;
+    BYTE mask[48];
+    for (int x = 0; x < 48; ++x)
+        mask[x] = static_cast<BYTE>(x * 5);
+    const DWORD colors[] = {0xffff0000, 0, 0xff0000ff, 20, 0, 0x00ffffff};
+    for (int left : {3, 22}) {
+        const CRect clip(left, 0, 43, 1);
+        for (auto space : {XY_CS_ARGB, XY_CS_AYUV_PLANAR}) {
+            XyBitmap bitmap(clip, space);
+            Rasterizer::Draw(&bitmap, overlay, clip, mask, 0, 0, colors, true, false);
+            for (int x = left; x < clip.right; ++x) {
+                const int i = x - left;
+                const BYTE alpha = mask[x];
+                const BYTE expected[] = {static_cast<BYTE>(255 - alpha),
+                    static_cast<BYTE>(x < 20 ? alpha : 0), 0, static_cast<BYTE>(x >= 20 ? alpha : 0)};
+                for (int c = 0; c < 4; ++c) {
+                    const BYTE actual = space == XY_CS_ARGB
+                        ? bitmap.plans[0][4*i + 3-c] : bitmap.plans[c][i];
+                    ASSERT_EQ(expected[c], actual) << "left=" << left << " x=" << x << " channel=" << c;
+                }
+            }
+        }
     }
 }
 
