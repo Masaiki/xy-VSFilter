@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "XySubRenderProviderWrapper.h"
+#include <boost/make_shared.hpp>
 
 #if ENABLE_XY_LOG_RENDERER_REQUEST2
 #  define TRACE_RENDERER_REQUEST(msg) XY_LOG_TRACE(msg)
@@ -406,10 +407,9 @@ HRESULT XySubRenderProviderWrapper2::CombineBitmaps(CComPtr<IXySubRenderFrame>& 
 
     const auto space = params.use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F;
     const XySubRenderFrameConfig config(space, params.output_rect, params.subtitle_target_rect);
-    CComPtr<XySubRenderFrame> combined = XySubRenderFrame::Create(config, bounds.IsRectEmpty() ? 0 : 1);
+    CComPtr<XySubRenderFrame> combined = DEBUG_NEW XySubRenderFrame(config, 1);
     if (!bounds.IsRectEmpty()) {
-        auto& bitmap = combined->m_bitmaps[0];
-        bitmap.reset(XyBitmap::CreateBitmap(bounds - params.output_rect.TopLeft(), XyBitmap::PACK, params.use_dst_alpha));
+        auto bitmap = boost::make_shared<XyBitmap>(config.ToLocal(bounds), space);
         for (int i = 0; i < count; ++i) {
             CPoint pos;
             CSize size;
@@ -426,6 +426,7 @@ HRESULT XySubRenderProviderWrapper2::CombineBitmaps(CComPtr<IXySubRenderFrame>& 
             for (int y = 0; y < visible.Height(); ++y)
                 memcpy(dst + y * bitmap->pitch, src + y * pitch, visible.Width() * 4);
         }
+        combined->AddBitmap(bitmap);
     }
     frame = combined;
     return S_OK;

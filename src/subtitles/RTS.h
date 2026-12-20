@@ -413,16 +413,6 @@ public:
     CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions);
 };
 
-struct AssBitmapCache
-{
-    std::vector<boost::shared_ptr<XyBitmap>> current, previous;
-    XySubRenderFrameConfig config{};
-};
-
-XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
-                                        const XySubRenderFrameConfig& cfg,
-                                        int max_bitmap_count, AssBitmapCache& cache);
-
 [uuid("537DCACA-2812-4a4f-B2C6-1A34C17ADEB0")]
 class CRenderedTextSubtitle : public CSubPicProviderImpl, public ISubStream, public ISubPicProviderEx2, public ISubPicProviderEx3, public CSimpleTextSubtitle
 {
@@ -568,8 +558,7 @@ private:
         double fps = 0;
         std::vector<int> order;
         int from = 0, until = 0;
-        XySubRenderFrameConfig config{};
-        CComPtr<IXySubRenderFrame> frame;
+        CComPtr<XySubRenderFrame> frame;
     } m_active;
 
     struct Lookahead {
@@ -588,8 +577,6 @@ private:
     int                      m_period;//1000/m_fps
     double                   m_target_scale_x, m_target_scale_y;
     bool                     m_movable;
-    int                      m_max_bitmap_count;
-    AssBitmapCache           m_ass_bitmaps;
     // Set only while MOD CSRI rendering targets the caller's RGB32 surface.
     SubPicDesc*              m_direct_render_target;
 

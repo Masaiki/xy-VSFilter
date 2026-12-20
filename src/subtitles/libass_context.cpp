@@ -194,6 +194,7 @@ void ASS_Context::ApplyDefaultStyle()
     style.Blur = sts.fGaussianBlur;
 #endif
     ass_set_selective_style_override(m_renderer.get(), &style);
+    m_last_frame.Release();
 }
 
 void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
@@ -231,6 +232,7 @@ void ASS_Context::SetExtraStyleOverrides(std::vector<CStringA> extra)
 
 void ASS_Context::ConfigureRendering()
 {
+    m_last_frame.Release();
     ConfigureRenderer(m_renderer.get(), m_options);
     ApplyDefaultStyle();
 }
@@ -331,6 +333,7 @@ void ASS_Context::ProcessPacket(const AssPacket& packet)
 void ASS_Context::FlushEvents()
 {
     ass_flush_events(m_track.get());
+    m_last_frame.Release();
 }
 
 void ASS_Context::PruneEvents(long long deadline)
@@ -338,10 +341,43 @@ void ASS_Context::PruneEvents(long long deadline)
     ass_prune_events(m_track.get(), deadline);
 }
 
-ASS_Image* ASS_Context::RenderFrame(long long time, int* changed)
+ASS_Image* ASS_Context::RenderImages(long long time_ms)
+{
+    int changed = 0;
+    ASS_Image* image = ass_render_frame(m_renderer.get(), m_track.get(), time_ms, &changed);
+    // Even a raw image query consumes libass's change notification.
+    if (changed) m_last_frame.Release();
+    return image;
+}
+
+void ASS_Context::SetMaxBitmapCount(int limit)
+{
+    limit = (std::max)(1, limit);
+    if (m_max_bitmap_count == limit) return;
+    m_max_bitmap_count = limit;
+    m_last_frame.Release();
+}
+
+void ASS_Context::ResetFrameCache()
+{
+    m_last_frame.Release();
+    m_compositor = {};
+}
+
+HRESULT ASS_Context::RenderSubtitleFrame(IXySubRenderFrame** output, long long time_ms,
+    const SIZE& storage, const XySubRenderFrameConfig& config)
 {
     if (!m_fonts_loaded) LoadASSFont();
-    return ass_render_frame(m_renderer.get(), m_track.get(), time, changed);
+    ass_set_storage_size(m_renderer.get(), storage.cx, storage.cy);
+    ass_set_frame_size(m_renderer.get(), config.output_rect.Width(), config.output_rect.Height());
+
+    const ASS_Image* images = RenderImages(time_ms);
+    // libass tracks its images, not the consumer's geometry or color conversion.
+    if (!m_last_frame || m_last_storage != storage || !(m_last_frame->config == config)) {
+        m_last_frame = m_compositor.Composite(images, config, m_max_bitmap_count);
+        m_last_storage = storage;
+    }
+    return m_last_frame.QueryInterface(output);
 }
 
 void ASS_Context::UnloadASS()
@@ -355,6 +391,7 @@ void ASS_Context::UnloadASS()
 void ASS_Context::ReleaseRenderer()
 {
     m_assloaded = false;
+    ResetFrameCache();
     m_fonts_loaded = false;
     m_embedded = nullptr;
     m_track.reset();
