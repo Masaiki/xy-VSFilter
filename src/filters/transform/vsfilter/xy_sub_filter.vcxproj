@@ -79,7 +79,9 @@
     <ClCompile Include="Systray.cpp" />
     <ClCompile Include="VSFilter.cpp" />
     <ClCompile Include="XyOptionsImpl.cpp" />
-    <ClCompile Include="xy_logger.cpp" />
+    <ClCompile Include="xy_logger.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="xy_sub_filter.cpp" />
     <ClCompile Include="xy_sub_filter_dll.cpp" />
   </ItemGroup>

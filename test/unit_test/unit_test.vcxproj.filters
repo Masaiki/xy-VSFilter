@@ -15,6 +15,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\src\filters\transform\vsfilter\xy_logger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="libass_bitmap_test.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

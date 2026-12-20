@@ -188,6 +188,9 @@ Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell
 
 The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
 GoogleTest, UnRAR and VirtualDub from [vcpkg](https://github.com/microsoft/vcpkg).
+The [log4cplus overlay](ports/log4cplus) disables the internal worker pool
+so that unloading a filter does not wait for logging threads under the Windows
+loader lock. Logging from multiple threads remains supported.
 The [UnRAR overlay](ports/unrar) builds the archive API as a static library so
 the filters can read compressed VobSub subtitles without UnRAR.dll.
 The [VirtualDub overlay](ports/virtualdub) builds Kasumi and system from MPC-HC
@@ -217,6 +220,13 @@ takes several minutes. The Release build produces both DLLs in
 `bin\lib_17.0\x64\Release\`. Use
 `-Platform Win32` for 32-bit builds. See the [regression test guide](test/unit_test/README.md)
 and [pixel comparison guide](test/pixel_regression/README.md) for details.
+
+For diagnostic logging, set `ENABLE_XY_LOG` to `1` in
+[vsfilter_config.h](include/vsfilter_config.h) and rebuild. Copy
+[the sample configuration](test/vsfilter.dll.properties) next to the target
+DLL as `<DLL filename>.properties` (for example, `XySubFilter.dll.properties`).
+Set `log4cplus.appender.OUTFILE.File` to a writable path before loading the
+filter. Use synchronous appenders. Logging is disabled by default.
 
 To register a locally built DLL without the install script, run
 `regsvr32.exe "<full path to the DLL>"` from an elevated Command Prompt.
