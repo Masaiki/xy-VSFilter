@@ -70,6 +70,7 @@
     </ClCompile>
     <ClCompile Include="csriapi.cpp" />
     <ClCompile Include="DirectVobSub.cpp" />
+    <ClCompile Include="SubtitleStreams.cpp" />
     <ClCompile Include="DirectVobSubFilter.cpp" />
     <ClCompile Include="DirectVobSubFilterDll.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
@@ -94,6 +95,7 @@
     <ClInclude Include="csri.h" />
     <ClInclude Include="csri_wrapper.h" />
     <ClInclude Include="DirectVobSub.h" />
+    <ClInclude Include="SubtitleStreams.h" />
     <ClInclude Include="DirectVobSubFilter.h" />
     <ClInclude Include="VideoFrame.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
