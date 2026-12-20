@@ -220,7 +220,8 @@ HRESULT HdmvSubtitleProviderImpl::Render( REFERENCE_TIME now, POSITION pos )
     if (hr == S_OK)
     {
         CRect video_rect(CPoint(0,0), m_cur_output_size);
-        m_xy_sub_render_frame = DEBUG_NEW XySubRenderFrameWrapper(mem_subpic, video_rect, video_rect, now, &hr);
+        m_xy_sub_render_frame = DEBUG_NEW XySubRenderFrameWrapper(mem_subpic, video_rect, video_rect,
+            now, m_use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F, &hr);
     }
     else
     {

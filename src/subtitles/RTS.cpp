@@ -1628,7 +1628,7 @@ void CLine::Compact()
 void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
     const CPointCoor2& margin,
     const SharedPtrCClipperPaintMachine &clipper, CPoint p, const CPoint& org, const int time,
-    const int alpha, REFERENCE_TIME rt )
+    const int alpha, REFERENCE_TIME rt, const XySubRenderFrameConfig& config )
 {
     POSITION pos = GetHeadPosition();
     while(pos)
@@ -1679,7 +1679,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                           !(w->m_ktype == 2 && time < w->m_kstart);
 
         SharedPtrOverlayPaintMachine shadow_pm, outline_pm, body_pm;
-        OverlayPaintMachine::CreatePaintMachines(w, shadowPos, outlinePos, bodyPos, org_coor2,
+        OverlayPaintMachine::CreatePaintMachines(w, shadowPos, outlinePos, bodyPos, org_coor2, config.subpixel,
             hasShadow  ? &shadow_pm  : NULL, 
             hasOutline ? &outline_pm : NULL, 
             body_pm);
@@ -1695,11 +1695,11 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             COLORREF shadow = revcolor(w->m_style.get().colors[3]) | (a<<24);
 
             DWORD sw[6] = {shadow, -1};
-            sw[0] = XySubRenderFrameCreater::GetDefaultCreater()->TransColor(sw[0]);
+            sw[0] = config.TransColor(sw[0]);
             const DWORD mod_solid[2] = {sw[0], 0};
             const SharedPtrConstModPaintSource mod_paint =
                 w->m_mod_style && HasVariableModPaint(*w->m_mod_style, 3)
-                ? CreateModPaintSource(*w->m_mod_style, 3, -1, mod_solid, alpha)
+                ? CreateModPaintSource(*w->m_mod_style, 3, -1, mod_solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             if(w->m_style.get().borderStyle == 0)
             {
@@ -1720,11 +1720,11 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             if(alpha > 0) aoutline += MulDiv(alpha, 0xff - w->m_style.get().alpha[2], 0xff);
             COLORREF outline = revcolor(w->m_style.get().colors[2]) | ((0xff-aoutline)<<24);
             DWORD sw[6] = {outline, -1};
-            sw[0] = XySubRenderFrameCreater::GetDefaultCreater()->TransColor(sw[0]);
+            sw[0] = config.TransColor(sw[0]);
             const DWORD mod_solid[2] = {sw[0], 0};
             const SharedPtrConstModPaintSource mod_paint =
                 w->m_mod_style && HasVariableModPaint(*w->m_mod_style, 2)
-                ? CreateModPaintSource(*w->m_mod_style, 2, -1, mod_solid, alpha)
+                ? CreateModPaintSource(*w->m_mod_style, 2, -1, mod_solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             const bool body_has_gradient_alpha =
                 w->m_mod_style && w->m_mod_style->body_gradient_alpha;
@@ -1783,16 +1783,16 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             sw[3] = (int)( (w->m_style.get().outlineWidthX + t*w->m_width)*w->m_target_scale_x ) >> 3;
             sw[4] = sw[2];
             sw[5] = 0x00ffffff;
-            sw[0] = XySubRenderFrameCreater::GetDefaultCreater()->TransColor(sw[0]);
-            sw[2] = XySubRenderFrameCreater::GetDefaultCreater()->TransColor(sw[2]);
-            sw[4] = XySubRenderFrameCreater::GetDefaultCreater()->TransColor(sw[4]);
+            sw[0] = config.TransColor(sw[0]);
+            sw[2] = config.TransColor(sw[2]);
+            sw[4] = config.TransColor(sw[4]);
             const DWORD mod_solid[2] = {sw[0], sw[2]};
             const SharedPtrConstModPaintSource mod_paint =
                 w->m_mod_style
                     && HasVariableModPaint(*w->m_mod_style,
                         mod_primary_layer, mod_secondary_layer)
                 ? CreateModPaintSource(*w->m_mod_style,
-                    mod_primary_layer, mod_secondary_layer, mod_solid, alpha)
+                    mod_primary_layer, mod_secondary_layer, mod_solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             outputItem.body = DrawItem::CreateDrawItem(body_pm, clipRect, clipper,
                     bodyPos.x, bodyPos.y, sw,
@@ -4388,21 +4388,7 @@ STDMETHODIMP_(REFERENCE_TIME) CRenderedTextSubtitle::GetStop(POSITION pos, doubl
 //@start, @stop: -1 if segment not found; @stop may < @start if subIndex exceed uppper bound
 STDMETHODIMP_(VOID) CRenderedTextSubtitle::GetStartStop(POSITION pos, double fps, /*out*/REFERENCE_TIME &start, /*out*/REFERENCE_TIME &stop)
 {
-    if (ActualRenderBackend() != SUBTITLE_RENDER_BACKEND_VSFILTER) {
-#if UINTPTR_MAX < INT64_MAX
-        start = ((REFERENCE_TIME)(DWORD_PTR)pos - 1) * 10000i64;
-        stop = start + 10000i64;
-#else
-        start = (REFERENCE_TIME)(DWORD_PTR)pos - 1;
-        stop = start + 1;
-#endif
-        return;
-    }
-    int iSegment = (int)pos-1;
-    int tempStart, tempEnd;
-    TranslateSegmentStartEnd(iSegment, fps, tempStart, tempEnd);
-    start = tempStart;
-    stop = tempEnd;
+    CSubPicProviderImpl::GetStartStop(pos, fps, start, stop);
 }
 
 STDMETHODIMP_(bool) CRenderedTextSubtitle::IsAnimated(POSITION pos)
@@ -4433,14 +4419,14 @@ bool CSubtitle::HasFixedCoverage() const
     return move.param[0] == move.param[2] && move.param[1] == move.param[3];
 }
 
-SharedPtrOverlay CSubtitle::PolygonCoverage(CPoint p, CPoint origin)
+SharedPtrOverlay CSubtitle::PolygonCoverage(CPoint p, CPoint origin, const SubpixelPositionControler& control)
 {
     auto& polygon = *m_simplePolygon;
     const bool fixed = HasFixedCoverage();
-    const int level = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
+    const int level = control.GetSubpixelLevel();
     if (fixed && polygon.m_subpixelLevel == level) return polygon.m_fixedOverlay;
 
-    auto overlay = OverlayPaintMachine::PaintBody(m_words.GetHead(), p, origin);
+    auto overlay = OverlayPaintMachine::PaintBody(m_words.GetHead(), p, origin, control);
     if (fixed && overlay && overlay->mOverlayWidth <= 64 && overlay->mOverlayHeight <= 64) {
         polygon.m_fixedOverlay = overlay;
         polygon.m_subpixelLevel = level;
@@ -4519,7 +4505,7 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
                 const auto& move = *sub->m_effects[EF_MOVE];
                 const CPoint p(int(m_target_scale_x * move.param[0]) + m_video_rect.left,
                                int(m_target_scale_y * move.param[1]) + m_video_rect.top);
-                sub->PolygonCoverage(p, p);
+                sub->PolygonCoverage(p, p, m_render_settings.subpixel);
             } else if (!sub->m_simplePolygon) {
                 POSITION pos = sub->GetHeadLinePosition();
                 if (!pos) continue;
@@ -4555,9 +4541,10 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         m_active.index = -1;
         return S_FALSE;
     }
-    if (m_active.fps != fps && m_mode == FRAME)
-        m_animatedEntries.clear();
-    if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || fps != m_active.fps)
+    // Only frame-number scripts translate event boundaries using the video FPS.
+    const bool timingChanged = m_mode == FRAME && m_active.fps != fps;
+    if (timingChanged) m_animatedEntries.clear();
+    if (segment != m_active.index || m_entries.GetCount() != m_active.entryCount || timingChanged)
     {
         m_active.index = segment;
         m_active.entryCount = m_entries.GetCount();
@@ -5831,7 +5818,7 @@ namespace
             const int xoff = tile.dst_x - bitmap.x;
             const int yoff = tile.dst_y - bitmap.y;
             const uint32_t argb = (tile.color << 24) ^ (tile.color >> 8) ^ 0xFF000000;
-            const uint32_t color = XySubRenderFrameCreater::TransColor(cfg, argb);
+            const uint32_t color = cfg.TransColor(argb);
             if ((color >> 24) == 0)
                 continue;
 
@@ -5867,7 +5854,7 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
     cache.current.swap(cache.previous);
     auto newFrame = [&](UINT count) {
         cache.current.resize(count);
-        return XySubRenderFrameCreater::NewXySubRenderFrame(cfg, count);
+        return XySubRenderFrame::Create(cfg, count);
     };
     auto allocate = [&](XySubRenderFrame* frame, size_t index, const RECT& rect) {
         auto& slot = cache.current[index];
@@ -5920,7 +5907,7 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
         if (i->w <= 0 || i->h <= 0 || (i->color & 0xFF) == 0xFF)
             continue;
         const uint32_t argb = (i->color << 24) ^ (i->color >> 8) ^ 0xFF000000;
-        const uint32_t color = XySubRenderFrameCreater::TransColor(cfg, argb);
+        const uint32_t color = cfg.TransColor(argb);
         if ((color >> 24) == 0)
             continue;
 
@@ -5955,7 +5942,8 @@ XySubRenderFrame* CompositeLibassImages(ASS_Image* img,
 
 // Animated polygons usually have distinct transforms, so neither the GDI cache
 // nor the shared overlay MRUs are useful here. Only touch this word's geometry.
-SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch)
+SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
+    const SubpixelPositionControler& control)
 {
     auto& path = batch.path;
     if (!CreatePath(&path)) return {};
@@ -5970,7 +5958,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
                                     int(style.outlineWidthY * m_target_scale_y + 0.5), m_mod_compatibility_mode);
 
-    CPoint sub = SubpixelPositionControler::GetGlobalControler().GetSubpixel(p);
+    CPoint sub = control.GetSubpixel(p);
     auto overlay = boost::make_shared<Overlay>();
     if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
     if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur))
@@ -5980,7 +5968,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
                              m_target_scale_x, m_target_scale_y, blurred, m_mod_compatibility_mode))
             overlay = blurred;
     }
-    if (SubpixelPositionControler::GetGlobalControler().UseBilinearShift() && ((p.x | p.y) & 7))
+    if (control.UseBilinearShift() && ((p.x | p.y) & 7))
         overlay.reset(overlay->GetSubpixelVariance(p.x & 7, p.y & 7));
     return overlay;
 }
@@ -6009,7 +5997,7 @@ namespace
     // Preserve script order without constructing and hashing a tree of tiny
     // intersecting bitmaps.
     XySubRenderFrame* DrawDensePolygons(const CSubtitle2List& subs, CRect video,
-                                       const CRect& margin)
+                                       const CRect& margin, const XySubRenderFrameConfig& config)
     {
         std::vector<PolygonLayer> layers;
         layers.reserve(subs.GetCount());
@@ -6046,7 +6034,7 @@ namespace
             const auto& line = *layer.sub;
             if (layer.regular)
             {
-                CRenderedTextSubtitle::RenderOneSubtitle(video.Size(), video.TopLeft(), margin, line, layer.regular.get());
+                CRenderedTextSubtitle::RenderOneSubtitle(video.Size(), video.TopLeft(), margin, line, layer.regular.get(), config);
                 for (POSITION pos = layer.regular->GetHeadPosition(); pos; )
                 {
                     auto& item = layer.regular->GetNext(pos);
@@ -6067,7 +6055,7 @@ namespace
                         continue;
                     }
                 }
-                layer.overlay = line.s->PolygonCoverage(layer.p, layer.origin);
+                layer.overlay = line.s->PolygonCoverage(layer.p, layer.origin, config.subpixel);
             }
         }
         RunPolygonBatches(animated.size(), [&](size_t begin, size_t end) {
@@ -6075,7 +6063,7 @@ namespace
             for (size_t i = begin; i < end; ++i) {
                 auto& layer = *animated[i];
                 layer.overlay = layer.polygon->RasterizePolygon(layer.p, layer.origin,
-                    layer.sub->s->m_polygonAnimation->current, batch);
+                    layer.sub->s->m_polygonAnimation->current, batch, config.subpixel);
             }
         });
         for (auto& layer : layers)
@@ -6087,14 +6075,13 @@ namespace
             layer.dirty = layer.sub->clipRect & CRect(x, y, x + o.mOverlayWidth, y + o.mOverlayHeight);
             bounds |= layer.dirty;
         }
-        auto* creator = XySubRenderFrameCreater::GetDefaultCreater();
-        if (bounds.IsRectEmpty()) return creator->NewXySubRenderFrame(0);
+        if (bounds.IsRectEmpty()) return XySubRenderFrame::Create(config, 0);
         bounds.left &= ~1;
         bounds.top &= ~1;
         bounds.right = (bounds.right + 1) & ~1;
         bounds.bottom = (bounds.bottom + 1) & ~1;
-        auto* frame = creator->NewXySubRenderFrame(1);
-        auto* bitmap = creator->CreateBitmap(bounds);
+        auto* frame = XySubRenderFrame::Create(config, 1);
+        auto* bitmap = XyBitmap::CreateBitmap(bounds, config.bitmap_layout);
         frame->m_bitmaps[0].reset(bitmap);
         // Bands own disjoint scanlines. Preserve script order within each band.
         // Oversubscribe when particles cluster on a few rows, while limiting
@@ -6133,7 +6120,7 @@ namespace
                 auto draw = [&](int index, bool body, bool border) {
                     int a = style.alpha[index];
                     if (line.alpha > 0) a += MulDiv(line.alpha, 255 - a, 255);
-                    DWORD color = creator->TransColor(revcolor(style.colors[index]) | ((255u - a) << 24));
+                    DWORD color = config.TransColor(revcolor(style.colors[index]) | ((255u - a) << 24));
                     Rasterizer::DrawSolid(*bitmap, *layer.overlay, layer.dirty & clip, layer.p, color, body, border);
                 };
                 if (style.outlineWidthX * w.m_target_scale_x >= 0.5 || style.outlineWidthY * w.m_target_scale_y >= 0.5)
@@ -6198,9 +6185,6 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         break;
     }
 
-    XySubRenderFrameCreater *render_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-    render_frame_creater->SetColorSpace(color_space);
-
     PruneEmbeddedEvents(rt / 10000);
 
     if( m_video_rect != CRect(render_video_rect.left*MAX_SUB_PIXEL,
@@ -6232,9 +6216,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 		}
 		// CSRI and libass lay out the script over the whole video and do not
 		// move subtitles into the target's black bars, so they clip to the video.
-		auto xy_sub_render_frame = XySubRenderFrameCreater::NewXySubRenderFrame(
-			render_frame_creater->SnapshotConfig(color_space, video_rect, video_rect), 1);
-		XyBitmap *tmp = render_frame_creater->CreateBitmap(render_video_rect);
+		auto xy_sub_render_frame = XySubRenderFrame::Create(
+			XySubRenderFrameConfig(color_space, video_rect, video_rect, m_render_settings), 1);
+		XyBitmap *tmp = XyBitmap::CreateBitmap(render_video_rect, XyBitmap::PACK);
 		xy_sub_render_frame->m_bitmaps.GetAt(0).reset(tmp);
 		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
 		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
@@ -6262,8 +6246,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 	}
 
     if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) {
-        const XySubRenderFrameConfig cfg = render_frame_creater->SnapshotConfig(
-            color_space, video_rect, video_rect);
+        const XySubRenderFrameConfig cfg(color_space, video_rect, video_rect, m_render_settings);
         ass_set_storage_size(m_ass_context.m_renderer.get(), original_video_size.cx, original_video_size.cy);
         ass_set_frame_size(m_ass_context.m_renderer.get(), render_video_rect.Width(), render_video_rect.Height());
 
@@ -6289,11 +6272,10 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         PrepareUpcoming(ms, fps, std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started).count());
     };
-    const int subpixel = SubpixelPositionControler::GetGlobalControler().GetSubpixelLevel();
-    const auto config = render_frame_creater->SnapshotConfig(color_space, video_rect, subtitle_target_rect);
+    const XySubRenderFrameConfig config(color_space, video_rect, subtitle_target_rect, m_render_settings);
     if (m_active.frame && ms >= m_active.from && ms < m_active.until &&
-        m_active.entryCount == m_entries.GetCount() && m_active.fps == fps &&
-        m_active.subpixel == subpixel && m_active.config == config && !m_direct_render_target) {
+        m_active.entryCount == m_entries.GetCount() && (m_mode == TIME || m_active.fps == fps) &&
+        m_active.config == config && !m_direct_render_target) {
         prepare();
         return m_active.frame.CopyTo(subRenderFrame);
     }
@@ -6331,12 +6313,12 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     XySubRenderFrame *sub_render_frame = nullptr;
     const bool mod = IsVsFilterModMode();
     if (!mod && sub2List.GetCount() >= MinDensePolygons) {
-        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect);
+        sub_render_frame = DrawDensePolygons(sub2List, m_video_rect, margin_rect, config);
     }
     if (!sub_render_frame)
     {
         CompositeDrawItemListList compDrawItemListList;
-        DoRender(m_video_rect.Size(), m_video_rect.TopLeft(), margin_rect, sub2List, &compDrawItemListList);
+        DoRender(m_video_rect.Size(), m_video_rect.TopLeft(), margin_rect, sub2List, &compDrawItemListList, config);
         TRACE_RENDERER_REQUEST("Begin Draw");
         if (m_direct_render_target) {
             CompositeDrawItem::DrawDirect(*m_direct_render_target, compDrawItemListList);
@@ -6345,16 +6327,12 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             return hr;
         }
         // MOD always alpha-blends in draw order. AdditionDraw only supports packed xy frames.
-        CompositeDrawItem::Draw(&sub_render_frame, compDrawItemListList, !mod && color_space != XY_CS_AYUV_PLANAR);
+        CompositeDrawItem::Draw(&sub_render_frame, compDrawItemListList, config, !mod && color_space != XY_CS_AYUV_PLANAR);
     }
     ClearUnCachedSubtitle(sub2List);
-    // Legacy rendering can move unpositioned lines into the target's black bars.
-    sub_render_frame->m_output_rect = config.output_rect;
-    sub_render_frame->m_clip_rect = config.clip_rect;
     (*subRenderFrame = sub_render_frame)->AddRef();
     if (m_active.until > ms) {
         m_active.config = config;
-        m_active.subpixel = subpixel;
         m_active.frame = sub_render_frame;
     }
 
@@ -6369,7 +6347,7 @@ void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size,
     const POINTCoor2& video_org,
     const RECTCoor2& margin_rect, 
     const CSubtitle2List& sub2List, 
-    CompositeDrawItemListList *compDrawItemListList /*output*/)
+    CompositeDrawItemListList *compDrawItemListList /*output*/, const XySubRenderFrameConfig& config)
 {
     std::vector<OverlayPaintMachine*> animated;
     POSITION pos=sub2List.GetHeadPosition();
@@ -6382,7 +6360,7 @@ void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size,
         const auto* anim = sub2.s->m_polygonAnimation.get();
         const auto* polygon = sub2.s->m_simplePolygon;
         const bool rotating = anim && anim->RotationChanged(polygon->m_style.get());
-        RenderOneSubtitle(output_size, video_org, margin_rect, sub2, &compDrawItemList);
+        RenderOneSubtitle(output_size, video_org, margin_rect, sub2, &compDrawItemList, config);
         // Coverage is independent of the eventual bitmap groups and blend order.
         if (rotating) {
             ASSERT(compDrawItemList.GetCount() == 1);
@@ -6402,7 +6380,7 @@ void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size,
 void CRenderedTextSubtitle::RenderOneSubtitle( const SIZECoor2& output_size, 
     const POINTCoor2& video_org, const RECTCoor2& margin_rect, 
     const CSubtitle2& sub2, 
-    CompositeDrawItemList* compDrawItemList /*output*/)
+    CompositeDrawItemList* compDrawItemList /*output*/, const XySubRenderFrameConfig& config)
 {
     CSubtitle   * s        = sub2.s;
     CRect         clipRect = sub2.clipRect;
@@ -6467,9 +6445,9 @@ void CRenderedTextSubtitle::RenderOneSubtitle( const SIZECoor2& output_size,
 
         if (s->m_clipInverse) {
             for (const auto& rect : iclipRect)
-                l->PaintAll(compDrawItemList, rect, margin, clipper, p, org2, time, alpha, sub2.rt);
+                l->PaintAll(compDrawItemList, rect, margin, clipper, p, org2, time, alpha, sub2.rt, config);
         } else {
-            l->PaintAll(compDrawItemList, clipRect, margin, clipper, p, org2, time, alpha, sub2.rt);
+            l->PaintAll(compDrawItemList, clipRect, margin, clipper, p, org2, time, alpha, sub2.rt, config);
         }
         p.y += l->m_ascent + l->m_descent;
     }

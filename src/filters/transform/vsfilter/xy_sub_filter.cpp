@@ -286,7 +286,6 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
         m_xy_int_opt[INT_MAX_CACHE_SIZE_MB] : m_xy_int_opt[INT_AUTO_MAX_CACHE_SIZE_MB];
     max_size = max_size < (SIZE_MAX>>20) ? (max_size<<20) : SIZE_MAX;
     CRenderedTextSubtitle::SetMaxCacheSize(max_size);
-    SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel( static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]) );
 
     m_frd.ThreadStartedEvent.Create(0, FALSE, FALSE, 0);
     m_frd.EndThreadEvent.Create(0, FALSE, FALSE, 0);
@@ -661,6 +660,7 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
         }
         InvalidateSubtitle();
         break;
+    case INT_VSFILTER_COMPACT_RGB_CORRECTION:
     case INT_RGB_OUTPUT_TV_LEVEL:
     case INT_COLOR_SPACE:
     case INT_YUV_RANGE:
@@ -703,8 +703,10 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
         }
         break;
     case INT_SUBPIXEL_POS_LEVEL:
-        SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel( static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(m_xy_int_opt[field]) );
+        if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream))
+            rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[field]);
         m_context_id++;
+        InvalidateSubtitle();
         break;
     case INT_LAYOUT_SIZE_OPT:
         m_context_id++;
@@ -1707,7 +1709,7 @@ void XySubFilter::SetYuvMatrix()
     CAutoLock cAutolock(&m_csFilter);
     CAutoLock cAutoLock(&m_csProviderFields);
     m_xy_str_opt[STRING_YUV_MATRIX] = L"None";
-    if (dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream)!=NULL) {
+    if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream)) {
         ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
         ColorConvTable::YuvRangeType  yuv_range  = ColorConvTable::RANGE_TV;
         if ( m_xy_int_opt[INT_COLOR_SPACE]==DirectVobSubImpl::YuvMatrix_AUTO )
@@ -1798,23 +1800,16 @@ void XySubFilter::SetYuvMatrix()
             }
         }
 
-        ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
-        XySubRenderFrameCreater * sub_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-
-        if ( m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION]==RGB_CORRECTION_ALWAYS ||
-            (m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION]==RGB_CORRECTION_AUTO &&
-            m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX].CompareNoCase(L"TV.709")==0 &&
-            yuv_matrix==ColorConvTable::BT601 && yuv_range==ColorConvTable::RANGE_TV ))
-        {
-            sub_frame_creater->SetVsfilterCompactRgbCorrection(true);
-            m_xy_str_opt[STRING_YUV_MATRIX] = L"None";
+        rts->m_render_settings.matrix = yuv_matrix;
+        rts->m_render_settings.range = yuv_range;
+        rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
+        const int correction = m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION];
+        rts->m_render_settings.compact_correction = correction == RGB_CORRECTION_ALWAYS ||
+            (correction == RGB_CORRECTION_AUTO &&
+             m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX].CompareNoCase(L"TV.709") == 0 &&
+             yuv_matrix == ColorConvTable::BT601 && yuv_range == ColorConvTable::RANGE_TV);
+        if (rts->m_render_settings.compact_correction || m_video_yuv_matrix_decided_by_sub == ColorConvTable::NONE)
             return;
-        }
-        else if (m_video_yuv_matrix_decided_by_sub==ColorConvTable::NONE)
-        {
-            m_xy_str_opt[STRING_YUV_MATRIX] = L"None";
-            return;
-        }
 
         if (yuv_range==ColorConvTable::RANGE_TV) {
             m_xy_str_opt[STRING_YUV_MATRIX] = L"TV";
@@ -1841,7 +1836,6 @@ void XySubFilter::SetYuvMatrix()
             m_xy_str_opt[STRING_YUV_MATRIX] = L"None";
             return;
         }
-        sub_frame_creater->SetVsfilterCompactRgbCorrection(false);
     }
     else if (dynamic_cast<HdmvSubtitleProvider*>(m_curSubStream)!=NULL
         || dynamic_cast<SupFileSubtitleProvider*>(m_curSubStream)!=NULL)
@@ -1918,31 +1912,12 @@ void XySubFilter::SetRgbOutputLevel()
     CAutoLock cAutolock(&m_csFilter);
     CAutoLock cAutoLock(&m_csProviderFields);
 
-    XySubRenderFrameCreater * sub_frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
-    if (dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream)!=NULL)
+    if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(m_curSubStream))
     {
-        if (m_xy_int_opt[INT_RGB_OUTPUT_TV_LEVEL]==RGB_OUTPUT_LEVEL_AUTO)
-        {
-            if (m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]==PREFERED_TV)
-            {
-                sub_frame_creater->SetRgbOutputTvLevel(true);
-            }
-            else
-            {
-                sub_frame_creater->SetRgbOutputTvLevel(false);
-            }
-        }
-        else if (m_xy_int_opt[INT_RGB_OUTPUT_TV_LEVEL]==RGB_OUTPUT_LEVEL_FORCE_TV)
-        {
-            sub_frame_creater->SetRgbOutputTvLevel(true);
-        }
-        else
-        {
-            sub_frame_creater->SetRgbOutputTvLevel(false);
-        }
-
-        m_xy_str_opt[STRING_OUTPUT_LEVELS] = sub_frame_creater->GetRgbOutputTvLevel() ? 
-            L"TV" : L"PC";
+        const int level = m_xy_int_opt[INT_RGB_OUTPUT_TV_LEVEL];
+        rts->m_render_settings.tv_level = level == RGB_OUTPUT_LEVEL_FORCE_TV ||
+            (level == RGB_OUTPUT_LEVEL_AUTO && m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS] == PREFERED_TV);
+        m_xy_str_opt[STRING_OUTPUT_LEVELS] = rts->m_render_settings.tv_level ? L"TV" : L"PC";
     }
     else if (dynamic_cast<HdmvSubtitleProvider*>(m_curSubStream)!=NULL
         || dynamic_cast<SupFileSubtitleProvider*>(m_curSubStream)!=NULL)
@@ -2122,8 +2097,7 @@ void XySubFilter::UpdateSubtitle(bool fApplyDefStyle/*= true*/)
     SetSubtitle(pSubStream, fApplyDefStyle);
     XY_LOG_INFO("SelectedSubtitle:"<<m_xy_int_opt[INT_SELECTED_LANGUAGE]
     <<" YuvMatrix:"<<m_xy_str_opt[STRING_YUV_MATRIX].GetString()
-    <<" outputLevels:"<<m_xy_str_opt[STRING_OUTPUT_LEVELS].GetString()
-    <<" TextSubRendererVSFilterCompactRGBCorrection:"<<XySubRenderFrameCreater::GetDefaultCreater()->GetVsfilterCompactRgbCorrection());
+    <<" outputLevels:"<<m_xy_str_opt[STRING_OUTPUT_LEVELS].GetString());
 }
 
 void XySubFilter::SetSubtitle( ISubStream* pSubStream, bool fApplyDefStyle /*= true*/ )

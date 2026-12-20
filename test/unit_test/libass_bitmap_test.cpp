@@ -254,10 +254,10 @@ namespace
                 canvas.bytes[i] = 0xFF;
         }
 
-        XySubRenderFrameCreater *frame_creater = XySubRenderFrameCreater::GetDefaultCreater();
+        const XySubRenderFrameConfig config(color_space, kFrameRect, kFrameRect);
         for (ASS_Image *image = images; image; image = image->next) {
             const DWORD argb = (image->color << 24) ^ (image->color >> 8) ^ 0xFF000000;
-            const DWORD color = frame_creater->TransColor(argb);
+            const DWORD color = config.TransColor(argb);
             const BYTE color_a = static_cast<BYTE>(color >> 24);
 
             for (int y = 0; y < image->h; ++y) {
@@ -350,7 +350,7 @@ namespace
 TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
 {
     const CRect full(0, 0, 3840, 2160);
-    const auto cfg = XySubRenderFrameCreater::GetDefaultCreater()->SnapshotConfig(XY_CS_ARGB, full, full);
+    const XySubRenderFrameConfig cfg(XY_CS_ARGB, full, full);
     BYTE mask[4] = {255, 255, 255, 255};
     ASS_Image first = {};
     first.w = first.h = first.stride = 2;
@@ -377,8 +377,7 @@ TEST_F(LibassBitmapTest, CanvasesReleaseOversizedBuffersAfterDenseScene)
 TEST_F(LibassBitmapTest, ReusedCanvasClearsTransparentSimdAndScalarPixels)
 {
     for (auto space : {XY_CS_ARGB, XY_CS_ARGB_F}) {
-        auto creator = XySubRenderFrameCreater::GetDefaultCreater();
-        const auto cfg = creator->SnapshotConfig(space, kFrameRect, kFrameRect);
+        const XySubRenderFrameConfig cfg(space, kFrameRect, kFrameRect);
         AssBitmapCache cache;
         BYTE coverage[44];
         ASS_Image tile = {};
@@ -808,6 +807,117 @@ TEST_F(LibassBitmapTest, CodecHeaderEventsSurviveSwitchButNotNewSegment)
     subtitle_->ReceiveAssPacket({"42,0,Default,,0,0,0,,New segment", 60000000, 70000000});
     ASSERT_EQ(1, subtitle_->m_ass_context.m_track->n_events);
     EXPECT_STREQ("New segment", subtitle_->m_ass_context.m_track->events[0].Text);
+}
+
+TEST_F(LibassBitmapTest, LegacyIntervalUsesDirectShowTimeForBothTimeBases)
+{
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    for (auto mode : {TIME, FRAME}) {
+        if (mode == FRAME) subtitle_->ConvertToFrameBased(kFps);
+        const auto pos = subtitle_->GetStartPosition(15000000, kFps);
+        ASSERT_TRUE(pos != nullptr);
+        REFERENCE_TIME start, stop;
+        subtitle_->GetStartStop(pos, kFps, start, stop);
+        EXPECT_EQ(10000000LL, start);
+        EXPECT_EQ(20000000LL, stop);
+        EXPECT_EQ(subtitle_->GetStart(pos, kFps), start);
+        EXPECT_EQ(subtitle_->GetStop(pos, kFps), stop);
+    }
+}
+
+TEST_F(LibassBitmapTest, OnlyFrameNumberScriptsInvalidateStaticFramesOnFpsChanges)
+{
+    subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    auto render = [&](double fps) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, subtitle_->RenderEx(&frame, MSP_RGBA, kFrameRect, kFrameRect,
+            kFrameSize, 5000000, fps));
+        return frame;
+    };
+    auto first = render(10000000.0 / 417083);
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_EQ(first.p, render(10000000.0 / 417084).p);
+    subtitle_->ConvertToFrameBased(25);
+    auto at25 = render(25);
+    auto at60 = render(60);
+    ASSERT_TRUE(at25 != nullptr);
+    ASSERT_TRUE(at60 != nullptr);
+    EXPECT_NE(FlattenFrame(at25).bytes, FlattenFrame(at60).bytes);
+}
+
+TEST_F(LibassBitmapTest, YuvConversionIsLocalToEachRendererAndPartOfFrameReuse)
+{
+    CCritSec otherLock;
+    CRenderedTextSubtitle other(&otherLock);
+    std::vector<BYTE> script(kBitmapTestAss, kBitmapTestAss + strlen(kBitmapTestAss));
+    ASSERT_TRUE(other.Open(script.data(), static_cast<int>(script.size()),
+                           DEFAULT_CHARSET, L"CSRI memory subtitles"));
+    auto render = [](CRenderedTextSubtitle& renderer, int type) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, type, kFrameRect, kFrameRect,
+            kFrameSize, 5000000, kFps));
+        return frame;
+    };
+    for (auto backend : {SUBTITLE_RENDER_BACKEND_LIBASS, SUBTITLE_RENDER_BACKEND_VSFILTER}) {
+        subtitle_->SetRenderBackend(backend);
+        other.SetRenderBackend(backend);
+        for (int type : {MSP_AYUV, MSP_XY_AUYV, MSP_AYUV_PLANAR}) {
+            subtitle_->m_render_settings.matrix = ColorConvTable::BT601;
+            subtitle_->m_render_settings.range = ColorConvTable::RANGE_TV;
+            other.m_render_settings.matrix = ColorConvTable::BT709;
+            other.m_render_settings.range = ColorConvTable::RANGE_PC;
+            auto first = render(*subtitle_, type);
+            ASSERT_TRUE(first != nullptr);
+            const auto pixels = FlattenFrame(first).bytes;
+            auto second = render(other, type);
+            ASSERT_TRUE(second != nullptr);
+            EXPECT_NE(pixels, FlattenFrame(second).bytes);
+            EXPECT_EQ(first.p, render(*subtitle_, type).p);
+            subtitle_->m_render_settings = other.m_render_settings;
+            auto changed = render(*subtitle_, type);
+            ASSERT_TRUE(changed != nullptr);
+            EXPECT_NE(first.p, changed.p);
+            EXPECT_EQ(FlattenFrame(second).bytes, FlattenFrame(changed).bytes);
+            EXPECT_EQ(pixels, FlattenFrame(first).bytes);
+        }
+    }
+}
+
+TEST(LegacyFrameTest, SubpixelModesDoNotShareBitmapIdentity)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle a(&lock), b(&lock);
+    for (auto* renderer : {&a, &b}) {
+        renderer->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        renderer->m_dstScreenSize = kFrameSize;
+        renderer->CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer->Add(L"{\\an7\\move(20,30,21,31,0,1000)\\bord0\\shad0\\p1}m 0 0 l 32 0 32 32 0 32",
+                      true, 0, 1000);
+        renderer->Sort();
+    }
+    auto render = [](CRenderedTextSubtitle& renderer) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, kFrameRect, kFrameRect,
+            kFrameSize, 5000000, kFps));
+        return frame;
+    };
+    a.m_render_settings.subpixel.SetSubpixelLevel(SubpixelPositionControler::NONE);
+    b.m_render_settings.subpixel.SetSubpixelLevel(SubpixelPositionControler::EIGHT_X_EIGHT);
+    auto coarse = render(a);
+    auto fine = render(b);
+    ASSERT_TRUE(coarse != nullptr && fine != nullptr);
+    const auto coarsePixels = FlattenFrame(coarse).bytes;
+    const auto finePixels = FlattenFrame(fine).bytes;
+    EXPECT_NE(coarsePixels, finePixels);
+    a.m_render_settings.subpixel = b.m_render_settings.subpixel;
+    auto updated = render(a);
+    ASSERT_TRUE(updated != nullptr);
+    EXPECT_EQ(finePixels, FlattenFrame(updated).bytes);
+    EXPECT_EQ(coarsePixels, FlattenFrame(coarse).bytes);
+    ULONGLONG coarseId = 0, updatedId = 0;
+    ASSERT_EQ(S_OK, coarse->GetBitmap(0, &coarseId, nullptr, nullptr, nullptr, nullptr));
+    ASSERT_EQ(S_OK, updated->GetBitmap(0, &updatedId, nullptr, nullptr, nullptr, nullptr));
+    EXPECT_NE(coarseId, updatedId);
 }
 
 TEST_F(LibassBitmapTest, CombineBitmapsOptionHasSingleAndMultiBitmapModes)
