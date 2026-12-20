@@ -2,6 +2,7 @@
 
 #include <atlsync.h>
 #include "DirectVobSub.h"
+#include "SubtitleStreams.h"
 #include "SubRenderIntf.h"
 #include "SubRenderOptionsImpl.h"
 
@@ -49,7 +50,6 @@ public:
     // XyOptionsImpl
     virtual HRESULT OnOptionChanged(unsigned field);
     virtual HRESULT DoGetField(unsigned field, void *value);
-    void UpdateLibassRenderOptions();
 
     // IXyOptions
     STDMETHODIMP XyGetString   (unsigned field, LPWSTR   *value, int *chars);
@@ -85,8 +85,7 @@ private:
     void SetRgbOutputLevel();
     bool Open();
 
-    void UpdateSubtitle(bool fApplyDefStyle = true);
-    void SetSubtitle(ISubStream* pSubStream, bool fApplyDefStyle = true);
+    void UpdateSubtitle();
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
 
     HRESULT UpdateParamFromConsumer(bool getNameAndVersion=false);
@@ -100,7 +99,6 @@ private:
     HRESULT CheckInputType(const CMediaType* pmt);
 
     HRESULT GetIsEmbeddedSubStream(int iSelected, bool *fIsEmbedded);
-    HRESULT GetSubStreamName(int iSelected, WCHAR** ppName);
 
     bool LoadExternalSubtitle(IFilterGraph* pGraph);
 
@@ -112,7 +110,6 @@ private:
     void ConnectPotPlayerSubtitlePins();
     void ConnectPotPlayerSubtitlePin(IPin* output);
 
-    void UpdateLanguageCount();
     SubtitleRenderBackend GetActualSubtitleRenderBackend();
 
     CStringW DumpProviderInfo();
@@ -131,12 +128,7 @@ private:
     void SetupFRD(CStringArray& paths, CAtlArray<HANDLE>& handles);
     DWORD ThreadProc();
 private:
-    ColorConvTable::YuvMatrixType m_video_yuv_matrix_decided_by_sub;
-    ColorConvTable::YuvRangeType m_video_yuv_range_decided_by_sub;
-
-    ISubStream *m_curSubStream;
-    CInterfaceList<ISubStream> m_pSubStreams;
-    CAtlList<bool> m_fIsSubStreamEmbeded;
+    SubtitleStreams m_streams;
 
     ULONGLONG m_consumerLastId;
 
@@ -151,7 +143,7 @@ private:
 
     CComPtr<IXySubRenderProvider> m_sub_provider;
 
-    CAtlArray<SubtitleInputPin2*> m_pSubtitleInputPin;
+    CAtlArray<CSubtitleInputPin*> m_pSubtitleInputPin;
 
     // don't set the "hide subtitles" stream until we are finished with loading
     bool m_fLoading;
@@ -170,7 +162,6 @@ private:
     // subtitles are timed in media time, so remember the segment to map back.
     REFERENCE_TIME m_segment_start;
     double m_playback_rate;
-    bool m_external_subtitle;
     REFERENCE_TIME m_paused_stream_time;
 
     bool m_workaround_mpc_hc;//enable workaround for MPC-HC to prevent be removed from the graph
