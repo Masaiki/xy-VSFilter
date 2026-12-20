@@ -204,7 +204,8 @@ HRESULT XySubRenderProviderWrapper::Render( REFERENCE_TIME now, POSITION pos, do
     if (hr == S_OK)
     {
         CRect video_rect(CPoint(0,0), m_original_video_size);
-        m_xy_sub_render_frame = DEBUG_NEW XySubRenderFrameWrapper(mem_subpic, video_rect, video_rect, now, &hr);
+        m_xy_sub_render_frame = DEBUG_NEW XySubRenderFrameWrapper(mem_subpic, video_rect, video_rect,
+            now, m_use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F, &hr);
     }
     else
     {
@@ -254,10 +255,6 @@ XySubRenderProviderWrapper2::XySubRenderProviderWrapper2( ISubPicProviderEx2 *pr
     , m_provider(provider)
     , m_consumer(NULL)
     , m_start(0), m_stop(0)
-    , m_fps(0)
-    , m_max_bitmap_count2(0)
-    , m_use_dst_alpha(0)
-    , m_render_to_original_video_size(0)
 {
     HRESULT hr = NOERROR;
     if (!provider)
@@ -311,7 +308,10 @@ HRESULT XySubRenderProviderWrapper2::Params::Read(IXyOptions* consumer)
     hr = consumer->XyGetInt(DirectVobSubXyOptions::INT_MAX_BITMAP_COUNT2, &max_bitmap_count);
     if (FAILED(hr)) return hr;
     hr = consumer->XyGetBool(DirectVobSubXyOptions::BOOL_SUB_FRAME_USE_DST_ALPHA, &use_dst_alpha);
+    if (FAILED(hr)) return hr;
+    bool render_to_original_video_size = false;
     hr = consumer->XyGetBool(DirectVobSubXyOptions::BOOL_RENDER_TO_ORIGINAL_VIDEO_SIZE, &render_to_original_video_size);
+    if (FAILED(hr)) return hr;
 
     if (render_to_original_video_size)
     {
@@ -329,77 +329,55 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
     Params params;
     HRESULT hr = params.Read(m_consumer);
     if (FAILED(hr)) return hr;
-    m_fps = params.fps;
-    m_max_bitmap_count2 = params.max_bitmap_count;
-    m_render_to_original_video_size = params.render_to_original_video_size;
-    bool should_invalidate = false;
-    bool should_invalidate_allocator = false;
-    if (m_original_video_size!=params.original_video_size
-        || m_use_dst_alpha!=params.use_dst_alpha
-        || m_output_rect!=params.output_rect
-        || m_subtitle_target_rect!=params.subtitle_target_rect)
-    {
-        should_invalidate = true;
-        should_invalidate_allocator = (m_subtitle_target_rect!=params.subtitle_target_rect)==TRUE;
-
-        m_original_video_size  = params.original_video_size;
-        m_use_dst_alpha        = params.use_dst_alpha;
-        m_output_rect          = params.output_rect;
-        m_subtitle_target_rect = params.subtitle_target_rect;
-    }
-
-    if (m_xy_sub_render_frame)
-    {
-        int count = 0;
-        hr = m_xy_sub_render_frame->GetBitmapCount(&count);
-        should_invalidate |= (count>m_max_bitmap_count2);
-    }
-    if (should_invalidate)
-    {
-        XY_LOG_INFO("Output rects or max_bitmap_count or alpha type changed.");
-        Invalidate();
-    }
-    if (should_invalidate_allocator)
-    {
-        CSize max_size(m_subtitle_target_rect.right, m_subtitle_target_rect.bottom);
-
-        m_allocator = DEBUG_NEW CPooledSubPicAllocator(MSP_RGB32, max_size,2);
-        ASSERT(m_allocator);
-
-        m_allocator->SetCurSize(max_size);
-        m_allocator->SetCurVidRect(CRect(CPoint(0,0),max_size));
+    if (m_xy_sub_render_frame && m_params == params && m_start <= now && now < m_stop) {
+        m_xy_sub_render_frame.CopyTo(subRenderFrame);
+        return S_FALSE;
     }
 
     POSITION pos = m_provider->GetStartPosition(now, params.fps);
-    if (!pos)
-    {
-        XY_LOG_TRACE("No subtitles at "<<XY_LOG_VAR_2_STR(now));
-        return S_FALSE;
+    if (!pos) return S_FALSE;
+    REFERENCE_TIME start, stop;
+    m_provider->GetStartStop(pos, params.fps, start, stop);
+    if (now < start || now >= stop) return S_FALSE;
+
+    hr = m_provider->Lock();
+    if (FAILED(hr)) return hr;
+    CComQIPtr<ISubPicProviderEx3> provider3 = m_provider;
+    if (provider3)
+        hr = provider3->SetMaxBitmapCount(params.max_bitmap_count);
+
+    CComPtr<IXySubRenderFrame> frame;
+    if (SUCCEEDED(hr)) {
+        const int format = params.use_dst_alpha ? MSP_RGBA : MSP_RGBA_F;
+        hr = m_provider->RenderEx(&frame, format, params.output_rect, params.subtitle_target_rect,
+                                  params.original_video_size, now, params.fps);
     }
-    REFERENCE_TIME start = m_provider->GetStart(pos, params.fps);
-    REFERENCE_TIME stop = m_provider->GetStop(pos, params.fps); //fixme: have to get start stop twice
-    if (!(start <= now && now < stop))
-    {
-        XY_LOG_TRACE("No subtitles at "<<XY_LOG_VAR_2_STR(now));
-        return S_FALSE;
+    // Legacy discovers animation while parsing the active segment.
+    if (frame && m_provider->IsAnimated(pos)) {
+        start = now;
+        stop = now + 1;
+    }
+    m_provider->Unlock();
+    if (FAILED(hr) || !frame) return hr;
+
+    int count = 0;
+    hr = frame->GetBitmapCount(&count);
+    if (FAILED(hr)) return hr;
+    if (count > params.max_bitmap_count) {
+        hr = CombineBitmaps(frame, params, count);
+        if (FAILED(hr)) return hr;
     }
 
-    hr = Render( now, pos );
-    if (FAILED(hr))
-    {
-        return hr;
-    }
-    if (m_xy_sub_render_frame)
-    {
-        *subRenderFrame = m_xy_sub_render_frame;
-        (*subRenderFrame)->AddRef();
-    }
-    return hr;
+    m_params = params;
+    m_start = start;
+    m_stop = stop;
+    m_xy_sub_render_frame = frame;
+    return frame.CopyTo(subRenderFrame);
 }
 
 STDMETHODIMP XySubRenderProviderWrapper2::Invalidate( REFERENCE_TIME rtInvalidate /*= -1*/ )
 {
-    if (m_start>=rtInvalidate)
+    if (rtInvalidate == -1 || m_start >= rtInvalidate)
     {
         m_xy_sub_render_frame = NULL;
         m_start = m_stop = 0;
@@ -409,132 +387,46 @@ STDMETHODIMP XySubRenderProviderWrapper2::Invalidate( REFERENCE_TIME rtInvalidat
         m_stop = rtInvalidate;
     }
 
-
     return S_OK;
 }
 
-HRESULT XySubRenderProviderWrapper2::Render( REFERENCE_TIME now, POSITION pos )
+// Legacy groups are disjoint. Allocate only their visible union and leave the
+// gaps transparent in the alpha convention requested by the consumer.
+HRESULT XySubRenderProviderWrapper2::CombineBitmaps(CComPtr<IXySubRenderFrame>& frame,
+    const Params& params, int count)
 {
-    if(m_start <= now && now < m_stop && m_xy_sub_render_frame)
-    {
-        return S_FALSE;
+    CRect bounds(0, 0, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        CPoint pos;
+        CSize size;
+        HRESULT hr = frame->GetBitmap(i, nullptr, &pos, &size, nullptr, nullptr);
+        if (FAILED(hr)) return hr;
+        bounds |= CRect(pos, size) & params.subtitle_target_rect;
     }
 
-    m_xy_sub_render_frame = NULL;
-    HRESULT hr = E_FAIL;
-
-    if(FAILED(m_provider->Lock())) {
-        return hr;
-    }
-
-    int spd_type = m_use_dst_alpha ? MSP_RGBA : MSP_RGBA_F;
-    CComQIPtr<ISubPicProviderEx3> provider3 = m_provider;
-    if (provider3)
-        provider3->SetMaxBitmapCount(m_max_bitmap_count2);
-    hr = m_provider->RenderEx(&m_xy_sub_render_frame, spd_type, 
-        m_output_rect, m_subtitle_target_rect,
-        m_original_video_size, now, m_fps);
-    ASSERT(SUCCEEDED(hr));
-
-    bool should_combine = false;
-    if (m_xy_sub_render_frame)
-    {
-        int count = 0;
-        hr = m_xy_sub_render_frame->GetBitmapCount(&count);
-        ASSERT(SUCCEEDED(hr));
-        should_combine = count > m_max_bitmap_count2;
-    }
-    if (should_combine)
-    {
-        hr = CombineBitmap(now);
-        ASSERT(SUCCEEDED(hr));
-        TRACE_RENDERER_REQUEST("Finished combine bitmap");
-    }
-
-    if (!m_provider->IsAnimated(pos))
-    {
-        m_start = m_provider->GetStart(pos, m_fps);
-        m_stop = m_provider->GetStop(pos, m_fps);
-    }
-    else
-    {
-        m_start = now;
-        m_stop = now+1;
-    }
-    XY_LOG_TRACE(XY_LOG_VAR_2_STR(m_start)<<XY_LOG_VAR_2_STR(m_stop));
-
-    m_provider->Unlock();
-    return hr;
-}
-
-HRESULT XySubRenderProviderWrapper2::CombineBitmap(REFERENCE_TIME now)
-{
-    static int s_combined_bitmap_id = 0x10000000;//fixme: important! Uncombined bitmap id MUST < 0x10000000.
-
-    XY_LOG_TRACE(now);
-    HRESULT hr = NOERROR;
-    if (m_xy_sub_render_frame)
-    {
-        m_subpic = NULL;
-        hr = m_allocator->AllocDynamicEx(&m_subpic);
-        if(FAILED(hr) || !m_subpic) {
-            XY_LOG_FATAL("Failed to allocate subpic. "<<XY_LOG_VAR_2_STR(hr));
-            return hr;
-        }
-
-        int count = 0;
-        hr = m_xy_sub_render_frame->GetBitmapCount(&count);
-        ASSERT(SUCCEEDED(hr));
-        if (count==1)
-        {
-            return S_OK;
-        }
-        SubPicDesc spd;
-        hr = m_subpic->Lock(spd);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to lock spd. "<<XY_LOG_VAR_2_STR(hr));
-            return hr;
-        }
-        DWORD color = 0x00000000;
-        hr = m_subpic->ClearDirtyRect(color);
-        if(FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to clear dirty rect. "<<XY_LOG_VAR_2_STR(hr));
-            return hr;
-        }
-        CRect dirty_rect;
-        for (int i=0;i<count;i++)
-        {
-            POINT pos;
-            SIZE size;
+    const auto space = params.use_dst_alpha ? XY_CS_ARGB : XY_CS_ARGB_F;
+    const XySubRenderFrameConfig config(space, params.output_rect, params.subtitle_target_rect);
+    CComPtr<XySubRenderFrame> combined = XySubRenderFrame::Create(config, bounds.IsRectEmpty() ? 0 : 1);
+    if (!bounds.IsRectEmpty()) {
+        auto& bitmap = combined->m_bitmaps[0];
+        bitmap.reset(XyBitmap::CreateBitmap(bounds - params.output_rect.TopLeft(), XyBitmap::PACK, params.use_dst_alpha));
+        for (int i = 0; i < count; ++i) {
+            CPoint pos;
+            CSize size;
             LPCVOID pixels;
             int pitch;
-            hr = m_xy_sub_render_frame->GetBitmap(i, NULL, &pos, &size, &pixels, &pitch );
-            if (FAILED(hr))
-            {
-                XY_LOG_ERROR("Failed to get bitmap. "<<XY_LOG_VAR_2_STR(hr));
-                return hr;
-            }
-            ASSERT(SUCCEEDED(hr));
-            dirty_rect |= CRect(pos, size);
-            XyBitmap::BltPack(spd, pos, size, pixels, pitch);
+            HRESULT hr = frame->GetBitmap(i, nullptr, &pos, &size, &pixels, &pitch);
+            if (FAILED(hr)) return hr;
+            const CRect visible = CRect(pos, size) & bounds;
+            if (visible.IsRectEmpty()) continue;
+            const BYTE* src = static_cast<const BYTE*>(pixels)
+                + (visible.top - pos.y) * pitch + (visible.left - pos.x) * 4;
+            BYTE* dst = bitmap->plans[0] + (visible.top - bounds.top) * bitmap->pitch
+                + (visible.left - bounds.left) * 4;
+            for (int y = 0; y < visible.Height(); ++y)
+                memcpy(dst + y * bitmap->pitch, src + y * pitch, visible.Width() * 4);
         }
-        dirty_rect &= m_subtitle_target_rect;
-        hr = m_subpic->Unlock(&dirty_rect);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to unlock. "<<XY_LOG_VAR_2_STR(dirty_rect)<<XY_LOG_VAR_2_STR(hr));
-            return hr;
-        }
-        hr = m_subpic->GetDirtyRect(&dirty_rect);
-        ASSERT(SUCCEEDED(hr));
-        CMemSubPic * mem_subpic = dynamic_cast<CMemSubPic*>((ISubPicEx *)m_subpic);
-        ASSERT(mem_subpic);
-
-        m_xy_sub_render_frame = DEBUG_NEW XySubRenderFrameWrapper(mem_subpic, m_output_rect, m_subtitle_target_rect
-            , s_combined_bitmap_id++, &hr);
-        return hr;
     }
-    return hr;
+    frame = combined;
+    return S_OK;
 }

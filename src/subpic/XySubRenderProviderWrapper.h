@@ -41,10 +41,15 @@ public:
         CRect output_rect, subtitle_target_rect;
         CSize original_video_size;
         bool use_dst_alpha = false;
-        bool render_to_original_video_size = false;
         double fps;
         int max_bitmap_count;
         HRESULT Read(IXyOptions* consumer);
+        bool operator==(const Params& other) const
+        {
+            return output_rect == other.output_rect && subtitle_target_rect == other.subtitle_target_rect &&
+                original_video_size == other.original_video_size && use_dst_alpha == other.use_dst_alpha &&
+                fps == other.fps && max_bitmap_count == other.max_bitmap_count;
+        }
     };
 
     XySubRenderProviderWrapper2( ISubPicProviderEx2 *provider, HRESULT* phr/*=NULL*/ );
@@ -59,21 +64,11 @@ public:
     STDMETHODIMP Invalidate(REFERENCE_TIME rtInvalidate = -1);
 
 private:
-    HRESULT Render( REFERENCE_TIME now, POSITION pos );
-    HRESULT CombineBitmap(REFERENCE_TIME now);
-private:
+    static HRESULT CombineBitmaps(CComPtr<IXySubRenderFrame>& frame, const Params& params, int count);
+
     IXyOptions *m_consumer;
     CComPtr<ISubPicProviderEx2> m_provider;
     CComPtr<IXySubRenderFrame> m_xy_sub_render_frame;
     REFERENCE_TIME m_start, m_stop;
-    CRect m_output_rect, m_subtitle_target_rect;
-    CSize m_original_video_size;
-    bool m_use_dst_alpha;
-    bool m_render_to_original_video_size;
-
-    double m_fps;
-
-    int m_max_bitmap_count2;
-    CComPtr<ISubPicExAllocator> m_allocator;
-    CComPtr<ISubPicEx> m_subpic;
+    Params m_params{};
 };

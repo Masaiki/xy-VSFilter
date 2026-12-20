@@ -609,7 +609,7 @@ bool ModPaintSource::operator==(const ModPaintSource& rhs) const
     if (this == &rhs) {
         return true;
     }
-    if (m_hash != rhs.m_hash || m_layer_count != rhs.m_layer_count) {
+    if (m_hash != rhs.m_hash || m_layer_count != rhs.m_layer_count || !(m_config == rhs.m_config)) {
         return false;
     }
     for (int i = 0; i < m_layer_count; ++i) {
@@ -702,7 +702,7 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
             | (static_cast<DWORD>(rgba[0]) << 16)
             | (static_cast<DWORD>(rgba[1]) << 8)
             | rgba[2];
-        return XySubRenderFrameCreater::GetDefaultCreater()->TransColor(argb);
+        return m_config.TransColor(argb);
     }
 
     return paint.solid_color;
@@ -725,13 +725,15 @@ bool HasVariableModPaint(const ModStyleState& state, int first_layer, int second
 }
 
 SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
-    int first_layer, int second_layer, const DWORD* solid_colors, int fade_alpha)
+    int first_layer, int second_layer, const DWORD* solid_colors, int fade_alpha,
+    const XySubRenderFrameConfig& config)
 {
     if (!solid_colors || !HasVariableModPaint(state, first_layer, second_layer)) {
         return SharedPtrConstModPaintSource();
     }
 
     boost::shared_ptr<ModPaintSource> result(DEBUG_NEW ModPaintSource());
+    result->m_config = config;
     const int source_layers[2] = {first_layer, second_layer};
     result->m_layer_count = second_layer >= 0 ? 2 : 1;
     for (int source_index = 0; source_index < result->m_layer_count; ++source_index) {
@@ -744,8 +746,7 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
         if (input.mode == MOD_PAINT_GRADIENT) {
             for (int corner = 0; corner < 4; ++corner) {
                 const DWORD argb = ReverseColor(input.colors[corner]);
-                output.colors[corner] =
-                    XySubRenderFrameCreater::GetDefaultCreater()->TransColor(argb);
+                output.colors[corner] = config.TransColor(argb);
                 output.gradient_alpha[corner] = input.alpha[corner];
             }
             output.gradient_fade_alpha = static_cast<BYTE>(fade_alpha);

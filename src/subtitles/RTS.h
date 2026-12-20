@@ -107,7 +107,8 @@ public:
         ScanLineData::Scratch scratch;
         SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
     };
-    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch);
+    SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
+        const SubpixelPositionControler& control);
     void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
     bool PaintFromPathData         (const CPointCoor2& psub, const CPointCoor2& trans_org, const PathData& path_data, const OverlayKey& key, SharedPtrOverlay* overlay );
@@ -297,7 +298,8 @@ public:
     void PaintAll(CompositeDrawItemList* output, const CRectCoor2& clipRect,
         const CPointCoor2& margin,
         const SharedPtrCClipperPaintMachine &clipper,
-        CPoint p, const CPoint& org, const int time, const int alpha, REFERENCE_TIME rt);
+        CPoint p, const CPoint& org, const int time, const int alpha, REFERENCE_TIME rt,
+        const XySubRenderFrameConfig& config);
 };
 
 class CSubtitle: private CAtlList<CLine*>
@@ -358,7 +360,7 @@ public:
     void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
 
     bool HasFixedCoverage() const;
-    SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin);
+    SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin, const SubpixelPositionControler& control);
     void MakeLines(CSize size, CRect marginRect);
     bool UpdatePaint(const FwSTSStyle& style, const SharedPtrConstModStyleState& mod);
 
@@ -565,7 +567,7 @@ private:
         size_t entryCount = 0;
         double fps = 0;
         std::vector<int> order;
-        int from = 0, until = 0, subpixel = 0;
+        int from = 0, until = 0;
         XySubRenderFrameConfig config{};
         CComPtr<IXySubRenderFrame> frame;
     } m_active;
@@ -631,6 +633,7 @@ public:
     bool Init(const CRectCoor2& video_rect, const CRectCoor2& subtitle_target_rect,
         const SIZE& original_video_size); // will call Deinit()
     void Deinit();
+    XyRenderSettings m_render_settings;
     SubtitleRenderBackend ActualRenderBackend() const;
     void SetRenderBackend(SubtitleRenderBackend backend);
     void OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin = nullptr, IFilterGraph* graph = nullptr);
@@ -668,11 +671,11 @@ public:
     static void DoRender( const SIZECoor2& output_size, 
         const POINTCoor2& video_org, const RECTCoor2& margin_rect, 
         const CSubtitle2List& sub2List, 
-        CompositeDrawItemListList *compDrawItemListList /*output*/);
+        CompositeDrawItemListList *compDrawItemListList /*output*/, const XySubRenderFrameConfig& config);
     static void RenderOneSubtitle(const SIZECoor2& output_size, 
         const POINTCoor2& video_org, const RECTCoor2& margin_rect, 
         const CSubtitle2& sub2, 
-        CompositeDrawItemList* compDrawItemList /*output*/);
+        CompositeDrawItemList* compDrawItemList /*output*/, const XySubRenderFrameConfig& config);
     STDMETHODIMP_(bool) IsColorTypeSupported(int type);
     STDMETHODIMP_(bool) IsMovable();
     STDMETHODIMP_(bool) IsSimple();

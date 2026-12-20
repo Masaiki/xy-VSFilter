@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../subtitles/flyweight_base_types.h"
+#include "XySubRenderIntf.h"
 
 class CMemSubPic;
 interface IXySubRenderFrame;
@@ -9,8 +10,7 @@ class XySubRenderFrameWrapper : public CUnknown, public IXySubRenderFrame
 {
 public:
     XySubRenderFrameWrapper(CMemSubPic * inner_obj, const CRect& output_rect, const CRect& clip_rect, 
-        ULONGLONG id,
-        HRESULT *phr=NULL);
+        ULONGLONG id, XyColorSpace space, HRESULT *phr=NULL);
     virtual ~XySubRenderFrameWrapper(){}
 
     DECLARE_IUNKNOWN;
@@ -26,6 +26,7 @@ private:
     CComPtr<CMemSubPic> m_inner_obj;
     CRect m_output_rect, m_clip_rect;
     ULONGLONG m_id;
+    const XyColorSpace m_space;
 };
 
 class XySubRenderFrameWrapper2 : public CUnknown, public IXySubRenderFrame

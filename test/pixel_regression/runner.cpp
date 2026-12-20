@@ -68,8 +68,7 @@ int wmain(int argc, wchar_t** argv)
         CRenderedTextSubtitle subtitle(&lock);
         subtitle.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
         subtitle.SetVsFilterCompatibilityMode(static_cast<VsFilterCompatibilityMode>(mode));
-        SubpixelPositionControler::GetGlobalControler().SetSubpixelLevel(
-            static_cast<SubpixelPositionControler::SUBPIXEL_LEVEL>(level));
+        subtitle.m_render_settings.subpixel.SetSubpixelLevel(level);
         csri_inst* instance = NULL;
         if (reference) {
             instance = open(NULL, path.c_str(), NULL);
