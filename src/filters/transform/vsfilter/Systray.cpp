@@ -357,8 +357,6 @@ LRESULT CSystrayWindow::OnNotifyIcon(WPARAM wParam, LPARAM lParam)
 					switch (backend) {
 					case SUBTITLE_RENDER_BACKEND_LIBASS:
 						return _T("libass");
-					case SUBTITLE_RENDER_BACKEND_CSRI:
-						return _T("CSRI");
 					case SUBTITLE_RENDER_BACKEND_VSFILTER:
 					default:
 						return _T("VSFilter");
@@ -367,9 +365,6 @@ LRESULT CSystrayWindow::OnNotifyIcon(WPARAM wParam, LPARAM lParam)
 				const BackendMenuEntry backend_entries[] = {
 					{ SUBTITLE_RENDER_BACKEND_LIBASS, L"libass backend (default)" },
 					{ SUBTITLE_RENDER_BACKEND_VSFILTER, L"VSFilter backend (legacy)" },
-#ifdef XY_SUB_FILTER_DLL
-					{ SUBTITLE_RENDER_BACKEND_CSRI, L"CSRI backend (experimental)" },
-#endif
 				};
 				popup.AppendMenu(MF_SEPARATOR);
 				CString actual_backend_label;

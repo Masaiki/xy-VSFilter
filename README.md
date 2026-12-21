@@ -97,7 +97,10 @@ breaks, font choices, positioning, and effects.
 | --- | --- |
 | **libass (default)** | Start here for ASS/SSA playback. Use the **libass** tab to adjust fonts, layout, and styles. |
 | **VSFilter (legacy)** | Choose this for scripts authored for traditional VSFilter behavior or VSFilterMod extensions. |
-| **CSRI (experimental)** | In XySubFilter, select an external renderer DLL under **CSRI Renderer Path** on the **Main** tab. |
+
+XySubFilter and `render_frames` no longer load external CSRI renderers.
+For VSFilterMod scripts, use the built-in [MOD mode](#vsfiltermod-compatibility).
+`VSFilter.dll` still exports the CSRI API for other applications.
 
 In **XySubFilter**, use **Main → Rendering backend**. Check **Actual backend**
 to see what the current track uses. For example, non-ASS/SSA text subtitles can

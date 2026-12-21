@@ -568,6 +568,7 @@ private:
     } m_lookahead;
     void ResetLegacyCache();
     size_t m_header_entries = 0;
+    void ReplayAssPackets();
     void DecodeAssPacket(const AssPacket& packet);
     void PruneEmbeddedEvents(long long time_ms);
     void EvictInactive(int now, double fps);
@@ -626,7 +627,6 @@ public:
     void OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin = nullptr, IFilterGraph* graph = nullptr);
     void ResetEmbeddedEvents();
     void ReceiveAssPacket(AssPacket packet);
-    void ReplayAssPackets();
     void SetTextRendererMode(TextRendererMode mode);
     void SetVsFilterCompatibilityMode(VsFilterCompatibilityMode mode);
     void SetLibassRenderOptions(const LibassRenderOptions &options);

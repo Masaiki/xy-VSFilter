@@ -59,7 +59,7 @@ struct XySubRenderFrameConfig
     XySubRenderFrameConfig() = default;
     XySubRenderFrameConfig(XyColorSpace space, const RECT& output, const RECT& clip, const XyRenderSettings& settings = {});
     DWORD TransColor(DWORD argb) const;
-    // Legacy and CSRI draw inverted alpha, even for a normal-alpha consumer.
+    // The legacy renderer draws inverted alpha, even for a normal-alpha consumer.
     XyColorSpace InvertedSpace() const { return xy_color_space == XY_CS_ARGB_F ? XY_CS_ARGB : xy_color_space; }
     CRect ToLocal(const CRect& rect) const { return rect - output_rect.TopLeft(); }
 

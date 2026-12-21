@@ -235,12 +235,8 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
 
     m_fLoading = true;
 
-    m_csri_loader = std::make_shared<CSRI_Loader>();
-    ConfigureCsriRenderer(m_xy_str_opt[STRING_CSRI_LIB_PATH]);
-
     auto pin = DEBUG_NEW SubtitleInputPin2(this, m_pLock, &m_csFilter, phr);
     ConfigureSubtitlePin(*pin);
-    pin->m_csri_loader = m_csri_loader;
     m_pSubtitleInputPin.Add(pin);
     ASSERT(SUCCEEDED(*phr));
     if(phr && FAILED(*phr)) return;
@@ -299,7 +295,6 @@ XySubFilter::~XySubFilter()
     m_sub_provider = NULL;
     ::DeleteSystray(&m_hSystrayThread, &m_tbid);
     m_streams.Clear();
-    m_csri_loader->unload();
 
     _ASSERTE(_CrtCheckMemory());
 }
@@ -564,53 +559,6 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
             }
         }
         m_context_id++;
-        break;
-    case STRING_CSRI_LIB_PATH:
-        {
-            CAutoLock cAutolock(&m_csFilter);
-            CStringW normalized(m_xy_str_opt[STRING_CSRI_LIB_PATH]);
-            normalized.Trim();
-            if (m_csri_loader && m_csri_loader->is_loaded()
-                    && normalized.CompareNoCase(m_loaded_csri_lib_path) == 0) {
-                break;
-            }
-
-            // CSRI instances contain C++ objects and function pointers owned by
-            // the renderer DLL. Destroy every instance before replacing it.
-            for (const auto& source : m_streams.Sources())
-            {
-                auto* rts = dynamic_cast<CRenderedTextSubtitle*>(source.stream.p);
-                if (rts) {
-                    rts->m_csri_context.csri_unload();
-                }
-            }
-
-            hr = ConfigureCsriRenderer(normalized);
-            for (const auto& source : m_streams.Sources())
-            {
-                auto* rts = dynamic_cast<CRenderedTextSubtitle*>(source.stream.p);
-                if (!rts) {
-                    continue;
-                }
-                rts->m_csri_context.m_loader = m_csri_loader;
-                if (rts->HasEmbeddedAss()) {
-                    if (rts->m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI)
-                        rts->ReplayAssPackets();
-                    continue;
-                }
-                if (!m_csri_loader->is_loaded()) continue;
-                const CStringW ext = PathFindExtensionW(rts->m_path);
-                if (ext.CompareNoCase(L".ass") == 0 || ext.CompareNoCase(L".ssa") == 0) {
-                    if (!rts->m_csri_context.csri_load_file(rts->m_path)) {
-                        XY_LOG_WARN(L"Failed to reopen CSRI subtitle '" << rts->m_name.GetString()
-                            << L"' from '" << rts->m_path.GetString() << L"'");
-                    }
-                }
-            }
-
-            m_context_id++;
-            InvalidateSubtitle();
-        }
         break;
     case BOOL_OVERRIDE_PLACEMENT:
     case SIZE_PLACEMENT_PERC:
@@ -1811,7 +1759,6 @@ bool XySubFilter::Open()
             XY_AUTO_TIMING(TEXT("CRenderedTextSubtitle::Open"));
             CAutoPtr<CRenderedTextSubtitle> pRTS(DEBUG_NEW CRenderedTextSubtitle(&m_csFilter));
             if (pRTS) ConfigureTextRenderer(*pRTS);
-            pRTS && (pRTS->m_csri_context.m_loader = m_csri_loader);
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
@@ -2320,7 +2267,6 @@ void XySubFilter::AddSubStream(ISubStream* pSubStream)
         HRESULT hr = S_OK;
         auto pin = DEBUG_NEW SubtitleInputPin2(this, m_pLock, &m_csFilter, &hr);
         ConfigureSubtitlePin(*pin);
-        pin->m_csri_loader = m_csri_loader;
         m_pSubtitleInputPin.Add(pin);
     }
     UpdateSubtitle();
@@ -2735,36 +2681,4 @@ CStringW XySubFilter::DumpConsumerInfo()
         m_xy_str_opt[STRING_CONNECTED_CONSUMER], m_xy_str_opt[STRING_CONSUMER_VERSION],
         m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX], m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]);
     return strTemp;
-}
-
-HRESULT XySubFilter::ConfigureCsriRenderer(const CStringW& path)
-{
-    CAutoLock cAutolock(&m_csFilter);
-
-    if (!m_csri_loader) {
-        return E_FAIL;
-    }
-
-    CStringW normalized(path);
-    normalized.Trim();
-
-    if (normalized.CompareNoCase(m_loaded_csri_lib_path) == 0) {
-        return S_OK;
-    }
-
-    if (normalized.IsEmpty()) {
-        XY_LOG_INFO(L"CSRI renderer unloaded (previous: " << m_loaded_csri_lib_path.GetString() << L")");
-        m_csri_loader->unload();
-        m_loaded_csri_lib_path.Empty();
-        return S_OK;
-    }
-
-    if (m_csri_loader->load(normalized)) {
-        m_loaded_csri_lib_path = normalized;
-        XY_LOG_INFO(L"CSRI renderer loaded from " << normalized.GetString());
-        return S_OK;
-    }
-
-    m_loaded_csri_lib_path.Empty();
-    return E_FAIL;
 }

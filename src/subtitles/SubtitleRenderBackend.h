@@ -3,20 +3,12 @@
 enum SubtitleRenderBackend : int
 {
     SUBTITLE_RENDER_BACKEND_LIBASS = 0,
-    SUBTITLE_RENDER_BACKEND_VSFILTER,
-    SUBTITLE_RENDER_BACKEND_CSRI,
-    SUBTITLE_RENDER_BACKEND_COUNT
+    SUBTITLE_RENDER_BACKEND_VSFILTER = 1
 };
 
 inline SubtitleRenderBackend NormalizeBackend(int value)
 {
-    const int min_backend = static_cast<int>(SUBTITLE_RENDER_BACKEND_LIBASS);
-    const int max_backend = static_cast<int>(SUBTITLE_RENDER_BACKEND_COUNT) - 1;
-    if (value < min_backend) {
-        return static_cast<SubtitleRenderBackend>(min_backend);
-    }
-    if (value > max_backend) {
-        return static_cast<SubtitleRenderBackend>(max_backend);
-    }
-    return static_cast<SubtitleRenderBackend>(value);
+    // Older clients may still request the removed external CSRI backend (2).
+    return value == SUBTITLE_RENDER_BACKEND_VSFILTER
+        ? SUBTITLE_RENDER_BACKEND_VSFILTER : SUBTITLE_RENDER_BACKEND_LIBASS;
 }

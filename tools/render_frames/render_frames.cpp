@@ -65,7 +65,6 @@ namespace
     struct Options
     {
         SubtitleRenderBackend backend;
-        CStringW csri_lib;
         CStringW fonts_dir;
         int width;
         int height;
@@ -136,8 +135,7 @@ namespace
         fwprintf(stderr,
             L"Usage: render_frames [options] <sub1.ass> [sub2.srt ...]\n"
             L"\n"
-            L"  --backend libass|vsfilter|csri\n"
-            L"  --csri-lib <path.dll>\n"
+            L"  --backend libass|vsfilter\n"
             L"  --fonts-dir <dir>\n"
             L"  --size <WxH>\n"
             L"  --fps <f>\n"
@@ -151,7 +149,6 @@ namespace
             L"  --manifest\n"
             L"  --continue-on-error\n"
             L"\n"
-            L"Notes: --csri-lib is required for --backend csri; --fonts-dir is ignored for csri.\n"
             L"Non-ASS/SSA subtitles with --backend libass fall back to VSFilter rendering.\n");
     }
 
@@ -272,16 +269,10 @@ namespace
                     options->backend = SUBTITLE_RENDER_BACKEND_LIBASS;
                 else if (EqualNoCase(value, L"vsfilter"))
                     options->backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
-                else if (EqualNoCase(value, L"csri"))
-                    options->backend = SUBTITLE_RENDER_BACKEND_CSRI;
                 else {
                     fwprintf(stderr, L"Unknown backend: %s\n", value);
                     return false;
                 }
-            } else if (wcscmp(arg, L"--csri-lib") == 0) {
-                if (!NeedValue(i, argc, argv))
-                    return false;
-                options->csri_lib = argv[++i];
             } else if (wcscmp(arg, L"--fonts-dir") == 0) {
                 if (!NeedValue(i, argc, argv))
                     return false;
@@ -380,16 +371,6 @@ namespace
 
         if (options->subtitles.empty()) {
             fwprintf(stderr, L"No subtitle files specified\n");
-            return false;
-        }
-        if (options->backend == SUBTITLE_RENDER_BACKEND_CSRI && options->csri_lib.IsEmpty()) {
-            fwprintf(stderr, L"--csri-lib is required for --backend csri\n");
-            return false;
-        }
-        if (options->backend == SUBTITLE_RENDER_BACKEND_CSRI &&
-            options->format->color_space != XY_CS_ARGB &&
-            options->format->color_space != XY_CS_ARGB_F) {
-            fwprintf(stderr, L"--backend csri supports only argb and argb_f output\n");
             return false;
         }
         if (options->explicit_times && options->range_times) {
@@ -912,8 +893,6 @@ namespace
             return L"libass";
         case SUBTITLE_RENDER_BACKEND_VSFILTER:
             return L"vsfilter";
-        case SUBTITLE_RENDER_BACKEND_CSRI:
-            return L"csri";
         default:
             return L"unknown";
         }
@@ -1022,24 +1001,12 @@ namespace
         raw_subtitle->AddRef();
         subtitle.Attach(raw_subtitle);
 
-        if (options.backend == SUBTITLE_RENDER_BACKEND_CSRI) {
-            subtitle->m_csri_context.m_loader = std::make_shared<CSRI_Loader>();
-            if (!subtitle->m_csri_context.m_loader->load(options.csri_lib)) {
-                fwprintf(stderr, L"Failed to load CSRI library: %s\n", options.csri_lib.GetString());
-                return false;
-            }
-        }
-
         if (!subtitle->Open(path, DEFAULT_CHARSET, BaseName(path))) {
             fwprintf(stderr, L"Failed to open subtitle: %s\n", path.GetString());
             return false;
         }
 
         subtitle->m_render_backend = options.backend;
-        if (options.backend == SUBTITLE_RENDER_BACKEND_CSRI && !subtitle->m_csri_context.m_csri_loaded) {
-            fwprintf(stderr, L"Failed to open subtitle with CSRI backend: %s\n", path.GetString());
-            return false;
-        }
 
         RegisteredFonts registered_fonts;
         if (options.backend == SUBTITLE_RENDER_BACKEND_VSFILTER ||
@@ -1050,8 +1017,6 @@ namespace
 
         if (options.backend == SUBTITLE_RENDER_BACKEND_VSFILTER)
             subtitle->SetTextRendererMode(options.text_renderer_mode);
-        else if (options.backend == SUBTITLE_RENDER_BACKEND_CSRI && !options.fonts_dir.IsEmpty())
-            fwprintf(stderr, L"Warning: --fonts-dir is ignored for --backend csri\n");
 
         if (options.backend == SUBTITLE_RENDER_BACKEND_LIBASS && subtitle->m_ass_context.m_assloaded) {
             if (!ConfigureLibassFonts(subtitle, options.fonts_dir))

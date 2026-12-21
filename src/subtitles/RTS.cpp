@@ -2451,17 +2451,12 @@ void CRenderedTextSubtitle::ResetEmbeddedEvents()
     RemoveAllEntries();
     CreateSegments();
     if (m_ass_context.m_assloaded) m_ass_context.FlushEvents();
-    // CSRI's discard callback is optional. Reopen streams without it.
-    if (m_csri_context.m_csri_loaded && !m_csri_context.DiscardEvents())
-        ReplayAssPackets();
 }
 
 SubtitleRenderBackend CRenderedTextSubtitle::ActualRenderBackend() const
 {
     if (m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.m_assloaded)
         return SUBTITLE_RENDER_BACKEND_LIBASS;
-    if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI && m_csri_context.m_csri_loaded)
-        return SUBTITLE_RENDER_BACKEND_CSRI;
     return SUBTITLE_RENDER_BACKEND_VSFILTER;
 }
 
@@ -2476,9 +2471,7 @@ void CRenderedTextSubtitle::SetRenderBackend(SubtitleRenderBackend backend)
 
 void CRenderedTextSubtitle::ReplayAssPackets()
 {
-    if (!HasEmbeddedAss()) return;
     m_ass_context.ReleaseRenderer();
-    m_csri_context.csri_unload();
 
     // Legacy parsed any Dialogue lines in CodecPrivate at connection time.
     const auto previous = m_entries.GetCount();
@@ -2496,14 +2489,6 @@ void CRenderedTextSubtitle::ReplayAssPackets()
     if (m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
         if (m_ass_context.LoadASSTrack(m_embedded)) return;
         XY_LOG_WARN("Cannot open embedded libass track, using VSFilter");
-    } else if (m_render_backend == SUBTITLE_RENDER_BACKEND_CSRI) {
-        const auto& header = m_embedded.header;
-        if (!m_csri_context.csri_load_memory(header.GetString(), header.GetLength())) {
-            XY_LOG_WARN("Cannot open embedded CSRI track, using VSFilter");
-        } else if (m_embedded.HeaderDeadline() == LLONG_MAX) {
-            // A prior NewSegment also cleared events parsed from CodecPrivate.
-            m_csri_context.DiscardEvents();
-        }
     }
     for (const auto& packet : m_embedded.Packets())
         DecodeAssPacket(packet);
@@ -2512,7 +2497,6 @@ void CRenderedTextSubtitle::ReplayAssPackets()
 void CRenderedTextSubtitle::OpenEmbeddedAss(char* header, int size, bool ass2, IPin* pin, IFilterGraph* graph)
 {
     m_ass_context.UnloadASS();
-    m_csri_context.csri_unload();
     m_embedded = {};
     m_embedded.ass2 = ass2;
     m_header_entries = m_entries.GetCount();
@@ -2541,14 +2525,8 @@ void CRenderedTextSubtitle::ReceiveAssPacket(AssPacket packet)
 
 void CRenderedTextSubtitle::DecodeAssPacket(const AssPacket& packet)
 {
-    const auto backend = ActualRenderBackend();
-    if (backend == SUBTITLE_RENDER_BACKEND_LIBASS) {
+    if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_LIBASS) {
         m_ass_context.ProcessPacket(packet);
-        return;
-    }
-    if (backend == SUBTITLE_RENDER_BACKEND_CSRI) {
-        m_csri_context.push_packet(packet.data.GetString(), packet.data.GetLength(),
-                                   packet.start / 1e7, packet.stop / 1e7);
         return;
     }
 
@@ -5194,45 +5172,6 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             return E_FAIL;
         }
     }
-
-	if (ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_CSRI && (color_space == XY_CS_ARGB || color_space == XY_CS_ARGB_F)) {
-		csri_fmt fmt = {
-			CSRI_F_BGRA,
-			render_video_rect.Width(),
-			render_video_rect.Height(),
-		};
-		if (m_csri_context.m_loader->csri_request_fmt(m_csri_context.m_inst.get(), &fmt) != 0) {
-			XY_LOG_ERROR("CSRI renderer rejected BGRA format " << fmt.width << "x" << fmt.height);
-			return E_FAIL;
-		}
-		// CSRI and libass lay out the script over the whole video and do not
-		// move subtitles into the target's black bars, so they clip to the video.
-		const XySubRenderFrameConfig config(color_space, video_rect, video_rect, m_render_settings);
-		CComPtr<XySubRenderFrame> xy_sub_render_frame = DEBUG_NEW XySubRenderFrame(config, 1);
-		auto tmp = std::make_shared<XyBitmap>(render_video_rect, config.InvertedSpace());
-		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
-		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
-		csri_frame frame = {
-			fmt.pixfmt,
-			{
-				tmp->plans[0],
-				nullptr,
-				nullptr,
-				nullptr,
-			},
-			{
-				tmp->pitch,
-				0,
-				0,
-				0,
-			},
-		};
-		m_csri_context.m_loader->csri_render(m_csri_context.m_inst.get(), &frame, rt / 1e7);
-		tmp->FinishInvertedAlpha(color_space);
-		xy_sub_render_frame->AddBitmap(tmp);
-		*subRenderFrame = xy_sub_render_frame.Detach();
-		return S_OK;
-	}
 
     const auto started = std::chrono::steady_clock::now();
     const int ms = static_cast<int>(rt / 10000);

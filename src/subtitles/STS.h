@@ -28,7 +28,6 @@
 #include "TextFile.h"
 #include "GFN.h"
 #include "libass_context.h"
-#include "csri_context.h"
 #include <map>
 #include <vector>
 #include <unordered_map>
@@ -174,7 +173,7 @@ public:
 };
 
 // Keep Matroska payloads verbatim. Only the destination parser knows the
-// header's field order. CSRI also needs the original 100 ns timestamps.
+// header's field order.
 struct AssPacket
 {
     CStringA data;
@@ -362,7 +361,6 @@ public:
     bool HasEmbeddedAss() const { return !m_embedded.header.IsEmpty(); }
     bool HasAssSource() const { return HasEmbeddedAss() || m_ass_context.m_assloaded; }
     ASS_Context m_ass_context{m_defaultStyle};
-    CSRI_Context m_csri_context;
     SubtitleRenderBackend m_render_backend;
     TextRendererMode m_text_renderer_mode;
     VsFilterCompatibilityMode m_vsfilter_compatibility_mode;

@@ -2176,7 +2176,6 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_render_backend       = SUBTITLE_RENDER_BACKEND_LIBASS;
     m_text_renderer_mode   = TEXT_RENDERER_LEGACY_GDI;
     m_vsfilter_compatibility_mode = VSFILTER_COMPATIBILITY_XY;
-    m_csri_context = {};
     m_legacy_events_deferred = false;
     m_deferred_charset     = DEFAULT_CHARSET;
     m_opening_from_memory  = false;
@@ -2286,7 +2285,6 @@ void CSimpleTextSubtitle::Empty()
     // loaded before parsing, and parsing calls Empty(), so keep it here.
     if (HasEmbeddedAss()) {
         m_ass_context.UnloadASS();
-        m_csri_context.csri_unload();
     }
     m_embedded = {};
     m_dstScreenSize = CSize(0, 0);
@@ -2991,12 +2989,7 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
     const wchar_t *ext = PathFindExtensionW(fn);
     const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"));
     if (is_ass_ssa)
-    {
         m_ass_context.LoadASSFile(f.GetFilePath());
-        if (m_csri_context.m_loader && m_csri_context.m_loader->is_loaded()) {
-            m_csri_context.csri_load_file(fn);
-        }
-    }
 
     // File-backed tracks can defer the legacy parse. In-memory input loses
     // its temporary file on return.
