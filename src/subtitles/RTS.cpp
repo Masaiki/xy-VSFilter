@@ -4131,7 +4131,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
                 // Unique drawing positions should not evict common tags. Reuse
                 // the scratch list unless an animated entry retained it.
                 if (i > 32 && str.Find(L"\\p", i) >= 0) {
-                    if (!m_drawingTags || !m_drawingTags.unique())
+                    if (m_drawingTags.use_count() != 1)
                         m_drawingTags.reset(DEBUG_NEW AssTagList());
                     ParseSSATag(m_drawingTags.get(), str.Mid(1, i-1));
                     parsed.blocks.push_back(m_drawingTags);
