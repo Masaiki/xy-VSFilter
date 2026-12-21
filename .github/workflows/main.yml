@@ -210,8 +210,30 @@ jobs:
             'scripts\Uninstall_XySubFilter.bat'
             'scripts\Install_VSFilter.bat'
             'scripts\Uninstall_VSFilter.bat'
+            'License.txt'
+            'COPYING.GPLv3'
+            'NOTICE-VSFilterMod.md'
           )
           Copy-Item -LiteralPath $files -Destination $destination -ErrorAction Stop
+
+          # Ship the license of every vcpkg port linked into the filters.
+          # GoogleTest is test-only, and log4cplus code is linked only when
+          # ENABLE_XY_LOG is set. All Boost ports carry the same BSL-1.0 text.
+          $triplet = if ('${{ matrix.platform }}' -eq 'Win32') { 'x86-windows-static' } else { 'x64-windows-static' }
+          $share = "vcpkg_installed\$triplet\$triplet\share"
+          $licenses = Join-Path $destination 'licenses'
+          $null = New-Item -ItemType Directory -Path $licenses -Force
+          foreach ($copyright in Get-ChildItem -Path "$share\*\copyright") {
+            $port = $copyright.Directory.Name
+            if ($port -in 'gtest', 'log4cplus') { continue }
+            $name = if ($port -like 'boost-*') { 'boost' } else { $port }
+            Copy-Item -LiteralPath $copyright.FullName -Destination "$licenses\$name.txt" -Force
+          }
+          foreach ($name in 'libass', 'freetype', 'harfbuzz', 'fribidi', 'boost', 'unrar', 'virtualdub', 'baseclasses') {
+            if (-not (Test-Path -LiteralPath "$licenses\$name.txt")) {
+              throw "Missing license for $name in $share."
+            }
+          }
 
       - name: Upload release artifact
         if: matrix.publish
