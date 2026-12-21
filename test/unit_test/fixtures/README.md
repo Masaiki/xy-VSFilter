@@ -22,14 +22,15 @@ Normal test and CI runs never rewrite it.
 
 ## VobSub RAR archives
 
-Each archive stores `test/31.sub` unchanged, so the RAR test can compare the
-extracted bytes with that file. They were created with WinRAR 6.20 (RAR 7.x
-can no longer write RAR4 archives):
+Each archive stores an unchanged copy of `test/31.sub` as `31.sub`, so the RAR
+test can compare the extracted bytes with that file. They were created with
+WinRAR 6.20 (RAR 7.x can no longer write RAR4 archives), running from the
+repository root:
 
 ```sh
-rar a -ma5 -m5 -ep vobsub_rar5.rar 31.sub
-rar a -ma4 -m0 -ep -v3k -vn vobsub_volumes.rar 31.sub    # .rar, .r00, .r01
-rar a -ma5 -m5 -ep -hpxy-test vobsub_encrypted.rar 31.sub
+rar a -ma5 -m5 -ep test/unit_test/fixtures/vobsub_rar5.rar test/31.sub
+rar a -ma4 -m0 -ep -v3k -vn test/unit_test/fixtures/vobsub_volumes.rar test/31.sub  # .rar, .r00, .r01
+rar a -ma5 -m5 -ep -hpxy-test test/unit_test/fixtures/vobsub_encrypted.rar test/31.sub
 ```
 
 `vobsub_encrypted.rar` also encrypts its headers, so UnRAR asks for the
