@@ -3,7 +3,6 @@
   "dependencies": [
     "libass",
     "boost-flyweight",
-    "boost-smart-ptr",
     {
       "name": "log4cplus",
       "features": ["unicode"]

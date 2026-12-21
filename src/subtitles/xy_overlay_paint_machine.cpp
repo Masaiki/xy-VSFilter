@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <memory>
 #include "xy_overlay_paint_machine.h"
 #include "Rasterizer.h"
 #include "cache_manager.h"
@@ -15,7 +16,7 @@ namespace
 
 OverlayPaintMachine::OverlayPaintMachine(const SharedPtrCWord& word, CPoint pos, CPoint relativeOrigin,
     const SubpixelPositionControler& control)
-    : m_control(control), m_word(word), m_pos(pos), m_key(boost::make_shared<OverlayKey>(*word, SubpixelOffset(pos),
+    : m_control(control), m_word(word), m_pos(pos), m_key(std::make_shared<OverlayKey>(*word, SubpixelOffset(pos),
           word->NeedTransform() ? relativeOrigin : CPoint(0, 0)))
 {
     m_key->UpdateHashValue();
@@ -29,16 +30,16 @@ void OverlayPaintMachine::CreatePaintMachines(const SharedPtrCWord& word, CPoint
     // Preserve the legacy transform origin shared by all three layers.
     const CPoint anchor = shadow ? shadowPos : (outline ? outlinePos : bodyPos);
     const CPoint relative = origin - anchor;
-    body = boost::make_shared<OverlayPaintMachine>(word, bodyPos, relative, control);
+    body = std::make_shared<OverlayPaintMachine>(word, bodyPos, relative, control);
     if (!shadow && !outline) return;
 
     SharedPtrCWord border = word;
     if (word->m_style.get().borderStyle == 1 && word->CreateOpaqueBox())
         border = word->m_pOpaqueBox;
-    if (shadow) *shadow = boost::make_shared<OverlayPaintMachine>(border, shadowPos, relative, control);
+    if (shadow) *shadow = std::make_shared<OverlayPaintMachine>(border, shadowPos, relative, control);
     if (outline) {
         if (border == word && outlinePos == bodyPos) *outline = body;
-        else *outline = boost::make_shared<OverlayPaintMachine>(border, outlinePos, relative, control);
+        else *outline = std::make_shared<OverlayPaintMachine>(border, outlinePos, relative, control);
     }
 }
 
@@ -110,10 +111,10 @@ SharedPtrOverlay OverlayPaintMachine::LookupOrPaint(CWord& word, const OverlayKe
         base.UpdateHashValue();
         overlay = rasterize(base);
     }
-    if (!overlay) return boost::make_shared<Overlay>();
+    if (!overlay) return std::make_shared<Overlay>();
     if (shifted) {
         overlay.reset(overlay->GetSubpixelVariance(key.m_p.x - sub.x, key.m_p.y - sub.y));
-        if (!overlay) return boost::make_shared<Overlay>();
+        if (!overlay) return std::make_shared<Overlay>();
         shifted->UpdateCache(key, overlay);
     }
     return overlay;

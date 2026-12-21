@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <memory>
 #include "mod_style.h"
 #include "xy_bitmap.h"
 
@@ -732,7 +733,7 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
         return SharedPtrConstModPaintSource();
     }
 
-    boost::shared_ptr<ModPaintSource> result(DEBUG_NEW ModPaintSource());
+    std::shared_ptr<ModPaintSource> result(DEBUG_NEW ModPaintSource());
     result->m_config = config;
     const int source_layers[2] = {first_layer, second_layer};
     result->m_layer_count = second_layer >= 0 ? 2 : 1;

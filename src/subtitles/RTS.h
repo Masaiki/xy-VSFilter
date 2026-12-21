@@ -29,7 +29,7 @@
 #include <array>
 #include <chrono>
 #include <boost/flyweight/key_value.hpp>
-#include <boost/smart_ptr.hpp>
+#include <memory>
 #include "mru_cache.h"
 #include "xy_int_map.h"
 #include "xy_bitmap.h"
@@ -56,18 +56,18 @@ typedef ::boost::flyweights::flyweight<::boost::flyweights::key_value<STSStyleBa
 class CPolygon;
 
 class CClipper;
-typedef ::boost::shared_ptr<CClipper> SharedPtrCClipper;
+typedef std::shared_ptr<CClipper> SharedPtrCClipper;
 
 struct CompositeDrawItem;
 typedef CAtlList<CompositeDrawItem> CompositeDrawItemList;
 typedef CAtlList<CompositeDrawItemList> CompositeDrawItemListList;
 
 class CWord;
-typedef ::boost::shared_ptr<CWord> SharedPtrCWord;
-typedef ::boost::shared_ptr<CPolygon> SharedPtrCPolygon;
+typedef std::shared_ptr<CWord> SharedPtrCWord;
+typedef std::shared_ptr<CPolygon> SharedPtrCPolygon;
 
 class CClipperPaintMachine;
-typedef ::boost::shared_ptr<CClipperPaintMachine> SharedPtrCClipperPaintMachine;
+typedef std::shared_ptr<CClipperPaintMachine> SharedPtrCClipperPaintMachine;
 
 class OverlayKey;
 interface IXySubRenderFrame;
@@ -105,7 +105,7 @@ public:
     struct PolygonBatch {
         PathData path;
         ScanLineData::Scratch scratch;
-        SharedPtrScanLineData lines = boost::make_shared<ScanLineData>();
+        SharedPtrScanLineData lines = std::make_shared<ScanLineData>();
     };
     SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
         const SubpixelPositionControler& control);
@@ -147,7 +147,7 @@ class CText : public CWord
 {
 public:
     struct PendingPath {
-        boost::shared_ptr<CText> text;
+        std::shared_ptr<CText> text;
         SharedPtrPathData path;
         int index = 0, width = 0;
 
@@ -158,7 +158,7 @@ public:
     {
         int m_width, m_ascent, m_descent;
     };
-    typedef ::boost::shared_ptr<TextInfo> SharedPtrTextInfo;
+    typedef std::shared_ptr<TextInfo> SharedPtrTextInfo;
 protected:
     virtual bool CreatePath(PathData* path_data);
 
@@ -510,7 +510,7 @@ public:
 
     struct AssTag;
     typedef CAtlList<AssTag> AssTagList;
-    typedef ::boost::shared_ptr<const AssTagList> SharedPtrConstAssTagList;
+    typedef std::shared_ptr<const AssTagList> SharedPtrConstAssTagList;
     struct AssTag
     {
         AssCmdType cmdType;
@@ -543,7 +543,7 @@ private:
     int                      m_nPolygon;
     int                      m_polygonBaselineOffset;
     std::array<SharedPtrCPolygon, 4> m_recentPolygons;
-    ::boost::shared_ptr<AssTagList> m_drawingTags;
+    std::shared_ptr<AssTagList> m_drawingTags;
     struct AnimatedEntry {
         std::vector<SharedPtrConstAssTagList> blocks;
         std::unique_ptr<CSubtitle> layout;

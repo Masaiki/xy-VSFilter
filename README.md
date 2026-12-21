@@ -186,7 +186,7 @@ Review logs for private paths before sharing them.
 
 Use Visual Studio 2022 with MSVC v143, MFC, ATL, the Windows SDK, and PowerShell 7.
 
-The build gets libass, Boost (Flyweight and SmartPtr), log4cplus (Unicode),
+The build gets libass, Boost.Flyweight, log4cplus (Unicode),
 GoogleTest, UnRAR and VirtualDub from [vcpkg](https://github.com/microsoft/vcpkg).
 The [log4cplus overlay](ports/log4cplus) disables the internal worker pool
 so that unloading a filter does not wait for logging threads under the Windows

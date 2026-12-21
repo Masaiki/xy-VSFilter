@@ -5,7 +5,7 @@
 #include <functional>
 #include "RTS.h"
 #include <atlcoll.h>
-#include <boost/shared_ptr.hpp>
+#include <memory>
 #include "xy_bitmap.h"
 
 // Independent raster jobs or disjoint scanline bands. The caller also
@@ -14,13 +14,13 @@ unsigned DrawWorkerLimit();
 void RunDrawTasks(size_t count, const std::function<void(size_t)>& draw);
 
 class OverlayPaintMachine;
-typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
+typedef std::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
 
 class CClipperPaintMachine;
-typedef ::boost::shared_ptr<CClipperPaintMachine> SharedPtrCClipperPaintMachine;
+typedef std::shared_ptr<CClipperPaintMachine> SharedPtrCClipperPaintMachine;
 
 class DrawItemHashKey;
-typedef ::boost::shared_ptr<DrawItemHashKey> SharedPtrDrawItemHashKey;
+typedef std::shared_ptr<DrawItemHashKey> SharedPtrDrawItemHashKey;
 
 struct DrawItem
 {
@@ -46,7 +46,7 @@ public:
     static CRectCoor2 ModPaintDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
     const SharedPtrDrawItemHashKey& GetHashKey();
 
-    static boost::shared_ptr<DrawItem> CreateDrawItem(const SharedPtrOverlayPaintMachine& overlay_paint_machine,
+    static std::shared_ptr<DrawItem> CreateDrawItem(const SharedPtrOverlayPaintMachine& overlay_paint_machine,
         const CRect& clipRect,
         const SharedPtrCClipperPaintMachine &clipper,
         int xsub, int ysub,
@@ -54,7 +54,7 @@ public:
         const SharedPtrConstModPaintSource& mod_paint_source = SharedPtrConstModPaintSource());
 };
 
-typedef ::boost::shared_ptr<DrawItem> SharedPtrDrawItem;
+typedef std::shared_ptr<DrawItem> SharedPtrDrawItem;
 
 typedef CAtlList<DrawItem> DrawItemList;
 

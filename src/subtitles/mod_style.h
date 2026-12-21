@@ -12,7 +12,7 @@
 #include <vector>
 #include <atlstr.h>
 #include <atltypes.h>
-#include <boost/smart_ptr.hpp>
+#include <memory>
 
 enum ModFeature : uint32_t
 {
@@ -53,7 +53,7 @@ private:
     CStringW m_resource_id;
 };
 
-typedef boost::shared_ptr<const ModImageResource> SharedPtrConstModImageResource;
+typedef std::shared_ptr<const ModImageResource> SharedPtrConstModImageResource;
 
 class ModImageCache
 {
@@ -128,8 +128,8 @@ struct ModStyleState
     void RecomputePathHash();
 };
 
-typedef boost::shared_ptr<ModStyleState> SharedPtrModStyleState;
-typedef boost::shared_ptr<const ModStyleState> SharedPtrConstModStyleState;
+typedef std::shared_ptr<ModStyleState> SharedPtrModStyleState;
+typedef std::shared_ptr<const ModStyleState> SharedPtrConstModStyleState;
 
 ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state);
 SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState& state);
@@ -165,11 +165,11 @@ private:
     size_t m_hash;
 
     ModPaintSource();
-    friend boost::shared_ptr<const ModPaintSource> CreateModPaintSource(
+    friend std::shared_ptr<const ModPaintSource> CreateModPaintSource(
         const ModStyleState&, int, int, const DWORD*, int, const XySubRenderFrameConfig&);
 };
 
-typedef boost::shared_ptr<const ModPaintSource> SharedPtrConstModPaintSource;
+typedef std::shared_ptr<const ModPaintSource> SharedPtrConstModPaintSource;
 
 bool HasVariableModPaint(const ModStyleState& state, int first_layer, int second_layer = -1);
 SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
@@ -210,8 +210,8 @@ struct ModEffectState
     ModEffectState();
 };
 
-typedef boost::shared_ptr<ModEffectState> SharedPtrModEffectState;
-typedef boost::shared_ptr<const ModEffectState> SharedPtrConstModEffectState;
+typedef std::shared_ptr<ModEffectState> SharedPtrModEffectState;
+typedef std::shared_ptr<const ModEffectState> SharedPtrConstModEffectState;
 
 ModEffectState& EnsureWritableModEffectState(SharedPtrModEffectState& state);
 

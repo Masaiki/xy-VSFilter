@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gtest/gtest.h>
+#include <memory>
 
 #include "VsFilterCompatibility.h"
 #include "RTS.h"
@@ -317,13 +318,13 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     EXPECT_NE(base_key.GetHashValue(), opaque_box_key.GetHashValue());
 
     // Force a collision on both architectures, including the Win32 case.
-    auto first = boost::make_shared<ModStyleState>();
+    auto first = std::make_shared<ModStyleState>();
     first->feature_mask = MOD_FEATURE_Z;
     first->z = 15.48483 * 80;
     first->RecomputePathHash();
     word->m_mod_style = first;
     PathDataCacheKey near_key(*word);
-    auto second = boost::make_shared<ModStyleState>(*first);
+    auto second = std::make_shared<ModStyleState>(*first);
     second->z = 30.87822 * 80;
     second->path_hash = first->path_hash;
     word->m_mod_style = second;
@@ -588,7 +589,7 @@ TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
     input.mBody.get()[0] = 64;
     // The second impulse straddles the eight-pixel vector boundary.
     input.mBody.get()[7 * input.mOverlayPitch + 7] = 64;
-    auto output = boost::make_shared<Overlay>();
+    auto output = std::make_shared<Overlay>();
     ASSERT_TRUE(Rasterizer::Blur(input, 0, 1, 1, 1, output, true));
     ASSERT_EQ(19, output->mOverlayWidth);
     ASSERT_EQ(20, output->mOverlayHeight);
@@ -647,8 +648,8 @@ TEST(VsFilterModTest, SpacedPathPublishesOnlyAfterResuming)
     style.fontSize = 96;
     style.fontSpacing = 8;
     CText::PendingPath pending;
-    pending.text = boost::make_shared<CText>(FwSTSStyle(style), CStringW(L"Spaced"), 0, 0, 0);
-    pending.path = boost::make_shared<PathData>();
+    pending.text = std::make_shared<CText>(FwSTSStyle(style), CStringW(L"Spaced"), 0, 0, 0);
+    pending.path = std::make_shared<PathData>();
     PathDataCacheKey key(*pending.text);
     key.UpdateHashValue();
     auto* cache = CacheManager::GetPathDataMruCache();

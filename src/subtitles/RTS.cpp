@@ -968,7 +968,7 @@ SharedPtrCWord CText::Copy()
 
 bool CText::Append(const SharedPtrCWord& w)
 {
-    boost::shared_ptr<CText> p = boost::dynamic_pointer_cast<CText>(w);
+    std::shared_ptr<CText> p = std::dynamic_pointer_cast<CText>(w);
     return (p && m_text_renderer_mode == p->m_text_renderer_mode && CWord::Append(w));
 }
 
@@ -1022,7 +1022,7 @@ bool CText::CreatePath(PathData* path_data)
         && (m_mod_style->feature_mask & MOD_FEATURE_SYMBOL_ROTATION);
     ScopedGraphicsMode graphics_mode(g_hDC, has_orientation);
     FwCMyFont font(m_style);
-    boost::shared_ptr<CMyFont> oriented_font;
+    std::shared_ptr<CMyFont> oriented_font;
     const CMyFont* selected_font = &font.get();
     if (has_orientation) {
         oriented_font.reset(DEBUG_NEW CMyFont(m_style.get(), m_mod_style->font_orientation));
@@ -1076,7 +1076,7 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
 {
     ScopedGraphicsMode graphics_mode(g_hDC, font_orientation != 0);
     FwCMyFont font(style);
-    boost::shared_ptr<CMyFont> oriented_font;
+    std::shared_ptr<CMyFont> oriented_font;
     const CMyFont* selected_font = &font.get();
     if (font_orientation != 0) {
         oriented_font.reset(DEBUG_NEW CMyFont(style.get(), font_orientation));
@@ -2653,7 +2653,7 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, const FwST
     if(!sub) return;
     const bool mod = IsVsFilterModMode();
     auto append = [&](const CStringW& text) {
-        sub->m_words.AddTail(boost::make_shared<CText>(style, text, m_ktype, m_kstart, m_kend,
+        sub->m_words.AddTail(std::make_shared<CText>(style, text, m_ktype, m_kstart, m_kend,
             m_target_scale_x, m_target_scale_y, m_text_renderer_mode, mod_style,
             sub->m_scalex, sub->m_scaley, mod));
         m_kstart = m_kend;
@@ -2696,7 +2696,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
     if (hit != recent.end())
     {
         std::rotate(recent.begin(), hit, hit + 1);
-        auto w = boost::make_shared<CPolygon>(*recent.front());
+        auto w = std::make_shared<CPolygon>(*recent.front());
         w->m_pOpaqueBox.reset();
         w->m_style = style;
         w->m_mod_style = mod_style;
@@ -2708,7 +2708,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
     else
     {
         std::rotate(recent.begin(), recent.end() - 1, recent.end());
-        recent.front() = boost::make_shared<CPolygon>(style, str, m_ktype, m_kstart, m_kend, sx, sy,
+        recent.front() = std::make_shared<CPolygon>(style, str, m_ktype, m_kstart, m_kend, sx, sy,
             m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y, false, mod_style, IsVsFilterModMode());
         sub->m_words.AddTail(recent.front());
     }
@@ -4507,13 +4507,13 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
                 if (!word || !word->m_style.get().fontSpacing) continue;
                 // PendingPath selects the ordinary GDI font, without symbol rotation.
                 if (word->m_mod_style && (word->m_mod_style->feature_mask & MOD_FEATURE_SYMBOL_ROTATION)) continue;
-                auto text = boost::dynamic_pointer_cast<CText>(word);
+                auto text = std::dynamic_pointer_cast<CText>(word);
                 if (!text) continue;
                 PathDataCacheKey key(*text);
                 key.UpdateHashValue();
                 if (CacheManager::GetPathDataMruCache()->Lookup(key)) continue;
                 pending.text = text;
-                pending.path = boost::make_shared<PathData>();
+                pending.path = std::make_shared<PathData>();
             }
         }
     }
@@ -4945,11 +4945,11 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
                                     int(style.outlineWidthY * m_target_scale_y + 0.5), m_mod_compatibility_mode);
 
     CPoint sub = control.GetSubpixel(p);
-    auto overlay = boost::make_shared<Overlay>();
+    auto overlay = std::make_shared<Overlay>();
     if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
     if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur))
     {
-        auto blurred = boost::make_shared<Overlay>();
+        auto blurred = std::make_shared<Overlay>();
         if (Rasterizer::Blur(*overlay, style.fBlur, style.fGaussianBlur,
                              m_target_scale_x, m_target_scale_y, blurred, m_mod_compatibility_mode))
             overlay = blurred;
@@ -5067,7 +5067,7 @@ namespace
         bounds.right = (bounds.right + 1) & ~1;
         bounds.bottom = (bounds.bottom + 1) & ~1;
         CComPtr<XySubRenderFrame> frame = DEBUG_NEW XySubRenderFrame(config, 1);
-        auto bitmap = boost::make_shared<XyBitmap>(bounds, config.InvertedSpace());
+        auto bitmap = std::make_shared<XyBitmap>(bounds, config.InvertedSpace());
         // Bands own disjoint scanlines. Preserve script order within each band.
         // Oversubscribe when particles cluster on a few rows, while limiting
         // repeated work for large overlays and high resolution frames.
@@ -5209,7 +5209,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 		// move subtitles into the target's black bars, so they clip to the video.
 		const XySubRenderFrameConfig config(color_space, video_rect, video_rect, m_render_settings);
 		CComPtr<XySubRenderFrame> xy_sub_render_frame = DEBUG_NEW XySubRenderFrame(config, 1);
-		auto tmp = boost::make_shared<XyBitmap>(render_video_rect, config.InvertedSpace());
+		auto tmp = std::make_shared<XyBitmap>(render_video_rect, config.InvertedSpace());
 		// A new XyBitmap is transparent premultiplied BGRA with inverted alpha,
 		// which is also the in-place CSRI_F_BGRA surface expected by VSFilterMod.
 		csri_frame frame = {
@@ -5394,7 +5394,7 @@ void CRenderedTextSubtitle::RenderOneSubtitle( const SIZECoor2& output_size,
         clipper_offset.x = static_cast<int>(sub2.clip_offset.x * s->m_target_scale_x);
         clipper_offset.y = static_cast<int>(sub2.clip_offset.y * s->m_target_scale_y);
     }
-    auto clipper = boost::make_shared<CClipperPaintMachine>(s->m_pClipper, clipper_offset);
+    auto clipper = std::make_shared<CClipperPaintMachine>(s->m_pClipper, clipper_offset);
 
     CRect iclipRect[4];
     iclipRect[0] = CRect(0             , 0              , output_size.cx>>3, clipRect.top     );

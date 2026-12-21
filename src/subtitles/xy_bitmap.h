@@ -2,7 +2,7 @@
 #define __XY_BITMAP_674EB983_2A49_432D_A750_62C3B3E9DA67_H__
 
 #include <atltypes.h>
-#include <boost/shared_ptr.hpp>
+#include <memory>
 #include <vector>
 #include "../subpic/color_conv_table.h"
 #include "XySubRenderIntf.h"
@@ -85,7 +85,7 @@ struct XySubRenderFrameConfig
 class XySubRenderFrame : public CUnknown, public IXySubRenderFrame
 {
 public:
-    using SharedBitmap = boost::shared_ptr<XyBitmap>;
+    using SharedBitmap = std::shared_ptr<XyBitmap>;
     struct Bitmap {
         ULONGLONG id;
         SharedBitmap pixels;

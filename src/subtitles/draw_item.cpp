@@ -3,7 +3,7 @@
 #include <atomic>
 #include <vector>
 #include <algorithm>
-#include <boost/shared_ptr.hpp>
+#include <memory>
 #include "xy_overlay_paint_machine.h"
 #include "xy_clipper_paint_machine.h"
 #include "../SubPic/ISubPic.h"
@@ -185,7 +185,7 @@ SharedPtrDrawItem DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& 
     const SharedPtrCClipperPaintMachine &clipper, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder,
     const SharedPtrConstModPaintSource& mod_paint_source )
 {
-    auto result = boost::make_shared<DrawItem>();
+    auto result = std::make_shared<DrawItem>();
     result->overlay_paint_machine = overlay_paint_machine;
     result->clip_rect             = clipRect;
     result->clipper               = clipper;
@@ -206,7 +206,7 @@ const SharedPtrDrawItemHashKey& DrawItem::GetHashKey()
 {
     // Clipped items and direct surface draws never enter the bitmap cache.
     if (!m_key) {
-        m_key = boost::make_shared<DrawItemHashKey>(*this);
+        m_key = std::make_shared<DrawItemHashKey>(*this);
         m_key->UpdateHashValue();
     }
     return m_key;
@@ -374,7 +374,7 @@ CComPtr<XySubRenderFrame> CompositeDrawItem::Draw(CompositeDrawItemListList& com
         if (POSITION pos = cache->Lookup(id)) {
             frame->AddBitmap(cache->GetAt(pos), id);
         } else {
-            frame->AddBitmap(boost::make_shared<XyBitmap>(group.clip_rect, config.InvertedSpace()), id);
+            frame->AddBitmap(std::make_shared<XyBitmap>(group.clip_rect, config.InvertedSpace()), id);
             group.PrepareMasks();
             new_bitmaps.push_back(i);
         }

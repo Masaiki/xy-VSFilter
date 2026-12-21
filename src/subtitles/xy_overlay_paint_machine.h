@@ -2,12 +2,13 @@
 #define __XY_OVERLAY_PAINT_MACHINE_47C522B7_4317_441C_A536_5F667DCB0141_H__
 
 #include "RTS.h"
+#include <memory>
 
 class OverlayPaintMachine;
-typedef ::boost::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
+typedef std::shared_ptr<OverlayPaintMachine> SharedPtrOverlayPaintMachine;
 
 class OverlayKey;
-typedef ::boost::shared_ptr<OverlayKey> SharedPtrOverlayKey;
+typedef std::shared_ptr<OverlayKey> SharedPtrOverlayKey;
 
 // One coverage plane per distinct word and placement. Normal outlines can
 // share the body's machine because both planes are stored in one overlay.

@@ -1,6 +1,6 @@
 #include "stdafx.h"
 #include "XySubRenderProviderWrapper.h"
-#include <boost/make_shared.hpp>
+#include <memory>
 
 #if ENABLE_XY_LOG_RENDERER_REQUEST2
 #  define TRACE_RENDERER_REQUEST(msg) XY_LOG_TRACE(msg)
@@ -409,7 +409,7 @@ HRESULT XySubRenderProviderWrapper2::CombineBitmaps(CComPtr<IXySubRenderFrame>& 
     const XySubRenderFrameConfig config(space, params.output_rect, params.subtitle_target_rect);
     CComPtr<XySubRenderFrame> combined = DEBUG_NEW XySubRenderFrame(config, 1);
     if (!bounds.IsRectEmpty()) {
-        auto bitmap = boost::make_shared<XyBitmap>(config.ToLocal(bounds), space);
+        auto bitmap = std::make_shared<XyBitmap>(config.ToLocal(bounds), space);
         for (int i = 0; i < count; ++i) {
             CPoint pos;
             CSize size;
