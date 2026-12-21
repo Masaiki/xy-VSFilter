@@ -2,7 +2,7 @@
 
 Run from PowerShell 7 with Visual Studio 2022 C++/MFC tools, the Windows SDK,
 and vcpkg (`VCPKG_ROOT`) set up as described in the
-[build instructions](../../README.md#building-from-source):
+[Windows build guide](../../docs/building.md).
 
 ```powershell
 ./scripts/Run-RegressionTests.ps1 -Configuration Release -Platform x64

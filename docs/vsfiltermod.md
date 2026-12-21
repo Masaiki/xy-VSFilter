@@ -1,0 +1,82 @@
+# VSFilterMod compatibility
+
+Use this mode for ASS scripts written for [VSFilterMod](https://github.com/Masaiki/VSFilterMod).
+Both filters include it. You can try it without installing another DLL.
+
+## Enable MOD mode
+
+Select [VSFilter (legacy)](../README.md#subtitle-rendering) in the active filter's
+properties, then set **VSFilter compatibility** to **VSFilterMod** on the same tab.
+
+The filter remembers the compatibility mode when you switch to libass.
+It takes effect again when you return to VSFilter. Choose **xy-VSFilter (default)**
+to restore the classic interpretation of ASS tags.
+
+Automatic detection would be ambiguous. For example, MOD interprets `\rnd20`
+as random displacement. In xy mode, the same text starts with the standard
+`\r` style reset followed by the style name `nd20`.
+
+## Try an effect
+
+Paste one of these examples into the **Text** field of an ASS dialogue event.
+The braces and backslashes are part of the subtitle text.
+
+### Four-color gradient
+
+```ass
+{\1vc(&H0000FF&,&H00FF00&,&HFF0000&,&HFFFFFF&)}Four colors
+```
+
+The four values set the corner colors of the primary fill. ASS uses BGR
+order, so `&H0000FF&` is red. Use `\1va` to vary transparency across the fill.
+
+### Curved motion
+
+```ass
+{\an7\moves3(10,40,100,80,240,40)}Moving
+```
+
+The text starts at `(10,40)` and ends at `(240,40)`. The middle point
+`(100,80)` controls the curve. Coordinates use the script's resolution.
+
+### Image fill
+
+```ass
+{\1img(texture.png,0,0)}Image fill
+```
+
+Put `texture.png` beside the external ASS file. The last two arguments are
+horizontal and vertical image offsets. **Only PNG images are supported**,
+including images embedded in the ASS `[Graphics]` section.
+
+If you see the wrong image, check for a duplicate name. For a relative path,
+the renderer tries these locations in order until it can decode the image.
+
+1. A matching resource in `[Graphics]`
+2. The host application's current working directory
+3. The resource directory supplied by Aegisub, when running in Aegisub
+4. The directory containing the subtitle file
+
+If the image is missing, check its dimensions. Neither side may exceed
+16,384 pixels, and the decoded RGBA image must fit in 128 MiB.
+
+## Supported extensions
+
+| Effect | Tags |
+| --- | --- |
+| Image fills | `\1img` through `\4img` |
+| Color gradients | `\1vc` through `\4vc` |
+| Alpha gradients | `\1va` through `\4va` |
+| Transformations | `\distort`, `\frs`, `\fsvp`, `\z` |
+| Motion | `\mover`, `\moves3`, `\moves4`, `\movevc` |
+| Jitter and random effects | `\jitter`, `\rnd`, `\rndx`, `\rndy`, `\rndz`, `\rnds` |
+| Uniform scaling | `\fsc120` sets both horizontal and vertical scale to 120%. |
+| Position with depth | `\pos(x,y,z)` adds a Z coordinate to the usual two-dimensional position. |
+| Moving rotation origin | `\org(x1,y1,x2,y2)` moves the origin between two points. The six-argument form adds start and end times. |
+
+Some scripts can render differently from the original VSFilterMod. If you
+[report a difference](https://github.com/Masaiki/xy-VSFilter/issues), include
+a short ASS sample, any required image resources, a timestamp and screenshots
+of the expected and actual results.
+
+[Back to the playback guide](../README.md#subtitle-rendering) · [Source and license](../NOTICE-VSFilterMod.md)
