@@ -2,7 +2,7 @@
 #define __TEST_MEDIA_SIDE_DATA_H__
 
 #include <gtest/gtest.h>
-#include "../../src/filters/BaseClasses/streams.h"
+#include <baseclasses/streams.h>
 #include "../../src/filters/transform/basevideofilter/BaseVideoFilter.h"
 #include "../../src/filters/transform/basevideofilter/MediaSideData.h"
 

@@ -1,0 +1,10 @@
+--- a/guidutil.h
++++ b/guidutil.h
+@@ -27,2 +27,3 @@
+ class CGuidNameList {
++#ifdef USE_STD_STRING
+     static inline const GuidStringEntry* m_pStrGuids = nullptr;
+@@ -31,2 +32,3 @@
+     static inline size_t                 m_nStrWaves = 0;
++#endif
+ public:

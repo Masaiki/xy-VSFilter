@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
-#include "../../src/filters/BaseClasses/streams.h"
+#include <baseclasses/streams.h>
 #include <dvdmedia.h>
 #include "../../src/subpic/MemSubPic.h"
 #include "../../src/filters/transform/BaseVideoFilter/BaseVideoFilter.h"

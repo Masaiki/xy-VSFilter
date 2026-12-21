@@ -24,7 +24,7 @@
 #include <functional>
 
 #include <atlcoll.h>
-#include <wxutil.h>
+#include <baseclasses/wxutil.h>
 #include "TextFile.h"
 #include "GFN.h"
 #include "libass_context.h"
