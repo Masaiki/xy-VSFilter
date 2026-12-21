@@ -13,8 +13,9 @@ The script builds the dependencies and test executable, then runs:
 - `unit-tests`: all compiled tests except `OverallTest`, including the libass
   scalar-reference and golden comparisons (70 render/format/bitmap-limit cases),
   empty-frame transitions, cached-frame format/range/size changes, bitmap identity
-  and grouping, subtitle file encodings, color conversion, font fallback, HDR side
-  data, and cross-subtype VideoInfo2 metadata.
+  and grouping, subtitle file encodings, VobSub extraction from RAR archives,
+  color conversion, font fallback, HDR side data, and cross-subtype VideoInfo2
+  metadata.
 - `csri-smoke`: the `OverallTest` suite, using the synthetic
   `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
   CSRI, rejects unsupported pixel formats, and renders twice on the same instance
