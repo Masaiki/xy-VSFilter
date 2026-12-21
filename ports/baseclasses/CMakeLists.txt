@@ -10,7 +10,7 @@ target_compile_definitions(strmbase PRIVATE
 )
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     # The Win32 headers declare non-COM helpers with the __stdcall ABI.
-    target_compile_options(strmbase PRIVATE /Gz /arch:IA32)
+    target_compile_options(strmbase PRIVATE /Gz)
     target_compile_definitions(strmbase PRIVATE _WIN32_DCOM)
 endif()
 

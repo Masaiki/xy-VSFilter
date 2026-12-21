@@ -27,6 +27,8 @@ For a script that uses VSFilterMod effects, either filter works. Follow the
 
 ## Installation
 
+The filters require Windows 7 or later and a processor with SSE2.
+
 ### Manual installation
 
 1. Close the player. Download the archive for your chosen filter from
