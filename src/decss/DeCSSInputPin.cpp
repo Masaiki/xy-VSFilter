@@ -21,7 +21,7 @@
 
 #include "stdafx.h"
 #include <atlbase.h>
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include <dvdmedia.h>
 #include <ks.h>
 #include <ksmedia.h>

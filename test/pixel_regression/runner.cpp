@@ -1,5 +1,5 @@
 #include <afxwin.h>
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include <fstream>
 #include <sstream>
 #include <vector>

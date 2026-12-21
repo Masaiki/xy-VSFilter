@@ -41,7 +41,7 @@
 
 #include "vsfilter_config.h"
 
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include "../DSUtil/DSUtil.h"
 #include "../DSUtil/SharedInclude.h"
 #include "xy_malloc.h"

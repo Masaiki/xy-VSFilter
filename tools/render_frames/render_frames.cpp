@@ -13,7 +13,7 @@
 
 #include "vsfilter_config.h"
 
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include "DSUtil.h"
 #include "SharedInclude.h"
 
