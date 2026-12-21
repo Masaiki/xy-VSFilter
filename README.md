@@ -254,5 +254,6 @@ The VSFilterMod-derived compatibility work is covered by GPLv3. See
 [NOTICE-VSFilterMod.md](NOTICE-VSFilterMod.md) for its source, copyright,
 and distribution details.
 
-Release archives include these license texts, [COPYING.GPLv3](COPYING.GPLv3),
-and the licenses of the statically linked libraries under `licenses/`.
+In release archives, the `licenses/` folder contains `License.txt`,
+[COPYING.GPLv3](COPYING.GPLv3), `NOTICE-VSFilterMod.md`, and the licenses
+of the statically linked libraries.
