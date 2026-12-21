@@ -1,0 +1,14 @@
+{
+  "name": "baseclasses",
+  "version-date": "2025-03-29",
+  "description": "DirectShow BaseClasses from Windows classic samples with MPC-BE changes",
+  "homepage": "https://github.com/v0lt/BaseClasses",
+  "license": null,
+  "supports": "windows & !uwp & (x86 | x64) & static",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

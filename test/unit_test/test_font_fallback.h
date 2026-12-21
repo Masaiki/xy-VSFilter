@@ -1,7 +1,7 @@
 #pragma once
 
 #include <afxwin.h>
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <vector>

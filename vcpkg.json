@@ -2,6 +2,7 @@
   "name": "xy-vsfilter",
   "dependencies": [
     "libass",
+    "baseclasses",
     "boost-flyweight",
     {
       "name": "log4cplus",

@@ -4,7 +4,7 @@
 /************************************************************************/
 #include "vsfilter_config.h"
 #include <afxwin.h>
-#include <streams.h>
+#include <baseclasses/streams.h>
 #include "xy_logger.h"
 #include <fstream>
 #include <moreuuids.h>

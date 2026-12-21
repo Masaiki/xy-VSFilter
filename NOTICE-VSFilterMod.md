@@ -13,8 +13,8 @@ notices are retained in the inherited source files.
 The new compatibility implementation covers tag semantics, transforms,
 gradients, image paint, resource lookup, motion, jitter, and related cache
 behavior. Files and code paths containing VSFilterMod-derived material must be
-distributed under GPLv3-compatible terms. A complete copy of GPLv3 is already
-included in this source tree at `SMP/liblzma/COPYING.GPLv3`.
+distributed under GPLv3-compatible terms. See [COPYING.GPLv3](COPYING.GPLv3) for the
+complete license text.
 
 `License.txt` remains the license notice for the original xy-VSFilter code.
 Distributors must comply with both that notice and the GPLv3 requirements

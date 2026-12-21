@@ -29,6 +29,10 @@ jobs:
             configuration: Release
             platform: x64
             publish: true
+          - name: debug-win32
+            configuration: Debug
+            platform: Win32
+            publish: false
           - name: debug-x64
             configuration: Debug
             platform: x64
@@ -102,6 +106,57 @@ jobs:
             -Configuration '${{ matrix.configuration }}' `
             -Platform '${{ matrix.platform }}' `
             -ResultsDirectory '.ci-results\${{ matrix.name }}'
+
+      # Keep real registration off developer machines. Each hosted VM starts clean.
+      - name: Check DirectShow registration and removal
+        if: matrix.publish
+        shell: pwsh
+        run: |
+          $platform = '${{ matrix.platform }}'
+          msbuild VSFilter.sln /t:xy_sub_filter_consumer /p:Configuration=Release /p:Platform=$platform /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /verbosity:minimal
+          if ($LASTEXITCODE) { throw 'Consumer build failed.' }
+
+          $win32 = $platform -eq 'Win32'
+          $view = if ($win32) { 'Registry32' } else { 'Registry64' }
+          $system = if ($win32) { 'SysWOW64' } else { 'System32' }
+          $regsvr = "$env:WINDIR\$system\regsvr32.exe"
+          $classes = [Microsoft.Win32.RegistryKey]::OpenBaseKey('ClassesRoot', $view)
+          $legacy = 'CLSID\{083863F1-70DE-11D0-BD40-00A0C911CE86}\Instance'
+          $filters = @{
+            'VSFilter.dll' = @('{93A22E7A-5091-45EF-BA61-6DA26156A5D0}', '{9852A670-F845-491B-9BE6-EBD841B8A613}')
+            'XySubFilter.dll' = @('{2DFCB782-EC20-4A7C-B530-4577ADB33F21}', '{6B237877-902B-4C6C-92F6-E63169A5166C}')
+            'xy_sub_filter_consumer.dll' = @('{DB6974B5-9BD1-45F5-8462-27A88019B352}')
+          }
+
+          Set-Location "bin\lib_17.0\$platform\Release"
+          foreach ($dll in $filters.Keys) {
+            foreach ($id in $filters[$dll]) {
+              if ($classes.OpenSubKey("$legacy\$id")) { throw "Already registered: $id" }
+            }
+            try {
+              $register = Start-Process $regsvr -ArgumentList '/s', $dll -Wait -PassThru
+              if ($register.ExitCode) { throw "Registration failed for $dll ($($register.ExitCode))" }
+              foreach ($id in $filters[$dll]) {
+                $entry = $classes.OpenSubKey("$legacy\$id")
+                if (!$entry) { throw "$dll missing from DirectShow Filters: $id" }
+                try {
+                  if ($entry.GetValue('CLSID') -ne $id -or !$entry.GetValue('FilterData')) {
+                    throw "Invalid DirectShow metadata for $id"
+                  }
+                  Write-Host "Found $dll $id in DirectShow Filters ($view)"
+                } finally {
+                  $entry.Dispose()
+                }
+              }
+            } finally {
+              $remove = Start-Process $regsvr -ArgumentList '/s', '/u', $dll -Wait -PassThru
+              if ($remove.ExitCode) { throw "Unregistration failed for $dll ($($remove.ExitCode))" }
+            }
+            foreach ($id in $filters[$dll]) {
+              if ($classes.OpenSubKey("$legacy\$id")) { throw "Still registered: $id" }
+            }
+          }
+          $classes.Dispose()
 
       # Runs even when the build or regression tests fail, since the
       # dependencies may have built fine, but only if the cache was set up.

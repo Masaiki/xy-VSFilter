@@ -10,6 +10,13 @@
     </ClCompile>
   </ItemDefinitionGroup>
 
+  <!-- DirectShow BaseClasses uses the SDK's interface IDs and multimedia timers. -->
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>strmiids.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgRoot)' != ''" />
   <!-- The pinned vcpkg.targets only tracks the two root JSON files for incremental installs. -->
   <ItemGroup>
