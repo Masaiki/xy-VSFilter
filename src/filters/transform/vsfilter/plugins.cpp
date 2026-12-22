@@ -32,6 +32,11 @@
 #include "../../../subpic/SimpleSubPicWrapper.h"
 #include "DirectVobSub.h"
 #include "vfr.h"
+#include "TextSubRenderer.h"
+#include <VapourSynth4.h>
+#include <cmath>
+#include <memory>
+#include <vector>
 
 #ifndef _WIN64
 #include "vd2/extras/FilterSDK/VirtualDub.h"
@@ -72,7 +77,7 @@ public:
     {
         m_xy_str_opt[STRING_NAME] = L"CFilter";
 
-        //fix me: should not do init here
+        CAutoLock lock(&RenderLock());
         CacheManager::GetPathDataMruCache()->SetMaxItemNum(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
         CacheManager::GetScanLineData2MruCache()->SetMaxItemNum(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
         CacheManager::GetOverlayNoBlurMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
@@ -91,7 +96,15 @@ public:
 
         CAMThread::Create();
     }
-	virtual ~CFilter() {CAMThread::CallWorker(0);}
+    virtual ~CFilter()
+    {
+        // A pending reload may need RenderLock before the worker can exit.
+        CAMThread::CallWorker(0);
+        CAMThread::Close();
+        CAutoLock lock(&RenderLock());
+        m_simple_provider.Release();
+        m_pSubPicProvider.Release();
+    }
 
     DECLARE_IUNKNOWN;
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv)
@@ -191,11 +204,11 @@ public:
         ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
     }
 
-    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    HRESULT LookupSubPic(SubPicDesc& dst, REFERENCE_TIME rt, double fps, ISimpleSubPic** output)
     {
         HRESULT hr = NOERROR;
         if(!m_pSubPicProvider)
-            return(false);
+            return E_FAIL;
 
         CSize size(dst.w, dst.h);
 
@@ -204,15 +217,16 @@ public:
             if(!(m_simple_provider = new SimpleSubPicProvider2(dst.type, size, size, CRect(CPoint(0,0), size), this, &hr)) || FAILED(hr))
             {
                 m_simple_provider = NULL;
-                return(false);
+                return FAILED(hr) ? hr : E_OUTOFMEMORY;
             }
-            hr = XySetSize(SIZE_ORIGINAL_VIDEO, size);
-            CHECK_N_LOG(hr, "Failed to set option");
+            // SIZE_ORIGINAL_VIDEO is read-only to option clients. The host supplies it here.
+            m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = size;
         }
 
+        // Another filter may have changed the shared conversion table.
+        SetYuvMatrix(dst);
         if(m_SubPicProviderId != (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider)
         {
-            SetYuvMatrix(dst);
             CSize playres(0,0);
             CLSID clsid;
             CComQIPtr<IPersist> tmp = m_pSubPicProvider;
@@ -224,13 +238,20 @@ public:
             }
             m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = playres;
 
-            m_simple_provider->SetSubPicProvider(m_pSubPicProvider);
+            if (fps > 0 && std::isfinite(fps)) m_simple_provider->SetFPS(fps);
+            hr = m_simple_provider->SetSubPicProvider(m_pSubPicProvider);
+            if (FAILED(hr)) return hr;
             m_SubPicProviderId = (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider;
         }
 
-		CComPtr<ISimpleSubPic> pSubPic;
-		if(!m_simple_provider->LookupSubPic(rt, &pSubPic))
-			return(false);
+        return m_simple_provider->LookupSubPic(rt, output) ? S_OK : S_FALSE;
+    }
+
+    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    {
+        CAutoLock lock(&RenderLock());
+        CComPtr<ISimpleSubPic> pSubPic;
+        if (LookupSubPic(dst, rt, fps, &pSubPic) != S_OK) return false;
 
         if(dst.type == MSP_RGB32 || dst.type == MSP_RGB24 || dst.type == MSP_RGB16 || dst.type == MSP_RGB15)
             dst.h = -dst.h;
@@ -241,15 +262,15 @@ public:
 
 	DWORD ThreadProc()
 	{
-		SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST);
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
 
 		CAtlArray<HANDLE> handles;
 		handles.Add(GetRequestHandle());
 
-		CString fn = GetFileName();
+		// fn names the file with an active directory notification.
+		CString fn;
 		CFileStatus fs;
 		fs.m_mtime = 0;
-		CFileGetStatus(fn, fs);
 
 		while(1)
 		{
@@ -260,7 +281,7 @@ public:
 				Reply(S_OK);
 				break;
 			}
-			else if(WAIT_OBJECT_0 + 1 >= i && i <= WAIT_OBJECT_0 + handles.GetCount())
+			else if(i == WAIT_OBJECT_0 + 1)
 			{
 				if(FindNextChangeNotification(handles[i - WAIT_OBJECT_0]))
 				{
@@ -272,10 +293,13 @@ public:
 					{
 						fs.m_mtime = fs2.m_mtime;
 
+						CAutoLock lock(&RenderLock());
+						if (fn != GetFileName()) continue;
 						if(CComQIPtr<ISubStream> pSubStream = m_pSubPicProvider)
 						{
 							CAutoLock cAutoLock(&m_csSubLock);
-							pSubStream->Reload();
+							if (SUCCEEDED(pSubStream->Reload()) && m_simple_provider)
+								m_simple_provider->Invalidate();
 						}
 					}
 				}
@@ -286,13 +310,18 @@ public:
 
 				if(fn != fn2)
 				{
+					if (handles.GetCount() > 1) {
+						FindCloseChangeNotification(handles[1]);
+						handles.SetCount(1);
+						fn.Empty();
+					}
+					if (fn2.IsEmpty()) continue;
 					CPath p(fn2);
 					p.RemoveFileSpec();
 					HANDLE h = FindFirstChangeNotification(p, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE); 
 					if(h != INVALID_HANDLE_VALUE)
 					{
 						fn = fn2;
-						handles.SetCount(1);
 						handles.Add(h);
 						CFileGetStatus(fn, fs);
 					}
@@ -303,8 +332,6 @@ public:
 				break;
 			}
 		}
-
-		m_hThread = 0;
 
 		for(size_t i = 1; i < handles.GetCount(); i++)
 			FindCloseChangeNotification(handles[i]);
@@ -323,6 +350,7 @@ public:
 
 	bool Open(CString fn)
 	{
+		CAutoLock lock(&RenderLock());
 		SetFileName(_T(""));
 		m_pSubPicProvider = NULL;
 
@@ -337,50 +365,48 @@ public:
 	}
 };
 
+// Both scripting APIs retain the registration data for the life of the plugin.
+static TextSubRenderer textSubFunctions[] = {TextSub, TextSubLibass, TextSubMod};
+
 class CTextSubFilter : virtual public CFilter
 {
-	int m_CharSet;
+    const TextSubRenderer m_renderer;
+    int m_CharSet;
 
 public:
-	CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1)
-		: m_CharSet(CharSet)
-	{
-		m_fps = fps;
-		if(!fn.IsEmpty()) Open(fn, CharSet);
-	}
+    explicit CTextSubFilter(const TextSubRenderer& renderer, CString fn = _T(""),
+                            int CharSet = DEFAULT_CHARSET, float fps = -1)
+        : m_renderer(renderer), m_CharSet(CharSet)
+    {
+        m_fps = fps;
+        if (!fn.IsEmpty()) Open(fn, CharSet);
+    }
 
-	int GetCharSet() {return(m_CharSet);}
+    int GetCharSet() const { return m_CharSet; }
 
-	bool Open(CString fn, int CharSet = DEFAULT_CHARSET)
-	{
-		SetFileName(_T(""));
-		m_pSubPicProvider = NULL;
+    bool Open(CString fn, int CharSet)
+    {
+        CAutoLock lock(&RenderLock());
+        SetFileName(_T(""));
+        m_pSubPicProvider.Release();
 
-		if(!m_pSubPicProvider)
-		{
-			if(ssf::CRenderer* ssf = new ssf::CRenderer(&m_csSubLock))
-			{
-				m_pSubPicProvider = (ISubPicProvider*)ssf;
-				if(ssf->Open(CString(fn))) SetFileName(fn);
-				else m_pSubPicProvider = NULL;
-			}
-		}
-
-		if(!m_pSubPicProvider)
-		{
-			if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
-			{
-				m_pSubPicProvider = (ISubPicProvider*)rts;
-				if(rts->Open(CString(fn), CharSet)) SetFileName(fn);
-				else m_pSubPicProvider = NULL;
-
-                m_script_selected_yuv = rts->m_eYCbCrMatrix;
-                m_script_selected_range = rts->m_eYCbCrRange;
-			}
-		}
-
-		return !!m_pSubPicProvider;
-	}
+        auto* ssfRenderer = new ssf::CRenderer(&m_csSubLock);
+        m_pSubPicProvider = static_cast<ISubPicProvider*>(ssfRenderer);
+        if (!ssfRenderer->Open(fn)) {
+            auto* rts = new CRenderedTextSubtitle(&m_csSubLock);
+            m_pSubPicProvider = static_cast<ISubPicProvider*>(rts);
+            m_renderer.Configure(*rts);
+            if (!rts->Open(fn, CharSet)) {
+                m_pSubPicProvider.Release();
+                return false;
+            }
+            m_script_selected_yuv = rts->m_eYCbCrMatrix;
+            m_script_selected_range = rts->m_eYCbCrRange;
+        }
+        m_CharSet = CharSet;
+        SetFileName(fn);
+        return true;
+    }
 };
 
 #ifndef _WIN64
@@ -405,7 +431,7 @@ public:
                 dst.pitch = fa->src.pitch;
                 dst.bits = (BYTE*)fa->src.data;
 
-                Render(dst, 10000i64 * fa->pfsi->lSourceFrameMS, (float)1000 / fa->pfsi->lMicrosecsPerFrame);
+                Render(dst, 10000i64 * fa->pfsi->lSourceFrameMS, (float)1000000 / fa->pfsi->lMicrosecsPerFrame);
 
                 return 0;
             }
@@ -457,8 +483,8 @@ public:
         class CTextSubVirtualDubFilter : public CTextSubFilter, public CVirtualDubFilter
         {
         public:
-            CTextSubVirtualDubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET)
-                : CTextSubFilter(fn, CharSet) {}
+            explicit CTextSubVirtualDubFilter(const TextSubRenderer& renderer)
+                : CTextSubFilter(renderer) {}
 
             int ConfigProc(FilterActivation* fa, const FilterFunctions* ff, HWND hwnd) {
                 AFX_MANAGE_STATE(AfxGetStaticModuleState());
@@ -471,13 +497,13 @@ public:
                 fd.m_pOFN->hInstance = AfxGetResourceHandle();
                 fd.m_pOFN->lpTemplateName = MAKEINTRESOURCE(IDD_TEXTSUBOPENTEMPLATE);
                 fd.m_pOFN->lpfnHook = (LPOFNHOOKPROC)OpenHookProc;
-                fd.m_pOFN->lCustData = (LPARAM)DEFAULT_CHARSET;
+                fd.m_pOFN->lCustData = GetCharSet();
 
                 if (fd.DoModal() != IDOK) {
                     return 1;
                 }
 
-                return Open(fd.GetPathName(), fd.m_pOFN->lCustData) ? 0 : 1;
+                return Open(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData)) ? 0 : 1;
             }
 
             void StringProc(const FilterActivation* fa, const FilterFunctions* ff, char* str) {
@@ -504,8 +530,9 @@ public:
 
         int textsubInitProc(FilterActivation* fa, const FilterFunctions* ff)
         {
-            *(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CTextSubVirtualDubFilter();
-            return !(*(CVirtualDubFilter**)fa->filter_data);
+            const auto& renderer = *static_cast<const TextSubRenderer*>(fa->filter->private_data);
+            *(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CTextSubVirtualDubFilter(renderer);
+            return 0;
         }
 
         void baseDeinitProc(FilterActivation* fa, const FilterFunctions* ff)
@@ -560,12 +587,8 @@ public:
         void textsubScriptConfig(IScriptInterpreter* isi, void* lpVoid, CScriptValue* argv, int argc)
         {
             FilterActivation* fa = (FilterActivation*)lpVoid;
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            if (f) {
-                delete f;
-            }
-            f = DEBUG_NEW CTextSubVirtualDubFilter(CString(*argv[0].asString()), argv[1].asInt());
-            *(CVirtualDubFilter**)fa->filter_data = f;
+            auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
+            static_cast<CTextSubVirtualDubFilter*>(filter)->Open(CString(*argv[0].asString()), argv[1].asInt());
         }
 
         ScriptFunctionDef vobsub_func_defs[] = {
@@ -608,7 +631,7 @@ public:
         struct FilterDefinition filterDef_textsub = {
             NULL, NULL, NULL,           // next, prev, module
             "TextSub",                  // name
-            "Adds subtitles from srt, sub, psb, smi, ssa, ass file formats.", // desc
+            "Adds text subtitles using legacy VSFilter.", // desc
             "Gabest",                   // maker
             NULL,                       // private_data
             sizeof(CVirtualDubFilter**), // inst_data_size
@@ -624,33 +647,7 @@ public:
             baseFssProc,                // fssProc
         };
 
-        static FilterDefinition* fd_vobsub;
-        static FilterDefinition* fd_textsub;
-
-        extern "C" __declspec(dllexport) int __cdecl VirtualdubFilterModuleInit2(FilterModule* fm, const FilterFunctions* ff, int& vdfd_ver, int& vdfd_compat)
-        {
-            fd_vobsub = ff->addFilter(fm, &filterDef_vobsub, sizeof(FilterDefinition));
-            if (!fd_vobsub) {
-                return 1;
-            }
-            fd_textsub = ff->addFilter(fm, &filterDef_textsub, sizeof(FilterDefinition));
-            if (!fd_textsub) {
-                return 1;
-            }
-
-            vdfd_ver = VIRTUALDUB_FILTERDEF_VERSION;
-            vdfd_compat = VIRTUALDUB_FILTERDEF_COMPATIBLE;
-
-            return 0;
-        }
-
-        extern "C" __declspec(dllexport) void __cdecl VirtualdubFilterModuleDeinit(FilterModule* fm, const FilterFunctions* ff)
-        {
-            ff->removeFilter(fd_textsub);
-            ff->removeFilter(fd_vobsub);
-        }
-    }/**/
-
+    }
 #else
     //
     // VirtualDub new plugin interface sdk 1.1
@@ -672,7 +669,7 @@ public:
                 dst.pitch = fa->src.pitch;
                 dst.bits = (BYTE*)fa->src.data;
 
-                Render(dst, 10000i64 * fa->pfsi->lSourceFrameMS, (float)1000 / fa->pfsi->lMicrosecsPerFrame);
+                Render(dst, 10000i64 * fa->pfsi->lSourceFrameMS, (float)1000000 / fa->pfsi->lMicrosecsPerFrame);
 
                 return 0;
             }
@@ -724,8 +721,8 @@ public:
         class CTextSubVirtualDubFilter : public CTextSubFilter, public CVirtualDubFilter
         {
         public:
-            CTextSubVirtualDubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET)
-                : CTextSubFilter(fn, CharSet) {}
+            explicit CTextSubVirtualDubFilter(const TextSubRenderer& renderer)
+                : CTextSubFilter(renderer) {}
 
             int ConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd) {
                 AFX_MANAGE_STATE(AfxGetStaticModuleState());
@@ -740,17 +737,18 @@ public:
                 fd.m_pOFN->hInstance = AfxGetResourceHandle();
                 fd.m_pOFN->lpTemplateName = MAKEINTRESOURCE(IDD_TEXTSUBOPENTEMPLATE);
                 fd.m_pOFN->lpfnHook = (LPOFNHOOKPROC)OpenHookProc;
-                fd.m_pOFN->lCustData = (LPARAM)DEFAULT_CHARSET;
+                fd.m_pOFN->lCustData = GetCharSet();
 #else
                 const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt||");
                 CFileDialog fd(TRUE, NULL, GetFileName(), OFN_ENABLESIZING | OFN_HIDEREADONLY,
                                formats, CWnd::FromHandle((HWND)hwnd), sizeof(OPENFILENAME));
+                fd.m_pOFN->lCustData = GetCharSet();
 #endif
                 if (fd.DoModal() != IDOK) {
                     return 1;
                 }
 
-                return Open(fd.GetPathName(), fd.m_pOFN->lCustData) ? 0 : 1;
+                return Open(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData)) ? 0 : 1;
             }
 
             void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str) {
@@ -776,7 +774,9 @@ public:
 
         int textsubInitProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
         {
-            return ((*(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CTextSubVirtualDubFilter()) == NULL);
+            const auto& renderer = *static_cast<const TextSubRenderer*>(fa->filter->private_data);
+            *(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CTextSubVirtualDubFilter(renderer);
+            return 0;
         }
 
         void baseDeinitProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
@@ -831,12 +831,8 @@ public:
         void textsubScriptConfig(IVDXScriptInterpreter* isi, void* lpVoid, VDXScriptValue* argv, int argc)
         {
             VDXFilterActivation* fa = (VDXFilterActivation*)lpVoid;
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            if (f) {
-                delete f;
-            }
-            f = DEBUG_NEW CTextSubVirtualDubFilter(CString(*argv[0].asString()), argv[1].asInt());
-            *(CVirtualDubFilter**)fa->filter_data = f;
+            auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
+            static_cast<CTextSubVirtualDubFilter*>(filter)->Open(CString(*argv[0].asString()), argv[1].asInt());
         }
 
         VDXScriptFunctionDef vobsub_func_defs[] = {
@@ -879,7 +875,7 @@ public:
         struct VDXFilterDefinition filterDef_textsub = {
             NULL, NULL, NULL,           // next, prev, module
             "TextSub",                  // name
-            "Adds subtitles from srt, sub, psb, smi, ssa, ass file formats.", // desc
+            "Adds text subtitles using legacy VSFilter.", // desc
             "Gabest",                   // maker
             NULL,                       // private_data
             sizeof(CVirtualDubFilter**), // inst_data_size
@@ -895,29 +891,55 @@ public:
             baseFssProc,                // fssProc
         };
 
-        static VDXFilterDefinition* fd_vobsub;
-        static VDXFilterDefinition* fd_textsub;
-
-        extern "C" __declspec(dllexport) int __cdecl VirtualdubFilterModuleInit2(VDXFilterModule* fm, const VDXFilterFunctions* ff, int& vdfd_ver, int& vdfd_compat)
-        {
-            if (((fd_vobsub = ff->addFilter(fm, &filterDef_vobsub, sizeof(VDXFilterDefinition))) == NULL)
-                    || ((fd_textsub = ff->addFilter(fm, &filterDef_textsub, sizeof(VDXFilterDefinition))) == NULL)) {
-                return 1;
-            }
-
-            vdfd_ver = VIRTUALDUB_FILTERDEF_VERSION;
-            vdfd_compat = VIRTUALDUB_FILTERDEF_COMPATIBLE;
-
-            return 0;
-        }
-
-        extern "C" __declspec(dllexport) void __cdecl VirtualdubFilterModuleDeinit(VDXFilterModule* fm, const VDXFilterFunctions* ff)
-        {
-            ff->removeFilter(fd_textsub);
-            ff->removeFilter(fd_vobsub);
-        }
     }
 #endif
+
+    namespace VirtualDub
+    {
+#ifdef _WIN64
+        using VirtualDubNew::filterDef_vobsub;
+        using VirtualDubNew::filterDef_textsub;
+        using FilterDefinition = VDXFilterDefinition;
+        using FilterModule = VDXFilterModule;
+        using FilterFunctions = VDXFilterFunctions;
+#endif
+        static FilterDefinition textDefinitions[_countof(textSubFunctions)];
+        static FilterDefinition* registered[1 + _countof(textSubFunctions)];
+        static size_t registeredCount;
+
+        extern "C" __declspec(dllexport) void __cdecl VirtualdubFilterModuleDeinit(FilterModule*, const FilterFunctions* ff)
+        {
+            while (registeredCount)
+                ff->removeFilter(registered[--registeredCount]);
+        }
+
+        extern "C" __declspec(dllexport) int __cdecl VirtualdubFilterModuleInit2(FilterModule* fm, const FilterFunctions* ff, int& vdfd_ver, int& vdfd_compat)
+        {
+            registered[0] = ff->addFilter(fm, &filterDef_vobsub, sizeof(FilterDefinition));
+            if (!registered[0]) return 1;
+            registeredCount = 1;
+            for (size_t i = 0; i < _countof(textSubFunctions); ++i) {
+                auto& def = textDefinitions[i];
+                def = filterDef_textsub;
+                def.name = textSubFunctions[i].name;
+                if (textSubFunctions[i].backend == SUBTITLE_RENDER_BACKEND_LIBASS)
+                    def.desc = "Adds text subtitles using libass for ASS/SSA.";
+                else if (textSubFunctions[i].compatibility == VSFILTER_COMPATIBILITY_MOD)
+                    def.desc = "Adds text subtitles with VSFilterMod extensions.";
+                def.private_data = &textSubFunctions[i];
+                auto* added = ff->addFilter(fm, &def, sizeof(def));
+                if (!added) {
+                    VirtualdubFilterModuleDeinit(fm, ff);
+                    return 1;
+                }
+                registered[registeredCount++] = added;
+            }
+            vdfd_ver = VIRTUALDUB_FILTERDEF_VERSION;
+            vdfd_compat = VIRTUALDUB_FILTERDEF_COMPATIBLE;
+            return 0;
+        }
+    }
+
     //
     // Avisynth interface
     //
@@ -928,8 +950,12 @@ public:
 
         class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
         {
+            // Prefetch workers do not inherit the script's local variables.
+            const bool m_rgba;
+
         public:
-            CAvisynthFilter(PClip c, IScriptEnvironment* env) : GenericVideoFilter(c) {}
+            CAvisynthFilter(PClip c, IScriptEnvironment* env, bool mask = false)
+                : GenericVideoFilter(c), m_rgba(mask || (vi.IsRGB32() && env->GetVar("RGBA").AsBool())) {}
 
             PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env) {
                 PVideoFrame frame = child->GetFrame(n, env);
@@ -943,7 +969,7 @@ public:
                 dst.bits = (BYTE*)frame->GetWritePtr();
                 dst.bpp = vi.BitsPerPixel();
                 dst.type =
-                    vi.IsRGB32() ? (env->GetVar("RGBA").AsBool() ? MSP_RGBA : MSP_RGB32) :
+                    vi.IsRGB32() ? (m_rgba ? MSP_RGBA : MSP_RGB32) :
                         vi.IsRGB24() ? MSP_RGB24 :
                         vi.IsYUY2() ? MSP_YUY2 :
                         -1;
@@ -976,32 +1002,27 @@ public:
         class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
         {
         public:
-            CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1)
-                : CTextSubFilter(CString(fn), CharSet, fps)
-                , CAvisynthFilter(c, env) {
+            CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn,
+                                   const TextSubRenderer& renderer, int CharSet, float fps, bool mask = false)
+                : CTextSubFilter(renderer, CString(fn), CharSet, fps)
+                , CAvisynthFilter(c, env, mask) {
                 if (!m_pSubPicProvider) {
-                    env->ThrowError("TextSub: Can't open \"%s\"", fn);
+                    env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
                 }
             }
         };
 
-        AVSValue __cdecl TextSubCreateS(AVSValue args, void* user_data, IScriptEnvironment* env)
+        AVSValue __cdecl TextSubCreate(AVSValue args, void* user_data, IScriptEnvironment* env)
         {
-            return (DEBUG_NEW CTextSubAvisynthFilter(args[0].AsClip(), env, args[1].AsString()));
-        }
-
-        AVSValue __cdecl TextSubCreateSI(AVSValue args, void* user_data, IScriptEnvironment* env)
-        {
-            return (DEBUG_NEW CTextSubAvisynthFilter(args[0].AsClip(), env, args[1].AsString(), args[2].AsInt()));
-        }
-
-        AVSValue __cdecl TextSubCreateSIF(AVSValue args, void* user_data, IScriptEnvironment* env)
-        {
-            return (DEBUG_NEW CTextSubAvisynthFilter(args[0].AsClip(), env, args[1].AsString(), args[2].AsInt(), (float)args[3].AsFloat()));
+            const auto& renderer = *static_cast<const TextSubRenderer*>(user_data);
+            const int charset = args.ArraySize() >= 3 ? args[2].AsInt() : DEFAULT_CHARSET;
+            const float fps = args.ArraySize() >= 4 ? static_cast<float>(args[3].AsFloat()) : -1;
+            return DEBUG_NEW CTextSubAvisynthFilter(args[0].AsClip(), env, args[1].AsString(), renderer, charset, fps);
         }
 
         AVSValue __cdecl MaskSubCreateSIIFI(AVSValue args, void* user_data, IScriptEnvironment* env)
         {
+            const auto& renderer = *static_cast<const TextSubRenderer*>(user_data);
             AVSValue rgb32("RGB32");
             AVSValue  tab[5] = {
                 args[1],
@@ -1019,17 +1040,18 @@ public:
                 "pixel_type"
             };
             AVSValue clip(env->Invoke("Blackness", value, nom));
-            env->SetVar(env->SaveString("RGBA"), true);
-            return (DEBUG_NEW CTextSubAvisynthFilter(clip.AsClip(), env, args[0].AsString()));
+            return (DEBUG_NEW CTextSubAvisynthFilter(clip.AsClip(), env, args[0].AsString(), renderer, DEFAULT_CHARSET, -1, true));
         }
 
         extern "C" __declspec(dllexport) const char* __stdcall AvisynthPluginInit(IScriptEnvironment* env)
         {
             env->AddFunction("VobSub", "cs", VobSubCreateS, 0);
-            env->AddFunction("TextSub", "cs", TextSubCreateS, 0);
-            env->AddFunction("TextSub", "csi", TextSubCreateSI, 0);
-            env->AddFunction("TextSub", "csif", TextSubCreateSIF, 0);
-            env->AddFunction("MaskSub", "siifi", MaskSubCreateSIIFI, 0);
+            for (auto& renderer : textSubFunctions) {
+                env->AddFunction(renderer.name, "cs", TextSubCreate, &renderer);
+                env->AddFunction(renderer.name, "csi", TextSubCreate, &renderer);
+                env->AddFunction(renderer.name, "csif", TextSubCreate, &renderer);
+                env->AddFunction(renderer.maskName, "siifi", MaskSubCreateSIIFI, &renderer);
+            }
             env->SetVar(env->SaveString("RGBA"), false);
             return NULL;
         }
@@ -1043,10 +1065,14 @@ public:
 
         class CAvisynthFilter : public GenericVideoFilter, virtual public CFilter
         {
-        public:
-            VFRTranslator* vfr;
+            // Prefetch workers do not inherit the script's local variables.
+            const bool m_rgba;
 
-            CAvisynthFilter(PClip c, IScriptEnvironment* env, VFRTranslator* _vfr = 0) : GenericVideoFilter(c), vfr(_vfr) {}
+        public:
+            std::unique_ptr<VFRTranslator> vfr;
+
+            CAvisynthFilter(PClip c, IScriptEnvironment* env, std::unique_ptr<VFRTranslator> times = nullptr, bool mask = false)
+                : GenericVideoFilter(c), m_rgba(mask || (vi.IsRGB32() && env->GetVar("RGBA").AsBool())), vfr(std::move(times)) {}
 
             PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env) {
                 PVideoFrame frame = child->GetFrame(n, env);
@@ -1063,7 +1089,7 @@ public:
                 dst.bitsV = frame->GetWritePtr(PLANAR_V);
                 dst.bpp = dst.pitch / dst.w * 8; //vi.BitsPerPixel();
                 dst.type =
-                    vi.IsRGB32() ? (env->GetVar("RGBA").AsBool() ? MSP_RGBA : MSP_RGB32)  :
+                    vi.IsRGB32() ? (m_rgba ? MSP_RGBA : MSP_RGB32)  :
                         vi.IsRGB24() ? MSP_RGB24 :
                         vi.IsYUY2() ? MSP_YUY2 :
                 /*vi.IsYV12()*/ vi.pixel_type == VideoInfo::CS_YV12 ? (s_fSwapUV ? MSP_IYUV : MSP_YV12) :
@@ -1106,32 +1132,37 @@ public:
         class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
         {
         public:
-            CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator* vfr = 0) //vfr patch
-                : CTextSubFilter(CString(fn), CharSet, fps)
-                , CAvisynthFilter(c, env, vfr) {
+            CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn,
+                                   const TextSubRenderer& renderer, int CharSet, float fps,
+                                   std::unique_ptr<VFRTranslator> vfr, bool mask = false)
+                : CTextSubFilter(renderer, CString(fn), CharSet, fps)
+                , CAvisynthFilter(c, env, std::move(vfr), mask) {
                 if (!m_pSubPicProvider) {
-                    env->ThrowError("TextSub: Can't open \"%s\"", fn);
+                    env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
                 }
             }
         };
 
         AVSValue __cdecl TextSubCreateGeneral(AVSValue args, void* user_data, IScriptEnvironment* env)
         {
+            const auto& renderer = *static_cast<const TextSubRenderer*>(user_data);
             if (!args[1].Defined()) {
-                env->ThrowError("TextSub: You must specify a subtitle file to use");
+                env->ThrowError("%s: You must specify a subtitle file to use", renderer.name);
             }
-            VFRTranslator* vfr = 0;
+            std::unique_ptr<VFRTranslator> vfr;
             if (args[4].Defined()) {
-                vfr = GetVFRTranslator(args[4].AsString());
+                vfr = GetVFRTranslator(CString(args[4].AsString()));
+                if (!vfr) env->ThrowError("%s: Cannot read timecodes", renderer.name);
             }
 
             return (DEBUG_NEW CTextSubAvisynthFilter(
                         args[0].AsClip(),
                         env,
                         args[1].AsString(),
+                        renderer,
                         args[2].AsInt(DEFAULT_CHARSET),
                         (float)args[3].AsFloat(-1),
-                        vfr));
+                        std::move(vfr)));
         }
 
         AVSValue __cdecl TextSubSwapUV(AVSValue args, void* user_data, IScriptEnvironment* env)
@@ -1142,23 +1173,25 @@ public:
 
         AVSValue __cdecl MaskSubCreate(AVSValue args, void* user_data, IScriptEnvironment* env)/*SIIFI*/
         {
+            const auto& renderer = *static_cast<const TextSubRenderer*>(user_data);
             if (!args[0].Defined()) {
-                env->ThrowError("MaskSub: You must specify a subtitle file to use");
+                env->ThrowError("%s: You must specify a subtitle file to use", renderer.maskName);
             }
             if (!args[3].Defined() && !args[6].Defined()) {
-                env->ThrowError("MaskSub: You must specify either FPS or a VFR timecodes file");
+                env->ThrowError("%s: You must specify either FPS or a VFR timecodes file", renderer.maskName);
             }
-            VFRTranslator* vfr = 0;
+            std::unique_ptr<VFRTranslator> vfr;
             if (args[6].Defined()) {
-                vfr = GetVFRTranslator(args[6].AsString());
+                vfr = GetVFRTranslator(CString(args[6].AsString()));
+                if (!vfr) env->ThrowError("%s: Cannot read timecodes", renderer.maskName);
             }
 
             AVSValue rgb32("RGB32");
             AVSValue fps(args[3].AsFloat(25));
-            AVSValue  tab[6] = {
+            AVSValue tab[5] = {
                 args[1],
                 args[2],
-                args[3],
+                fps,
                 args[4],
                 rgb32
             };
@@ -1171,25 +1204,257 @@ public:
                 "pixel_type"
             };
             AVSValue clip(env->Invoke("Blackness", value, nom));
-            env->SetVar(env->SaveString("RGBA"), true);
-            //return (DNew CTextSubAvisynthFilter(clip.AsClip(), env, args[0].AsString()));
             return (DEBUG_NEW CTextSubAvisynthFilter(
                         clip.AsClip(),
                         env,
                         args[0].AsString(),
+                        renderer,
                         args[5].AsInt(DEFAULT_CHARSET),
                         (float)args[3].AsFloat(-1),
-                        vfr));
+                        std::move(vfr), true));
         }
 
         extern "C" __declspec(dllexport) const char* __stdcall AvisynthPluginInit2(IScriptEnvironment* env)
         {
             env->AddFunction("VobSub", "cs", VobSubCreateS, 0);
-            env->AddFunction("TextSub", "c[file]s[charset]i[fps]f[vfr]s", TextSubCreateGeneral, 0);
+            for (auto& renderer : textSubFunctions) {
+                env->AddFunction(renderer.name, "c[file]s[charset]i[fps]f[vfr]s", TextSubCreateGeneral, &renderer);
+                env->AddFunction(renderer.maskName, "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s", MaskSubCreate, &renderer);
+            }
             env->AddFunction("TextSubSwapUV", "b", TextSubSwapUV, 0);
-            env->AddFunction("MaskSub", "[file]s[width]i[height]i[fps]f[length]i[charset]i[vfr]s", MaskSubCreate, 0);
             env->SetVar(env->SaveString("RGBA"), false);
             return NULL;
+        }
+    }
+
+    namespace VapourSynth
+    {
+        struct Filter
+        {
+            VSNode* clip;
+            double fps;
+            std::unique_ptr<CFilter> subtitles;
+            std::unique_ptr<VFRTranslator> vfr;
+            std::vector<BYTE> packed;
+        };
+
+        HRESULT BlendRgb(ISimpleSubPic& subtitle, SubPicDesc& dst, VSFrame* frame,
+                         std::vector<BYTE>& bgr, const VSAPI* api)
+        {
+            // VapourSynth stores separate R/G/B planes. AlphaBlt expects packed BGR.
+            dst.bits = bgr.data();
+            dst.pitch = dst.w * 3;
+            dst.bpp = 24;
+            for (int plane = 0; plane < 3; ++plane) {
+                const auto* src = api->getReadPtr(frame, plane);
+                const auto stride = api->getStride(frame, plane);
+                for (int y = 0; y < dst.h; ++y) {
+                    auto* row = dst.bits + y * dst.pitch;
+                    for (int x = 0; x < dst.w; ++x)
+                        row[3 * x + 2 - plane] = src[y * stride + x];
+                }
+            }
+            HRESULT hr = subtitle.AlphaBlt(&dst);
+            if (FAILED(hr)) return hr;
+            for (int plane = 0; plane < 3; ++plane) {
+                auto* dest = api->getWritePtr(frame, plane);
+                const auto stride = api->getStride(frame, plane);
+                for (int y = 0; y < dst.h; ++y) {
+                    const auto* row = dst.bits + y * dst.pitch;
+                    for (int x = 0; x < dst.w; ++x)
+                        dest[y * stride + x] = row[3 * x + 2 - plane];
+                }
+            }
+            return hr;
+        }
+
+        HRESULT BlendYuv16(ISimpleSubPic& subtitle, SubPicDesc& dst, VSFrame* frame,
+                           std::vector<BYTE>& packed, const VSAPI* api)
+        {
+            // P016 has a full Y plane followed by interleaved 16-bit U/V samples.
+            dst.bits = packed.data();
+            dst.pitch = dst.w * 2;
+            dst.bpp = 16;
+            auto* uv = reinterpret_cast<uint16_t*>(dst.bits + dst.pitch * dst.h);
+            auto* luma = api->getWritePtr(frame, 0);
+            auto* u = reinterpret_cast<uint16_t*>(api->getWritePtr(frame, 1));
+            auto* v = reinterpret_cast<uint16_t*>(api->getWritePtr(frame, 2));
+            const auto pitchY = api->getStride(frame, 0);
+            const auto pitchU = api->getStride(frame, 1) / 2;
+            const auto pitchV = api->getStride(frame, 2) / 2;
+            for (int y = 0; y < dst.h; ++y)
+                memcpy(dst.bits + y * dst.pitch, luma + y * pitchY, dst.pitch);
+            for (int y = 0; y < dst.h / 2; ++y) {
+                for (int x = 0; x < dst.w / 2; ++x) {
+                    uv[y * dst.w + 2 * x] = u[y * pitchU + x];
+                    uv[y * dst.w + 2 * x + 1] = v[y * pitchV + x];
+                }
+            }
+            HRESULT hr = subtitle.AlphaBlt(&dst);
+            if (FAILED(hr)) return hr;
+            for (int y = 0; y < dst.h; ++y)
+                memcpy(luma + y * pitchY, dst.bits + y * dst.pitch, dst.pitch);
+            for (int y = 0; y < dst.h / 2; ++y) {
+                for (int x = 0; x < dst.w / 2; ++x) {
+                    u[y * pitchU + x] = uv[y * dst.w + 2 * x];
+                    v[y * pitchV + x] = uv[y * dst.w + 2 * x + 1];
+                }
+            }
+            return hr;
+        }
+
+        const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void**, VSFrameContext* ctx,
+                                     VSCore* core, const VSAPI* api)
+        {
+            auto& filter = *static_cast<Filter*>(instance);
+            if (reason == arInitial)
+                api->requestFrameFilter(n, filter.clip, ctx);
+            if (reason != arAllFramesReady) return nullptr;
+
+            const auto* vi = api->getVideoInfo(filter.clip);
+            SubPicDesc dst;
+            dst.w = vi->width;
+            dst.h = vi->height;
+            dst.type = vi->format.colorFamily == cfRGB ? MSP_RGB24 :
+                       vi->format.bitsPerSample == 16 ? MSP_P016 : MSP_IYUV;
+            dst.vidrect = CRect(0, 0, dst.w, dst.h);
+            const double seconds = filter.vfr ? filter.vfr->TimeStampFromFrameNumber(n) : n / filter.fps;
+            const double ticks = seconds * 10000000.0;
+            if (!std::isfinite(ticks) || ticks < double(INT64_MIN) || ticks >= double(INT64_MAX)) {
+                api->setFilterError("xyvsf: invalid subtitle timestamp", ctx);
+                return nullptr;
+            }
+            const auto rt = static_cast<REFERENCE_TIME>(ticks);
+
+            CAutoLock lock(&RenderLock());
+            CComPtr<ISimpleSubPic> subtitle;
+            const HRESULT hr = filter.subtitles->LookupSubPic(dst, rt, filter.fps, &subtitle);
+            if (FAILED(hr)) {
+                api->setFilterError("xyvsf: failed to initialize subtitle rendering", ctx);
+                return nullptr;
+            }
+            const VSFrame* src = api->getFrameFilter(n, filter.clip, ctx);
+            if (!subtitle) return src;
+            VSFrame* frame = api->copyFrame(src, core);
+            api->freeFrame(src);
+
+            HRESULT result;
+            if (dst.type == MSP_RGB24) {
+                result = BlendRgb(*subtitle, dst, frame, filter.packed, api);
+            } else if (dst.type == MSP_P016) {
+                result = BlendYuv16(*subtitle, dst, frame, filter.packed, api);
+            } else {
+                dst.bpp = 8;
+                dst.pitch = static_cast<int>(api->getStride(frame, 0));
+                dst.pitchUV = static_cast<int>(api->getStride(frame, 1));
+                dst.bits = api->getWritePtr(frame, 0);
+                dst.bitsU = api->getWritePtr(frame, 1);
+                dst.bitsV = api->getWritePtr(frame, 2);
+                result = subtitle->AlphaBlt(&dst);
+            }
+            if (FAILED(result)) {
+                api->freeFrame(frame);
+                api->setFilterError("xyvsf: failed to blend subtitle", ctx);
+                return nullptr;
+            }
+            return frame;
+        }
+
+        void VS_CC Free(void* instance, VSCore*, const VSAPI* api)
+        {
+            auto* filter = static_cast<Filter*>(instance);
+            api->freeNode(filter->clip);
+            delete filter;
+        }
+
+        void VS_CC Create(const VSMap* in, VSMap* out, void* userData, VSCore* core, const VSAPI* api)
+        try {
+            // Only the text functions supply a renderer preset. VobSub reads bitmap subtitles.
+            const auto* renderer = static_cast<const TextSubRenderer*>(userData);
+            std::unique_ptr<VSNode, decltype(api->freeNode)> clip(api->mapGetNode(in, "clip", 0, nullptr), api->freeNode);
+            const auto* vi = api->getVideoInfo(clip.get());
+            const auto& fmt = vi->format;
+            const bool yuv420 = fmt.colorFamily == cfYUV && fmt.subSamplingW == 1 && fmt.subSamplingH == 1;
+            const bool rgb24 = fmt.colorFamily == cfRGB && fmt.bitsPerSample == 8;
+            if (!vi->width || !vi->height || fmt.sampleType != stInteger ||
+                !(rgb24 || (yuv420 && (fmt.bitsPerSample == 8 || fmt.bitsPerSample == 16)))) {
+                api->mapSetError(out, "xyvsf: expected constant-size YUV420P8, YUV420P16 or RGB24 video");
+                return;
+            }
+
+            int error;
+            std::unique_ptr<VFRTranslator> vfr;
+            const char* timecodes = api->mapGetData(in, "vfr", 0, &error);
+            if (!error) {
+                if (strlen(timecodes) != size_t(api->mapGetDataSize(in, "vfr", 0, nullptr))) {
+                    api->mapSetError(out, "xyvsf: invalid timecodes path");
+                    return;
+                }
+                vfr = GetVFRTranslator(CA2W(timecodes, CP_UTF8));
+                if (!vfr) {
+                    api->mapSetError(out, "xyvsf: cannot read timecodes");
+                    return;
+                }
+            }
+            double fps = api->mapGetFloat(in, "fps", 0, &error);
+            if (error) {
+                fps = vi->fpsDen ? double(vi->fpsNum) / vi->fpsDen : 0;
+                // Timecodes supply timestamps. Frame-based subtitle formats still need a nominal rate.
+                if (!fps && vfr) fps = 25;
+            }
+            if (!std::isfinite(fps) || fps <= 0) {
+                api->mapSetError(out, renderer ? "xyvsf: specify a positive fps or provide vfr timecodes"
+                                               : "xyvsf: VobSub requires a constant frame rate");
+                return;
+            }
+            auto charset = api->mapGetInt(in, "charset", 0, &error);
+            if (error) charset = DEFAULT_CHARSET;
+            if (charset < 0 || charset > 255) {
+                api->mapSetError(out, "xyvsf: charset must be a Windows character set from 0 to 255");
+                return;
+            }
+            const char* file = api->mapGetData(in, "file", 0, nullptr);
+            if (!*file || strlen(file) != size_t(api->mapGetDataSize(in, "file", 0, nullptr))) {
+                api->mapSetError(out, "xyvsf: expected a subtitle file path");
+                return;
+            }
+
+            auto filter = std::make_unique<Filter>();
+            filter->fps = fps;
+            filter->vfr = std::move(vfr);
+            const CString path(CA2W(file, CP_UTF8));
+            if (renderer)
+                filter->subtitles = std::make_unique<CTextSubFilter>(*renderer, path, static_cast<int>(charset));
+            else
+                filter->subtitles = std::make_unique<CVobSubFilter>(path);
+            if (filter->subtitles->GetFileName().IsEmpty()) {
+                api->mapSetError(out, "xyvsf: cannot open subtitle file");
+                return;
+            }
+            if (rgb24 || fmt.bitsPerSample == 16) {
+                if (int64_t(vi->width) * vi->height > INT_MAX / 3) {
+                    api->mapSetError(out, "xyvsf: frame exceeds the packed buffer limit");
+                    return;
+                }
+                filter->packed.resize(size_t(vi->width) * vi->height * 3);
+            }
+
+            const VSFilterDependency dependency = {clip.get(), rpStrictSpatial};
+            filter->clip = clip.release();
+            api->createVideoFilter(out, renderer ? renderer->name : "VobSub", vi, GetFrame, Free, fmParallelRequests,
+                                   &dependency, 1, filter.release(), core);
+        } catch (const std::bad_alloc&) {
+            api->mapSetError(out, "xyvsf: cannot allocate subtitle filter or frame buffer");
+        }
+
+        VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* api)
+        {
+            api->configPlugin("com.xy.vsfilter", "xyvsf", "xy-VSFilter",
+                              VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
+            for (auto& renderer : textSubFunctions)
+                api->registerFunction(renderer.name, "clip:vnode;file:data;charset:int:opt;fps:float:opt;vfr:data:opt;",
+                                      "clip:vnode;", Create, &renderer, plugin);
+            api->registerFunction("VobSub", "clip:vnode;file:data;", "clip:vnode;", Create, nullptr, plugin);
         }
     }
 

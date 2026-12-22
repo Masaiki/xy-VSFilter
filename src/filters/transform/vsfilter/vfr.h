@@ -27,11 +27,14 @@
 #ifndef VFR_H
 #define VFR_H
 
+#include <memory>
+
 class VFRTranslator {
 public:
+	virtual ~VFRTranslator() = default;
 	virtual double TimeStampFromFrameNumber(int n) = 0;
 };
 
-VFRTranslator *GetVFRTranslator(const char *vfrfile);
+std::unique_ptr<VFRTranslator> GetVFRTranslator(const wchar_t* path);
 
 #endif

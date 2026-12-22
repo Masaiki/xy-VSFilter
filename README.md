@@ -10,7 +10,7 @@ and include the classic VSFilter renderer with optional **VSFilterMod** support.
 
 **[Download the latest release](https://github.com/Masaiki/xy-VSFilter/releases/latest)** ·
 [Quick start](#quick-start) · [Configuration](docs/configuration.md) ·
-[VSFilterMod](#vsfiltermod-compatibility) ·
+[VSFilterMod](#vsfiltermod-compatibility) · [Plugin APIs](#plugin-apis) ·
 [Troubleshooting](#troubleshooting) · [Build](#building-from-source)
 
 ## Features
@@ -105,6 +105,60 @@ try **VSFilter (legacy)**.
 For scripts written for VSFilterMod, [select the classic renderer](#subtitle-rendering)
 and set **VSFilter compatibility** to **VSFilterMod** on the same tab.
 See [MOD mode and examples](docs/vsfiltermod.md) for details.
+
+## Plugin APIs
+
+Load `VSFilter.dll` matching the host's bitness. Each entry selects its own
+renderer independently of the DirectShow settings. **Existing `TextSub` and
+`MaskSub` calls now use legacy VSFilter.** Use the Libass variants to keep
+the previous libass rendering of ASS/SSA. Other subtitle formats continue
+to use their native readers.
+
+| Renderer | AviSynth, VirtualDub and VapourSynth | AviSynth mask | CSRI renderer name |
+| --- | --- | --- | --- |
+| Legacy VSFilter | `TextSub` | `MaskSub` | `vsfilter_textsub` |
+| libass | `TextSubLibass` | `MaskSubLibass` | `vsfilter_textsub_libass` |
+| VSFilterMod | `TextSubMod` | `MaskSubMod` | `vsfilter_textsub_mod` |
+
+**AviSynth** keeps the same arguments for all three variants. This AviSynth
+2.5 example assumes a video clip named `clip`.
+
+```avs
+LoadPlugin("C:\filters\VSFilter.dll")
+TextSubLibass(clip, file="C:\subs\dialogue.ass")
+# Use this call to create a separate mask.
+# MaskSubMod("C:\subs\effects.ass", 1920, 1080, 24, 240)
+```
+
+**VirtualDub** lists each text filter separately. Choose the renderer when
+adding the filter. Saved scripts keep the same `Config(file, charset)` arguments.
+
+**VapourSynth API 4** uses the `xyvsf` namespace. Supply a constant-size
+`YUV420P8`, `YUV420P16` or `RGB24` clip and a UTF-8 path. Optional arguments
+are `charset` (Windows character set), `fps` (subtitle timing override) and
+`vfr` (path to a v1 or v2 timecodes file). Timecodes take precedence. For
+variable-rate clips supply either `vfr` or `fps`.
+
+For DVD bitmap subtitles, use `core.xyvsf.VobSub(clip, file="movie.idx")`
+with the matching `.sub` alongside the index and a constant frame rate.
+This DLL uses the same plugin ID (`com.xy.vsfilter`) as the earlier
+VapourSynth plugin. Load only one of them, including auto-loaded copies.
+
+```python
+import vapoursynth as vs
+
+core = vs.core
+core.std.LoadPlugin(path=r"C:\filters\VSFilter.dll")
+clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P8, length=240)
+core.xyvsf.TextSubMod(clip, file=r"C:\subs\effects.ass").set_output()
+```
+
+**CSRI** defaults to `vsfilter_textsub`. Pass the handle returned by
+`csri_renderer_byname(name, NULL)` to `csri_open_file` or `csri_open_mem`.
+Debug builds append `_debug` to each name. The original renderer still
+accepts `xy.vsfilter.compat` with `data.lval` set to 0 for legacy or 1 for MOD.
+The named Libass and Mod renderers ignore this flag. All three accept
+`CSRI_F_BGR_` frames.
 
 ## Troubleshooting
 
