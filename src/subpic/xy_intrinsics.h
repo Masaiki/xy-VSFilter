@@ -268,30 +268,13 @@ static __forceinline void mix_16_y_p010_sse2(BYTE* dst, const BYTE* src, const B
     __m128i src_y = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
     __m128i dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );                        
 
-    __m128i alpha_ff;
-#ifdef _DEBUG
-    alpha_ff = _mm_setzero_si128();
-#endif // _DEBUG
-    alpha_ff = _mm_cmpeq_epi32(alpha_ff,alpha_ff);
-
-    alpha_ff = _mm_cmpeq_epi8(alpha_ff, alpha);                                           
-
-    __m128i lo = _mm_unpacklo_epi8(alpha_ff, alpha);//(alpha<<8)+0x100 will overflow
-    //so we do it another way
-    //first, (alpha<<8)+0xff
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-
-    __m128i ones2;
-#ifdef _DEBUG
-    ones2 = _mm_setzero_si128();
-#endif // _DEBUG
-    ones2 = _mm_cmpeq_epi32(ones2,ones2);
-
-    ones = _mm_xor_si128(ones, ones2);                            
+    const __m128i all_ones = _mm_set1_epi32(-1);
+    const __m128i alpha_ff = _mm_cmpeq_epi8(all_ones, alpha);
+    // A transparent pixel uses 0xffff as the multiplier. The high product
+    // needs a +1 correction only when the original luma was nonzero.
+    __m128i lo = _mm_unpacklo_epi8(alpha_ff, alpha);
+    __m128i ones = _mm_cmpeq_epi16(dst_y, _mm_setzero_si128());
+    ones = _mm_xor_si128(ones, all_ones);
     ones = _mm_srli_epi16(ones, 15);
     ones = _mm_and_si128(ones, lo);
 
@@ -308,9 +291,8 @@ static __forceinline void mix_16_y_p010_sse2(BYTE* dst, const BYTE* src, const B
 
     lo = _mm_unpackhi_epi8(alpha_ff, alpha);
 
-    ones = _mm_setzero_si128();
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-    ones = _mm_xor_si128(ones, ones2);  
+    ones = _mm_cmpeq_epi16(dst_y, _mm_setzero_si128());
+    ones = _mm_xor_si128(ones, all_ones);
     ones = _mm_srli_epi16(ones, 15);
     ones = _mm_and_si128(ones, lo);    
 
