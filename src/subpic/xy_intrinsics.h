@@ -21,20 +21,6 @@
     m128_2 = _mm_srli_epi16(m128_2, 8); \
     m128_1 = _mm_avg_epu8(m128_1, m128_2);
 
-//out: m128_1 = avg(m128_1.u8[0],m128_1.u8[1],m128_2.u8[0],m128_2.u8[1]) 
-//              avg(m128_1.u8[0],m128_1.u8[1],m128_2.u8[0],m128_2.u8[1]) 
-//              avg(...) 
-//              avg(...)
-//              ...
-#define AVERAGE_4_PIX_INTRINSICS_2(m128_1, m128_2) \
-    {\
-    m128_1 = _mm_avg_epu8(m128_1, m128_2); \
-    m128_2 = _mm_slli_epi16(m128_1, 8); \
-    __m128i m128_3 = _mm_srli_epi16(m128_1, 8); \
-    m128_2 = _mm_or_si128(m128_2, m128_3);\
-    m128_1 = _mm_avg_epu8(m128_1, m128_2);\
-    }
-
 //in : m128_1 = whatever, m128_last = u8 U_last 0 0 0 ... 0
 //out: m128_1 = avg(U_last, u8[0], u8[1]) 
 //              0 
@@ -186,741 +172,132 @@ static __forceinline void subsample_and_interlace_2_line_sse2(BYTE* dst, const B
     }
 }
 
-static __forceinline void pix_alpha_blend_yv12_luma_sse2(byte* dst, const byte* alpha, const byte* sub)
+namespace SubPicBlend
 {
-    __m128i dst128 = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );
-    __m128i alpha128 = _mm_load_si128( reinterpret_cast<const __m128i*>(alpha) );
-    __m128i sub128 = _mm_load_si128( reinterpret_cast<const __m128i*>(sub) );
-    __m128i zero = _mm_setzero_si128();
-
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();//disable warning C4700
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi32(ones,ones);
-    ones = _mm_cmpeq_epi8(ones,alpha128);
-
-    __m128i dst_lo128 = _mm_unpacklo_epi8(dst128, zero);
-    __m128i alpha_lo128 = _mm_unpacklo_epi8(alpha128, zero);
-
-    __m128i ones2 = _mm_unpacklo_epi8(ones, zero);    
-
-    dst_lo128 = _mm_mullo_epi16(dst_lo128, alpha_lo128);
-    dst_lo128 = _mm_adds_epu16(dst_lo128, ones2);
-    dst_lo128 = _mm_srli_epi16(dst_lo128, 8);
-
-    dst128 = _mm_unpackhi_epi8(dst128, zero);
-    alpha128 = _mm_unpackhi_epi8(alpha128, zero);
-
-    ones2 = _mm_unpackhi_epi8(ones, zero);
-
-    dst128 = _mm_mullo_epi16(dst128, alpha128);
-    dst128 = _mm_adds_epu16(dst128, ones2);
-    dst128 = _mm_srli_epi16(dst128, 8);
-    dst_lo128 = _mm_packus_epi16(dst_lo128, dst128);
-
-    dst_lo128 = _mm_adds_epu8(dst_lo128, sub128);
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_lo128 );
+// Subtitle planes contain premultiplied 8-bit samples and inverse alpha.
+// Chroma and alpha are rounded independently during subsampling, so even
+// valid inputs can have a nonzero source at alpha 255 or exceed the range.
+static inline BYTE Mix(BYTE dst, BYTE src, BYTE alpha)
+{
+    if (alpha == 255) return dst;
+    const int value = ((dst * alpha) >> 8) + src;
+    return static_cast<BYTE>(value > 255 ? 255 : value);
 }
 
-/***
- * output not exactly identical to pix_alpha_blend_yv12_chroma
- */
-static __forceinline void pix_alpha_blend_yv12_chroma_sse2(byte* dst, const byte* src, const byte* alpha, int src_pitch)
+static inline WORD Mix(WORD dst, BYTE src, BYTE alpha)
 {
-    __m128i zero = _mm_setzero_si128();
-    __m128i alpha128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(alpha) );
-    __m128i alpha128_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(alpha+src_pitch) );
-    __m128i dst128 = _mm_loadl_epi64( reinterpret_cast<const __m128i*>(dst) );
-
-    __m128i sub128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-    __m128i sub128_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(src+src_pitch) );
-
-    AVERAGE_4_PIX_INTRINSICS(alpha128_1, alpha128_2);
-
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi32(ones,ones);
-    ones = _mm_cmpeq_epi8(ones, alpha128_1);
-    
-    dst128 = _mm_unpacklo_epi8(dst128, zero);
-    __m128i dst128_2 = _mm_and_si128(dst128, ones);
-    
-    dst128 = _mm_mullo_epi16(dst128, alpha128_1);
-    dst128 = _mm_adds_epu16(dst128, dst128_2);
-    
-    dst128 = _mm_srli_epi16(dst128, 8);
-        
-    AVERAGE_4_PIX_INTRINSICS(sub128_1, sub128_2);
-
-    dst128 = _mm_adds_epi16(dst128, sub128_1);    
-    dst128 = _mm_packus_epi16(dst128, dst128);
-    
-    _mm_storel_epi64( reinterpret_cast<__m128i*>(dst), dst128 );
+    if (alpha == 255) return dst;
+    const int value = ((dst * alpha) >> 8) + (src << 8);
+    return static_cast<WORD>(value > 65535 ? 65535 : value);
 }
 
-static __forceinline void mix_16_y_p010_sse2(BYTE* dst, const BYTE* src, const BYTE* src_alpha)
+static inline __m128i Load16(const BYTE* p)
 {
-    //important!
-    __m128i alpha = _mm_load_si128( reinterpret_cast<const __m128i*>(src_alpha) );
-    __m128i src_y = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-    __m128i dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );                        
-
-    __m128i alpha_ff;
-#ifdef _DEBUG
-    alpha_ff = _mm_setzero_si128();
-#endif // _DEBUG
-    alpha_ff = _mm_cmpeq_epi32(alpha_ff,alpha_ff);
-
-    alpha_ff = _mm_cmpeq_epi8(alpha_ff, alpha);                                           
-
-    __m128i lo = _mm_unpacklo_epi8(alpha_ff, alpha);//(alpha<<8)+0x100 will overflow
-    //so we do it another way
-    //first, (alpha<<8)+0xff
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-
-    __m128i ones2;
-#ifdef _DEBUG
-    ones2 = _mm_setzero_si128();
-#endif // _DEBUG
-    ones2 = _mm_cmpeq_epi32(ones2,ones2);
-
-    ones = _mm_xor_si128(ones, ones2);                            
-    ones = _mm_srli_epi16(ones, 15);
-    ones = _mm_and_si128(ones, lo);
-
-    dst_y = _mm_mulhi_epu16(dst_y, lo);
-    dst_y = _mm_adds_epu16(dst_y, ones);//then add one if necessary
-
-    lo = _mm_setzero_si128();
-    lo = _mm_unpacklo_epi8(lo, src_y);
-    dst_y = _mm_adds_epu16(dst_y, lo);                        
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_y );
-
-    dst += 16;
-    dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );
-
-    lo = _mm_unpackhi_epi8(alpha_ff, alpha);
-
-    ones = _mm_setzero_si128();
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-    ones = _mm_xor_si128(ones, ones2);  
-    ones = _mm_srli_epi16(ones, 15);
-    ones = _mm_and_si128(ones, lo);    
-
-    dst_y = _mm_mulhi_epu16(dst_y, lo); 
-    dst_y = _mm_adds_epu16(dst_y, ones);
-
-    lo = _mm_setzero_si128();
-    lo = _mm_unpackhi_epi8(lo, src_y);
-    dst_y = _mm_adds_epu16(dst_y, lo);
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_y );
+    return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
 }
 
-//for test only
-static void mix_16_y_p010_c(BYTE* dst, const BYTE* src, const BYTE* src_alpha)
+static inline __m128i PreserveTransparent(__m128i dst, __m128i mixed, __m128i transparent)
 {
-    WORD* dst_word = reinterpret_cast<WORD*>(dst);
-    for (int i=0;i<16;i++)
-    {
-        if (src_alpha[i]!=0xff)
-        {
-            dst_word[i] = ((dst_word[i] *src_alpha[i])>>8) + (src[i]<<8);
-        }
+    return _mm_or_si128(_mm_and_si128(transparent, dst), _mm_andnot_si128(transparent, mixed));
+}
+
+static inline __m128i MixBytes(__m128i dst, __m128i src, __m128i alpha)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i lo = _mm_mullo_epi16(_mm_unpacklo_epi8(dst, zero), _mm_unpacklo_epi8(alpha, zero));
+    const __m128i hi = _mm_mullo_epi16(_mm_unpackhi_epi8(dst, zero), _mm_unpackhi_epi8(alpha, zero));
+    const __m128i scaled = _mm_packus_epi16(_mm_srli_epi16(lo, 8), _mm_srli_epi16(hi, 8));
+    return PreserveTransparent(dst, _mm_adds_epu8(scaled, src), _mm_cmpeq_epi8(alpha, _mm_set1_epi8(-1)));
+}
+
+static inline void Mix16(BYTE* dst, __m128i src, __m128i alpha)
+{
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), MixBytes(Load16(dst), src, alpha));
+}
+
+static inline void MixWords(WORD* dst, __m128i src, __m128i alpha)
+{
+    auto* p = reinterpret_cast<__m128i*>(dst);
+    const __m128i original = _mm_loadu_si128(p);
+    // Both source and alpha are shifted left by 8. The high product is dst * alpha / 256.
+    const __m128i scaled = _mm_mulhi_epu16(original, alpha);
+    const __m128i transparent = _mm_cmpeq_epi16(alpha, _mm_set1_epi16(-256));
+    _mm_storeu_si128(p, PreserveTransparent(original, _mm_adds_epu16(scaled, src), transparent));
+}
+
+static inline void Mix16(WORD* dst, __m128i src, __m128i alpha)
+{
+    const __m128i zero = _mm_setzero_si128();
+    MixWords(dst, _mm_unpacklo_epi8(zero, src), _mm_unpacklo_epi8(zero, alpha));
+    MixWords(dst + 8, _mm_unpackhi_epi8(zero, src), _mm_unpackhi_epi8(zero, alpha));
+}
+
+// Left-sited 4:2:0. Average vertically, then weight left/center/right 1:2:1,
+// rounding up after each average just like pavgb. Replicate the left edge.
+static inline int Vertical(const BYTE* p, int pitch)
+{
+    return (p[0] + p[pitch] + 1) >> 1;
+}
+
+static inline BYTE Horizontal(int left, int center, int right)
+{
+    return static_cast<BYTE>((center + ((left + right + 1) >> 1) + 1) >> 1);
+}
+
+static inline BYTE Chroma(const BYTE* p, int x, int pitch)
+{
+    const int left = Vertical(p + (x ? x - 1 : 0), pitch);
+    const int right = Vertical(p + x + 1, pitch);
+    return Horizontal(left, Vertical(p + x, pitch), right);
+}
+
+static inline __m128i Chroma8(const BYTE* p, int x, int pitch)
+{
+    __m128i pixels = _mm_avg_epu8(Load16(p + x), Load16(p + x + pitch));
+    __m128i previous = _mm_cvtsi32_si128(Vertical(p + (x ? x - 1 : 0), pitch) << 8);
+    AVERAGE_4_PIX_INTRINSICS_3(pixels, previous);
+    return _mm_packus_epi16(pixels, pixels);
+}
+} // namespace SubPicBlend
+
+// dst can alias either plane. Carry the previous column before overwriting it.
+static inline void hleft_vmid_subsample_and_interlace_2_line_c(
+    BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch, int last_src_id = 0)
+{
+    using namespace SubPicBlend;
+    int lastU = Vertical(u + last_src_id, pitch);
+    int lastV = Vertical(v + last_src_id, pitch);
+    for (int x = 0; x < w; x += 2) {
+        const int nextU = Vertical(u + x + 1, pitch);
+        const int nextV = Vertical(v + x + 1, pitch);
+        const int centerU = Vertical(u + x, pitch);
+        const int centerV = Vertical(v + x, pitch);
+        dst[x] = Horizontal(lastU, centerU, nextU);
+        dst[x + 1] = Horizontal(lastV, centerV, nextV);
+        lastU = nextU;
+        lastV = nextV;
     }
 }
 
-static __forceinline void pix_alpha_blend_yv12_chroma(byte* dst, const byte* src, const byte* alpha, int src_pitch)
+static inline void hleft_vmid_subsample_and_interlace_2_line_sse2(
+    BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch)
 {
-    unsigned int ia = (alpha[0]+alpha[1]+
-        alpha[0+src_pitch]+alpha[1+src_pitch])>>2;
-    if(ia!=0xff)
-    {
-        *dst= (((*dst)*ia)>>8) + ((src[0]        +src[1]+
-            src[src_pitch]+src[1+src_pitch] )>>2);
-    }    
-}
-static __forceinline void mix_16_uv_p010_sse2(BYTE* dst, const BYTE* src, const BYTE* src_alpha, int pitch)
-{
-    //important!
-    __m128i alpha = _mm_load_si128( reinterpret_cast<const __m128i*>(src_alpha) );
-    __m128i alpha2 = _mm_load_si128( reinterpret_cast<const __m128i*>(src_alpha+pitch) );
-
-    __m128i src_y = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-    __m128i dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );                        
-
-    AVERAGE_4_PIX_INTRINSICS_2(alpha, alpha2);
-
-    __m128i alpha_ff;
-#ifdef _DEBUG
-    alpha_ff = _mm_setzero_si128();
-#endif // _DEBUG
-    alpha_ff = _mm_cmpeq_epi32(alpha_ff,alpha_ff);
-
-    alpha_ff = _mm_cmpeq_epi8(alpha_ff, alpha);                                           
-
-    __m128i lo = _mm_unpacklo_epi8(alpha_ff, alpha);//(alpha<<8)+0x100 will overflow
-    //so we do it another way
-    //first, (alpha<<8)+0xff
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-
-    __m128i ones2;
-#ifdef _DEBUG
-    ones2 = _mm_setzero_si128();
-#endif // _DEBUG
-    ones2 = _mm_cmpeq_epi32(ones2,ones2);
-    ones = _mm_xor_si128(ones, ones2);                            
-    ones = _mm_srli_epi16(ones, 15);
-    ones = _mm_and_si128(ones, lo);
-
-    dst_y = _mm_mulhi_epu16(dst_y, lo);
-    dst_y = _mm_adds_epu16(dst_y, ones);//then add one if necessary
-
-    lo = _mm_setzero_si128();
-    lo = _mm_unpacklo_epi8(lo, src_y);
-    dst_y = _mm_adds_epu16(dst_y, lo);                        
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_y );
-
-    dst += 16;
-    dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );
-
-    lo = _mm_unpackhi_epi8(alpha_ff, alpha);
-
-    ones = _mm_setzero_si128();
-    ones = _mm_cmpeq_epi16(dst_y, ones);
-    ones = _mm_xor_si128(ones, ones2);  
-    ones = _mm_srli_epi16(ones, 15);
-    ones = _mm_and_si128(ones, lo);    
-
-    dst_y = _mm_mulhi_epu16(dst_y, lo); 
-    dst_y = _mm_adds_epu16(dst_y, ones);
-
-    lo = _mm_setzero_si128();
-    lo = _mm_unpackhi_epi8(lo, src_y);
-    dst_y = _mm_adds_epu16(dst_y, lo);
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_y );
-}
-
-static void mix_16_uv_p010_c(BYTE* dst, const BYTE* src, const BYTE* src_alpha, int pitch)
-{
-    WORD* dst_word = reinterpret_cast<WORD*>(dst);
-    for (int i=0;i<8;i++, src_alpha+=2, src+=2, dst_word+=2)
-    {
-        unsigned int ia = ( 
-            (src_alpha[0]+src_alpha[0+pitch]+1)/2+
-            (src_alpha[1]+src_alpha[1+pitch]+1)/2+1)/2;
-        if( ia!=0xFF )
-        {
-            int tmp = (((dst_word[0])*ia)>>8) + (src[0]<<8);
-            if(tmp>0xffff) tmp = 0xffff;
-            dst_word[0] = tmp;
-            tmp = (((dst_word[1])*ia)>>8) + (src[1]<<8);
-            if(tmp>0xffff) tmp = 0xffff;
-            dst_word[1] = tmp;
-        }
+    using namespace SubPicBlend;
+    const int end = w & ~15;
+    if (end != w) {
+        // Process the tail first, while its left neighbor is still available.
+        hleft_vmid_subsample_and_interlace_2_line_c(dst + end, u + end, v + end,
+            w - end, pitch, end ? -1 : 0);
     }
-}
-
-static __forceinline void mix_16_uv_nvxx_sse2(BYTE* dst, const BYTE* src, const BYTE* src_alpha, int pitch)
-{
-    __m128i dst128 = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );
-    __m128i alpha128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(src_alpha) );
-    __m128i alpha128_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(src_alpha+pitch) );
-    __m128i sub128 = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-
-    AVERAGE_4_PIX_INTRINSICS_2(alpha128_1, alpha128_2);
-    __m128i zero = _mm_setzero_si128();
-
-    __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-    ones = _mm_cmpeq_epi32(ones,ones);
-    ones = _mm_cmpeq_epi8(ones,alpha128_1);
-
-    __m128i dst_lo128 = _mm_unpacklo_epi8(dst128, zero);
-    alpha128_2 = _mm_unpacklo_epi8(alpha128_1, zero);
-
-    __m128i ones2 = _mm_unpacklo_epi8(ones, zero);    
-
-    dst_lo128 = _mm_mullo_epi16(dst_lo128, alpha128_2);
-    dst_lo128 = _mm_adds_epu16(dst_lo128, ones2);
-    dst_lo128 = _mm_srli_epi16(dst_lo128, 8);
-
-    dst128 = _mm_unpackhi_epi8(dst128, zero);
-    alpha128_1 = _mm_unpackhi_epi8(alpha128_1, zero);
-
-    ones2 = _mm_unpackhi_epi8(ones, zero);
-
-    dst128 = _mm_mullo_epi16(dst128, alpha128_1);
-    dst128 = _mm_adds_epu16(dst128, ones2);
-    dst128 = _mm_srli_epi16(dst128, 8);
-    dst_lo128 = _mm_packus_epi16(dst_lo128, dst128);
-
-    dst_lo128 = _mm_adds_epu8(dst_lo128, sub128);
-    _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_lo128 );
-}
-
-//for test only
-static void mix_16_uv_nvxx_c(BYTE* dst, const BYTE* src, const BYTE* src_alpha, int pitch)
-{
-    for (int i=0;i<8;i++, src_alpha+=2, src+=2, dst+=2)
-    {
-        unsigned int ia = ( 
-            (src_alpha[0]+src_alpha[0+pitch]+1)/2+
-            (src_alpha[1]+src_alpha[1+pitch]+1)/2+1)/2;
-        if( ia!=0xFF )
-        {
-            dst[0] = (((dst[0])*ia)>>8) + src[0];            
-            dst[1] = (((dst[1])*ia)>>8) + src[1];
-        }
-    }
-}
-
-/******
- * hleft_vmid: 
- *   chroma placement(x=Y, o=U,V):
- *     x  x  x  x ...
- *     o     o    ...
- *     x  x  x  x ...
- *     o     o    ...
- *     x  x  x  x ...
- ******/
-static __forceinline void hleft_vmid_subsample_and_interlace_2_line_c(BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch, int last_src_id=0)
-{
-    const BYTE* end = u + w;
-    BYTE last_u = (u[last_src_id]+u[last_src_id+pitch]+1)/2;
-    BYTE last_v = (v[last_src_id]+v[last_src_id+pitch]+1)/2;
-    for (;u<end;dst+=2,u+=2,v+=2)
-    {
-        dst[0] = (u[0] + u[0+pitch] + 1)/2;
-        int tmp1 = (u[1] + u[1+pitch] + 1)/2;
-        last_u = (tmp1+last_u+1)/2;
-        dst[0] = (dst[0] + last_u + 1)/2;
-        last_u = tmp1;
-
-        dst[1] = (v[0] + v[0+pitch] + 1)/2;
-        tmp1 = (v[1] + v[1+pitch] + 1)/2;
-        last_v = (tmp1+last_v+1)/2;
-        dst[1] = (last_v + dst[1] + 1)/2;
-        last_v = tmp1;
-    }
-}
-
-// @w : w % 16 must == 0!
-static __forceinline void hleft_vmid_subsample_and_interlace_2_line_sse2(BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch, int last_src_id=0)
-{
-    const BYTE* end_mod16 = u + (w&~15);
-
-    __m128i u_last = _mm_cvtsi32_si128( (u[last_src_id]+u[pitch+last_src_id]+1)<<7 );
-    __m128i v_last = _mm_cvtsi32_si128( (v[last_src_id]+v[pitch+last_src_id]+1)<<7 );
-    for (;u<end_mod16;dst+=16,u+=16,v+=16)
-    {
-        __m128i u_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(u) );
-        __m128i u_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(u+pitch) );
-        __m128i v_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(v) );    
-        __m128i v_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(v+pitch) );
-        u_1 = _mm_avg_epu8(u_1, u_2);
-        AVERAGE_4_PIX_INTRINSICS_3(u_1, u_last);
-        v_1 = _mm_avg_epu8(v_1, v_2);
-        AVERAGE_4_PIX_INTRINSICS_4(v_1, v_last);
-        u_1 = _mm_or_si128(u_1, v_1);
-        _mm_store_si128( reinterpret_cast<__m128i*>(dst), u_1 );
-    }
-    //The following fails if dst==u
-    //hleft_vmid_subsample_and_interlace_2_line_c(dst, u, v, w&15, pitch, w>15?-1:0);
-}
-
-static __forceinline void hleft_vmid_mix_uv_yv12_c(byte* dst, int w, const byte* src, const byte* am, int src_pitch, int last_src_id=0)
-{
-    int last_alpha = (am[last_src_id]+am[last_src_id+src_pitch]+1)/2;
-    int last_sub = (src[last_src_id]+src[last_src_id+src_pitch]+1)/2;
-    const BYTE* end = src + w;
-    for(; src < end; src += 2, am += 2, dst++)
-    {
-        int ia = (am[0]+am[0+src_pitch]+1)/2;
-        int tmp1 = (am[1]+am[1+src_pitch]+1)/2;
-        last_alpha = (last_alpha + tmp1 + 1)/2;
-        ia = (ia + last_alpha + 1)/2;
-        last_alpha = tmp1;
-
-        if(ia!=0xff)
-        {
-            tmp1 = (src[0]+src[0+src_pitch]+1)/2;
-            int tmp2 = (src[1]+src[1+src_pitch]+1)/2;
-            last_sub = (last_sub+tmp2+1)/2;
-            tmp1 = (tmp1+last_sub+1)/2;
-            last_sub = tmp2;
-
-            *dst= (((*dst)*ia)>>8) + tmp1;
-        }
-        else
-        {
-            last_sub = (src[1]+src[1+src_pitch]+1)/2;
-        }
-    }
-}
-
-//0<=w15<=15 && w15%2==0
-static __forceinline void hleft_vmid_mix_uv_yv12_c2(byte* dst, int w15, const byte* src, const byte* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT(w15>=0 && w15<=15 && (w15&1)==0 );
-
-    int last_alpha = (am[last_src_id]+am[last_src_id+src_pitch]+1)/2;
-    int last_sub = (src[last_src_id]+src[last_src_id+src_pitch]+1)/2;
-    const BYTE* end = src + w15;
-
-    switch(w15)
-    {
-    case 14:
-#define _hleft_vmid_mix_uv_yv12_c2_mix_2 \
-    int ia = (am[0]+am[0+src_pitch]+1)/2;\
-    int tmp1 = (am[1]+am[1+src_pitch]+1)/2;\
-    last_alpha = (last_alpha + tmp1 + 1)/2;\
-    ia = (ia + last_alpha + 1)/2;\
-    last_alpha = tmp1;\
-    \
-    if(ia!=0xff)\
-    {\
-        tmp1 = (src[0]+src[0+src_pitch]+1)/2;\
-        int tmp2 = (src[1]+src[1+src_pitch]+1)/2;\
-        last_sub = (last_sub+tmp2+1)/2;\
-        tmp1 = (tmp1+last_sub+1)/2;\
-        last_sub = tmp2;\
-        \
-        *dst= (((*dst)*ia)>>8) + tmp1;\
-    }\
-    else\
-    {\
-        last_sub = (src[1]+src[1+src_pitch]+1)/2;\
-    }src += 2, am += 2, dst++
-
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2; }
-    case 12:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2; }
-    case 10:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2; }
-    case 8:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2 ; }
-    case 6:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2 ; }
-    case 4:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2; }
-    case 2:
-        { _hleft_vmid_mix_uv_yv12_c2_mix_2; }
-    }
-}
-
-// am[last_src_id] valid && w&15=0
-static __forceinline void hleft_vmid_mix_uv_yv12_sse2(byte* dst, int w00, const byte* src, const byte* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT( (( (2*(intptr_t)dst) | w00 | (intptr_t)src | (intptr_t)am | src_pitch)&15)==0 );
-
-    __m128i last_src = _mm_cvtsi32_si128( (src[last_src_id]+src[src_pitch+last_src_id]+1)<<7 );
-    __m128i last_alpha = _mm_cvtsi32_si128( (am[last_src_id]+am[src_pitch+last_src_id]+1)<<7 );
-    const BYTE* end_mod16 = src + (w00&~15);
-    for(; src < end_mod16; src += 16, am += 16, dst+=8)
-    {
-        __m128i zero = _mm_setzero_si128();
-
-        __m128i alpha128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(am) );
-        __m128i tmp = _mm_load_si128( reinterpret_cast<const __m128i*>(am+src_pitch) );
-        alpha128_1 = _mm_avg_epu8(alpha128_1, tmp);
-        AVERAGE_4_PIX_INTRINSICS_3(alpha128_1, last_alpha);
-
-        __m128i dst128 = _mm_loadl_epi64( reinterpret_cast<const __m128i*>(dst) );
-
-        __m128i sub128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-        tmp = _mm_load_si128( reinterpret_cast<const __m128i*>(src+src_pitch) );
-        sub128_1 = _mm_avg_epu8(sub128_1, tmp);
-        AVERAGE_4_PIX_INTRINSICS_3(sub128_1, last_src);
-
-        __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-        ones = _mm_cmpeq_epi32(ones,ones);
-        ones = _mm_cmpeq_epi8(ones, alpha128_1);
-
-        dst128 = _mm_unpacklo_epi8(dst128, zero);
-        __m128i dst128_2 = _mm_and_si128(dst128, ones);
-
-        dst128 = _mm_mullo_epi16(dst128, alpha128_1);
-        dst128 = _mm_adds_epu16(dst128, dst128_2);
-
-        dst128 = _mm_srli_epi16(dst128, 8);
-
-        dst128 = _mm_adds_epi16(dst128, sub128_1);    
-        dst128 = _mm_packus_epi16(dst128, dst128);
-
-        _mm_storel_epi64( reinterpret_cast<__m128i*>(dst), dst128 );
-    }
-}
-
-static __forceinline void hleft_vmid_mix_uv_p010_c(BYTE* dst, int w, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    int last_alpha = (am[last_src_id]+am[src_pitch+last_src_id]+1)/2;
-    const BYTE* end = src + w;
-    WORD* dst_word = reinterpret_cast<WORD*>(dst); 
-    for(; src < end; src+=2, am+=2, dst_word+=2)
-    {
-        int ia = (am[0]+am[0+src_pitch]+1)/2;
-        int tmp2 = (am[1]+am[1+src_pitch]+1)/2;
-        last_alpha = (last_alpha + tmp2 + 1)/2;
-        ia = (ia + last_alpha + 1)/2;
-        last_alpha = tmp2;
-
-        if( ia!=0xFF )
-        {
-            int tmp = (((dst_word[0])*ia)>>8) + (src[0]<<8);
-#ifdef XY_UNIT_TEST
-            tmp ^= (tmp^0xffff)&((0xffff-tmp)>>31);//if(tmp>0xffff) tmp = 0xffff;
-#endif
-            dst_word[0] = tmp;
-            tmp = (((dst_word[1])*ia)>>8) + (src[1]<<8);
-#ifdef XY_UNIT_TEST
-            tmp ^= (tmp^0xffff)&((0xffff-tmp)>>31);//if(tmp>0xffff) tmp = 0xffff;
-#endif
-            dst_word[1] = tmp;
-        }
-
-    }
-}
-
-//0<=w15<=15
-static __forceinline void hleft_vmid_mix_uv_p010_c2(BYTE* dst, int w15, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT(w15>=0 && w15<=15 && (w15&1)==0 );
-    int last_alpha = (am[last_src_id]+am[src_pitch+last_src_id]+1)/2;
-    WORD* dst_word = reinterpret_cast<WORD*>(dst); 
-
-#ifdef XY_UNIT_TEST 
-#  define  _hleft_vmid_mix_uv_p010_c2_CLIP(tmp) tmp ^= (tmp^0xffff)&((0xffff-tmp)>>31);/*if(tmp>0xffff) tmp = 0xffff;*/
-#else
-#  define  _hleft_vmid_mix_uv_p010_c2_CLIP(tmp) 
-#endif
-
-    switch(w15)
-    {
-    case 14:
-#define _hleft_vmid_mix_uv_p010_c2_mix_2 \
-    int ia = (am[0]+am[0+src_pitch]+1)/2;\
-    int tmp2 = (am[1]+am[1+src_pitch]+1)/2;\
-    last_alpha = (last_alpha + tmp2 + 1)/2;\
-    ia = (ia + last_alpha + 1)/2;\
-    last_alpha = tmp2;\
-    \
-    if( ia!=0xFF )\
-    {\
-        int tmp = (((dst_word[0])*ia)>>8) + (src[0]<<8);\
-        _hleft_vmid_mix_uv_p010_c2_CLIP(tmp);\
-        dst_word[0] = tmp;\
-        tmp = (((dst_word[1])*ia)>>8) + (src[1]<<8);\
-        _hleft_vmid_mix_uv_p010_c2_CLIP(tmp);\
-        dst_word[1] = tmp;\
-    } src+=2, am+=2, dst_word+=2
-
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 12:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 10:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 8:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 6:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 4:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    case 2:
-        { _hleft_vmid_mix_uv_p010_c2_mix_2; }
-    }
-}
-
-// am[last_src_id] valid && w&15=0
-static __forceinline void hleft_vmid_mix_uv_p010_sse2(BYTE* dst, int w00, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT( (((intptr_t)dst | w00 | (intptr_t)src | (intptr_t)am | src_pitch)&15)==0 );
-    __m128i last_alpha = _mm_cvtsi32_si128( (am[last_src_id]+am[src_pitch+last_src_id]+1)<<7 );
-    const BYTE* end_mod16 = src + w00;
-    for(; src < end_mod16; src+=16, am+=16, dst+=32)
-    {
-        //important!
-        __m128i alpha = _mm_load_si128( reinterpret_cast<const __m128i*>(am) );
-        __m128i alpha2 = _mm_load_si128( reinterpret_cast<const __m128i*>(am+src_pitch) );
-
-        __m128i src_y = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-        __m128i dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );                        
-
-        alpha = _mm_avg_epu8(alpha, alpha2);
-        AVERAGE_4_PIX_INTRINSICS_5(alpha, last_alpha);
-
-        __m128i alpha_ff;
-#ifdef _DEBUG
-    alpha_ff = _mm_setzero_si128();
-#endif // _DEBUG
-        alpha_ff = _mm_cmpeq_epi32(alpha_ff,alpha_ff);
-
-        alpha_ff = _mm_cmpeq_epi8(alpha_ff, alpha);                                           
-
-        __m128i lo = _mm_unpacklo_epi8(alpha_ff, alpha);//(alpha<<8)+0x100 will overflow
-        //so we do it another way
-        //first, (alpha<<8)+0xff
-        __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-        ones = _mm_cmpeq_epi16(dst_y, ones);
-
-        __m128i ones2;
-#ifdef _DEBUG
-    ones2 = _mm_setzero_si128();
-#endif // _DEBUG
-        ones2 = _mm_cmpeq_epi32(ones2,ones2);
-        ones = _mm_xor_si128(ones, ones2);                            
-        ones = _mm_srli_epi16(ones, 15);
-        ones = _mm_and_si128(ones, lo);
-
-        dst_y = _mm_mulhi_epu16(dst_y, lo);
-        dst_y = _mm_adds_epu16(dst_y, ones);//then add one if necessary
-
-        lo = _mm_setzero_si128();
-        lo = _mm_unpacklo_epi8(lo, src_y);
-        dst_y = _mm_adds_epu16(dst_y, lo);                        
-        _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_y );
-
-        dst_y = _mm_load_si128( reinterpret_cast<const __m128i*>(dst+16) );
-
-        lo = _mm_unpackhi_epi8(alpha_ff, alpha);
-
-        ones = _mm_setzero_si128();
-        ones = _mm_cmpeq_epi16(dst_y, ones);
-        ones = _mm_xor_si128(ones, ones2);  
-        ones = _mm_srli_epi16(ones, 15);
-        ones = _mm_and_si128(ones, lo);    
-
-        dst_y = _mm_mulhi_epu16(dst_y, lo); 
-        dst_y = _mm_adds_epu16(dst_y, ones);
-
-        lo = _mm_setzero_si128();
-        lo = _mm_unpackhi_epi8(lo, src_y);
-        dst_y = _mm_adds_epu16(dst_y, lo);
-        _mm_store_si128( reinterpret_cast<__m128i*>(dst+16), dst_y );
-    }
-}
-
-static __forceinline void hleft_vmid_mix_uv_nv12_c(BYTE* dst, int w, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    int last_alpha = (am[last_src_id]+am[src_pitch+last_src_id]+1)/2;
-    const BYTE* end = src + w;
-    for(; src < end; src+=2, am+=2, dst+=2)
-    {
-        int ia = (am[0]+am[0+src_pitch]+1)/2;
-        int tmp2 = (am[1]+am[1+src_pitch]+1)/2;
-        last_alpha = (last_alpha + tmp2 + 1)/2;
-        ia = (ia + last_alpha + 1)/2;
-        last_alpha = tmp2;
-        if ( ia!=0xFF )
-        {
-            dst[0] = (((dst[0])*ia)>>8) + src[0];            
-            dst[1] = (((dst[1])*ia)>>8) + src[1];
-        }
-    }
-}
-
-//0<=w15<=15
-static __forceinline void hleft_vmid_mix_uv_nv12_c2(BYTE* dst, int w15, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT(w15>=0 && w15<=15 && (w15&1)==0 );
-    int last_alpha = (am[last_src_id]+am[src_pitch+last_src_id]+1)/2;
-
-    switch(w15)
-    {
-    case 14:
-#define _hleft_vmid_mix_uv_nv12_c2_mix_2 \
-    int ia = (am[0]+am[0+src_pitch]+1)/2;\
-    int tmp2 = (am[1]+am[1+src_pitch]+1)/2;\
-    last_alpha = (last_alpha + tmp2 + 1)/2;\
-    ia = (ia + last_alpha + 1)/2;\
-    last_alpha = tmp2;\
-    if ( ia!=0xFF )\
-    {\
-        dst[0] = (((dst[0])*ia)>>8) + src[0];\
-        dst[1] = (((dst[1])*ia)>>8) + src[1];\
-    }\
-    src+=2, am+=2, dst+=2
-
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 12:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 10:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 8:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 6:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 4:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    case 2:
-        { _hleft_vmid_mix_uv_nv12_c2_mix_2; }
-    }
-}
-
-// am[last_src_id] valid && w&15=0
-static __forceinline void hleft_vmid_mix_uv_nv12_sse2(BYTE* dst, int w00, const BYTE* src, const BYTE* am, int src_pitch, int last_src_id=0)
-{
-    ASSERT( (((intptr_t)dst | w00 | (intptr_t)src | (intptr_t)am | src_pitch)&15)==0 );
-    __m128i last_alpha = _mm_cvtsi32_si128( (am[last_src_id]+am[src_pitch+last_src_id]+1)<<7 );
-    const BYTE* end_mod16 = src + w00;
-    for(; src < end_mod16; src+=16, am+=16, dst+=16)
-    {
-        __m128i dst128 = _mm_load_si128( reinterpret_cast<const __m128i*>(dst) );
-        __m128i alpha128_1 = _mm_load_si128( reinterpret_cast<const __m128i*>(am) );
-        __m128i alpha128_2 = _mm_load_si128( reinterpret_cast<const __m128i*>(am+src_pitch) );
-        __m128i sub128 = _mm_load_si128( reinterpret_cast<const __m128i*>(src) );
-
-        alpha128_1 = _mm_avg_epu8(alpha128_1, alpha128_2);
-        AVERAGE_4_PIX_INTRINSICS_5(alpha128_1, last_alpha);
-
-        __m128i zero = _mm_setzero_si128();
-
-        __m128i ones;
-#ifdef _DEBUG
-    ones = _mm_setzero_si128();
-#endif // _DEBUG
-        ones = _mm_cmpeq_epi32(ones,ones);
-        ones = _mm_cmpeq_epi8(ones,alpha128_1);
-
-        __m128i dst_lo128 = _mm_unpacklo_epi8(dst128, zero);
-        alpha128_2 = _mm_unpacklo_epi8(alpha128_1, zero);
-
-        __m128i ones2 = _mm_unpacklo_epi8(ones, zero);    
-
-        dst_lo128 = _mm_mullo_epi16(dst_lo128, alpha128_2);
-        dst_lo128 = _mm_adds_epu16(dst_lo128, ones2);
-        dst_lo128 = _mm_srli_epi16(dst_lo128, 8);
-
-        dst128 = _mm_unpackhi_epi8(dst128, zero);
-        alpha128_1 = _mm_unpackhi_epi8(alpha128_1, zero);
-
-        ones2 = _mm_unpackhi_epi8(ones, zero);
-
-        dst128 = _mm_mullo_epi16(dst128, alpha128_1);
-        dst128 = _mm_adds_epu16(dst128, ones2);
-        dst128 = _mm_srli_epi16(dst128, 8);
-        dst_lo128 = _mm_packus_epi16(dst_lo128, dst128);
-
-        dst_lo128 = _mm_adds_epu8(dst_lo128, sub128);
-        _mm_store_si128( reinterpret_cast<__m128i*>(dst), dst_lo128 );
+    if (!end) return;
+    __m128i lastU = _mm_cvtsi32_si128(Vertical(u, pitch) << 8);
+    __m128i lastV = _mm_cvtsi32_si128(Vertical(v, pitch) << 8);
+    for (int x = 0; x < end; x += 16) {
+        __m128i a = _mm_avg_epu8(Load16(u + x), Load16(u + x + pitch));
+        __m128i b = _mm_avg_epu8(Load16(v + x), Load16(v + x + pitch));
+        AVERAGE_4_PIX_INTRINSICS_3(a, lastU);
+        AVERAGE_4_PIX_INTRINSICS_4(b, lastV);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x), _mm_or_si128(a, b));
     }
 }
 
