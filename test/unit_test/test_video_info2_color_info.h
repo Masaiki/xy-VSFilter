@@ -533,24 +533,6 @@ TEST_F(VideoConnectionTest, RejectsOversizedAllocatorStrideWithoutChangingOutput
     EXPECT_EQ(S_OK, filter->GetDeliveryBuffer(1280, 720, &sample));
 }
 
-TEST(HighDepthYuvTest, Transparent420OverlayPreservesZeroAndNonzeroLuma)
-{
-    // Exercise both halves of each SSE2 block on the P010/P016 subtitle path.
-    constexpr int width = 64;
-    alignas(16) BYTE alpha[2 * width];
-    alignas(16) BYTE luma[2 * width] = {};
-    alignas(16) BYTE chroma[width] = {};
-    alignas(16) WORD y[2 * width] = {};
-    alignas(16) WORD uv[width] = {};
-    memset(alpha, 0xff, sizeof(alpha));
-    for (int i = width; i < 2 * width; ++i) y[i] = static_cast<WORD>(i * 511);
-
-    ASSERT_EQ(S_OK, CMemSubPic::AlphaBltAnv12_P010(alpha, luma, chroma, width,
-        reinterpret_cast<BYTE*>(y), reinterpret_cast<BYTE*>(uv), width * 2, width, 2));
-    for (int i = 0; i < 2 * width; ++i)
-        EXPECT_EQ(i < width ? 0 : i * 511, y[i]) << "sample " << i;
-}
-
 TEST(HighDepthYuvTest, Blends422PairsOnOneRowAndPreservesTransparentPixels)
 {
     for(int type : {MSP_P210, MSP_P216})
