@@ -1015,21 +1015,22 @@ struct XyRounding<ROUND_HALF_UP, precision>
 template<int precision>
 struct XyRounding<ROUND_HALF_TO_EVEN, precision>
 {
+    // Add just below half, then promote an exact tie only for an odd quotient.
+    static constexpr int bias = (1 << (precision - 1)) - 1;
+
     __forceinline void init_sse()
     {
-        m_rounding_patch = _mm_set1_epi16( 1<<(precision-1) );
+        m_rounding_patch = _mm_set1_epi16(bias);
     }
     __forceinline __m128i round(__m128i in)
     {
-        in = _mm_adds_epu16(in, m_rounding_patch);
-        __m128i tmp = _mm_slli_epi16(in, 15-precision);
-        tmp = _mm_srli_epi16(tmp, 15);
-        return _mm_adds_epu16(in, tmp);
+        const __m128i odd = _mm_and_si128(_mm_srli_epi16(in, precision), _mm_set1_epi16(1));
+        return _mm_adds_epu16(_mm_adds_epu16(in, m_rounding_patch), odd);
     }
 
     __forceinline int round(unsigned in)
     {
-        return in + (1<<(precision-1)) + ((in>>precision)&1);
+        return in + bias + ((in >> precision) & 1);
     }
     __m128i m_rounding_patch;
 };

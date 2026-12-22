@@ -984,6 +984,34 @@ TEST_F(LibassBitmapTest, YuvConversionIsLocalToEachRendererAndPartOfFrameReuse)
     }
 }
 
+TEST(LegacyFrameTest, FractionalEdgeBlurRoundsToNearestEven)
+{
+    // Repeat the same coverage in the SSE2 block and its scalar tail.
+    // Identical rows leave the middle row unchanged by the vertical pass.
+    constexpr BYTE row[] = {0, 64, 0, 64, 0, 0, 62, 1, 0, 64, 0, 64, 0, 0, 62, 1};
+    Overlay input;
+    input.mfWideOutlineEmpty = true;
+    input.mOverlayWidth = input.mOverlayPitch = 16;
+    input.mOverlayHeight = 3;
+    input.mWidth = input.mOverlayWidth * 8;
+    input.mHeight = input.mOverlayHeight * 8;
+    input.mBody.reset(new BYTE[3 * sizeof(row)], std::default_delete<BYTE[]>());
+    for (int y = 0; y < 3; ++y)
+        memcpy(input.mBody.get() + y * sizeof(row), row, sizeof(row));
+
+    auto output = std::make_shared<Overlay>();
+    ASSERT_TRUE(Rasterizer::Blur(input, 0.5f, 0, 1, 1, output));
+    ASSERT_EQ(16, output->mOverlayWidth);
+    ASSERT_EQ(3, output->mOverlayHeight);
+    // At strength 0.5 the horizontal weights are [51, 154, 51] / 256.
+    const BYTE* middle = output->mBody.get() + output->mOverlayPitch;
+    for (int x : {0, 8}) {
+        EXPECT_EQ(38, middle[x + 1]); // 38.5
+        EXPECT_EQ(26, middle[x + 2]); // 25.5
+        EXPECT_EQ(37, middle[x + 6]); // 37 + 127/256
+    }
+}
+
 TEST(LegacyFrameTest, SubpixelModesDoNotShareBitmapIdentity)
 {
     CCritSec lock;
