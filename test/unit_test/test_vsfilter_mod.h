@@ -471,6 +471,38 @@ static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
     return BitmapPixels(frame, 0, bounds);
 }
 
+TEST(VsFilterModTest, LegacyRasterDoesNotChangeModOutput)
+{
+    const CSize size(640, 360);
+    const CRect rect(0, 0, size.cx, size.cy);
+    auto drawMod = [&](bool drawLegacyFirst) {
+        CCritSec lock;
+        CRenderedTextSubtitle legacy(&lock), mod(&lock);
+        mod.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+        // Init clears the shared raster caches. Keep both renderers alive and
+        // initialized before either draws, as in a stack of TextSub filters.
+        for (auto* renderer : {&legacy, &mod}) {
+            renderer->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+            renderer->m_dstScreenSize = size;
+            renderer->CreateDefaultStyle(DEFAULT_CHARSET);
+            renderer->Add(L"{\\fnArial\\fs40\\b1\\an8\\bord2\\shad0\\move(20,40,600,320,0,10000)}Moving",
+                          true, 0, 10000);
+            renderer->Sort();
+            EXPECT_TRUE(renderer->Init(rect, rect, size));
+        }
+        if (drawLegacyFirst) {
+            CComPtr<IXySubRenderFrame> frame;
+            EXPECT_EQ(S_OK, legacy.RenderEx(&frame, MSP_RGBA, rect, rect, size, 50000000, 10));
+        }
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, mod.RenderEx(&frame, MSP_RGBA, rect, rect, size, 50000000, 10));
+        return SingleBitmapPixels(frame);
+    };
+    const auto cold = drawMod(false);
+    ASSERT_FALSE(cold.empty());
+    EXPECT_EQ(cold, drawMod(true));
+}
+
 TEST(VsFilterModTest, BitmapCacheDistinguishesAlphaFormats)
 {
     for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {

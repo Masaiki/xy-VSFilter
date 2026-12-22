@@ -308,7 +308,9 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
     }
 
     OverlayNoOffsetMruCache* overlay_key_cache = CacheManager::GetOverlayNoOffsetMruCache();
-    OverlayNoOffsetKey overlay_no_offset_key(shared_ptr_path_data2, psub.x, psub.y, border_x, border_y);
+    // Identical paths can produce different widened outlines and raster heights in MOD.
+    OverlayNoOffsetKey overlay_no_offset_key(shared_ptr_path_data2, psub.x, psub.y, border_x, border_y,
+                                             m_mod_compatibility_mode);
     overlay_no_offset_key.UpdateHashValue();
     POSITION pos_key = overlay_key_cache->Lookup(overlay_no_offset_key);
     POSITION pos = NULL;

@@ -291,6 +291,7 @@ bool OverlayNoOffsetKey::operator==( const OverlayNoOffsetKey& key ) const
 {
     AddFuncCalls(OverlayNoOffsetKey_EQUAL);
     return (this==&key) || ( this->m_border == key.m_border && this->m_rasterize_sub == key.m_rasterize_sub &&
+        m_mod_compatibility_mode == key.m_mod_compatibility_mode &&
         ScanLineDataCacheKey::operator==(key) );
 }
 
@@ -301,6 +302,7 @@ ULONG OverlayNoOffsetKey::UpdateHashValue()
     m_hash_value += m_border;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_rasterize_sub;
+    m_hash_value = m_hash_value * 33 + m_mod_compatibility_mode;
     return m_hash_value;
 }
 
