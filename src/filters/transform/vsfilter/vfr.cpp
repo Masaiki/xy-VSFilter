@@ -28,6 +28,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <vector>
+#include <cmath>
+#include <stdexcept>
 
 
 // Work with seconds per frame (spf) here instead of fps since that's more natural for the translation we're doing
@@ -85,7 +87,7 @@ public:
 			if (_strnicmp(buf, "Assume ", 7) == 0 && default_spf < 0) {
 				char *num = buf+7;
 				default_spf = atof(num);
-				if (default_spf > 0)
+				if (std::isfinite(default_spf) && default_spf > 0)
 					default_spf = 1 / default_spf;
 				else
 					default_spf = -1;
@@ -96,6 +98,9 @@ public:
 			int start_frame, end_frame;
 			float fps;
 			if (sscanf_s(buf, "%d,%d,%f", &start_frame, &end_frame, &fps) == 3) {
+                if (default_spf <= 0 || start_frame < temp_section.start_frame || end_frame < start_frame ||
+                    end_frame == INT_MAX || !std::isfinite(fps) || fps <= 0)
+                    throw std::invalid_argument("Invalid timecode section");
 				// Finish the current temp section
 				temp_section.end_frame = start_frame - 1;
 				if (temp_section.end_frame >= temp_section.start_frame) {
@@ -117,6 +122,8 @@ public:
 			}
 		}
 
+        if (default_spf <= 0)
+            throw std::invalid_argument("Missing default frame rate");
 		first_non_section_timestamp = cur_time;
 		first_non_section_frame = temp_section.start_frame;
 	}
@@ -125,62 +132,54 @@ public:
 
 
 class TimecodesV2 : public VFRTranslator {
-private:
-	// Main data
-	std::vector<double> timestamps;
-	// For when data are exhausted (well, they shouldn't, then the vfr file is bad)
-	int last_known_frame;
-	double last_known_timestamp;
-	double assumed_spf;
+    std::vector<double> timestamps;
 
 public:
-	virtual double TimeStampFromFrameNumber(int n)
-	{
-		if (n < (int)timestamps.size() && n >= 0) {
-			return timestamps[n];
-		}
-		if (n < 0) return 0.0;
-		return last_known_timestamp + (n - last_known_frame) * assumed_spf;
-	}
+    double TimeStampFromFrameNumber(int n) override
+    {
+        if (n < 0) return 0.0;
+        const auto frame = static_cast<size_t>(n);
+        if (frame < timestamps.size()) return timestamps[frame];
 
-	TimecodesV2(FILE *vfrfile)
-	{
-		char buf[50];
+        // Extend a short timecodes file using its final frame interval.
+        const auto last = timestamps.size() - 1;
+        const double interval = timestamps[last] - timestamps[last - 1];
+        return timestamps[last] + (frame - last) * interval;
+    }
 
-		timestamps.reserve(8192); // should be enough for most cases
-
-		while (fgets(buf, 50, vfrfile)) {
-			// Comment?
-			if (buf[0] == '#') continue;
-			// Otherwise assume it's a good timestamp
-			timestamps.push_back(atof(buf)/1000);
-		}
-
-		last_known_frame = (int)timestamps.size()-1;
-		last_known_timestamp = timestamps[last_known_frame];
-		assumed_spf = last_known_timestamp - timestamps[last_known_frame - 1];
-	}
-
+    explicit TimecodesV2(FILE* vfrfile)
+    {
+        char buf[50];
+        timestamps.reserve(8192);
+        while (fgets(buf, sizeof(buf), vfrfile)) {
+            if (buf[0] == '#' || strspn(buf, " \t\r\n") == strlen(buf)) continue;
+            char* end;
+            const double seconds = strtod(buf, &end) / 1000;
+            if (end == buf || !std::isfinite(seconds) ||
+                (!timestamps.empty() && seconds < timestamps.back()))
+                throw std::invalid_argument("Invalid timecode");
+            timestamps.push_back(seconds);
+        }
+        if (timestamps.size() < 2)
+            throw std::invalid_argument("Missing timecodes");
+    }
 };
 
-
-VFRTranslator *GetVFRTranslator(const char *vfrfile)
+std::unique_ptr<VFRTranslator> GetVFRTranslator(const wchar_t* path)
 {
-	char buf[32];
-	buf[19] = 0; // In "# timecode format v1" the version number is character index 19
-	FILE *f = NULL;
-    int rv = fopen_s(&f, vfrfile, "r");
-    ASSERT(rv==0 && f);
-	VFRTranslator *res = 0;
-	if (fgets(buf, 32, f) && buf[0] == '#') {
-		// So do some really shoddy parsing here, assume the file is good
-		if (buf[19] == '1') {
-			res = new TimecodesV1(f);
-		} else if (buf[19] == '2') {
-			res = new TimecodesV2(f);
-		}
-	}
-	fclose(f);
-	return res;
+    if (!path || !*path) return nullptr;
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path, L"r") != 0) return nullptr;
+    std::unique_ptr<FILE, decltype(&fclose)> closeFile(file, fclose);
+    char header[64];
+    if (!fgets(header, sizeof(header), file)) return nullptr;
+    try {
+        if (!_strnicmp(header, "# timecode format v1", 20) || !_strnicmp(header, "# timestamp format v1", 21))
+            return std::make_unique<TimecodesV1>(file);
+        if (!_strnicmp(header, "# timecode format v2", 20) || !_strnicmp(header, "# timestamp format v2", 21))
+            return std::make_unique<TimecodesV2>(file);
+    } catch (const std::invalid_argument&) {
+        return nullptr;
+    }
+    return nullptr;
 }
-

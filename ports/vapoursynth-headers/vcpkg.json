@@ -1,0 +1,7 @@
+{
+  "name": "vapoursynth-headers",
+  "version": "70",
+  "description": "VapourSynth plugin API 4 header",
+  "homepage": "https://github.com/vapoursynth/vapoursynth",
+  "license": "LGPL-2.1-or-later"
+}

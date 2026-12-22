@@ -1,14 +1,22 @@
 #define CSRIAPI extern "C" __declspec(dllimport)
 #include "csri.h"
+#include <VapourSynth4.h>
+#ifdef _WIN64
+#include <vd2/plugin/vdvideofilt.h>
+#endif
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace std;
 
 
+extern "C" __declspec(dllimport) void VS_CC VapourSynthPluginInit2(VSPlugin*, const VSPLUGINAPI*);
+
+static string scriptPath;
 csri_inst * g_csri_inst_yyy = NULL;
 
 void CloseTestScript()
@@ -22,11 +30,203 @@ void CloseTestScript()
 bool OpenTestScript( const char *filename )
 {
     CloseTestScript();
+    scriptPath = filename;
     csri_rend * csri_rend_xxx = csri_renderer_default();
 
     g_csri_inst_yyy = csri_open_file(csri_rend_xxx, filename, NULL);
     return g_csri_inst_yyy != NULL;
 }
+
+namespace
+{
+#ifdef _DEBUG
+constexpr const char* suffix = "_debug";
+#else
+constexpr const char* suffix = "";
+#endif
+
+vector<unsigned char> RenderSample(csri_inst* inst)
+{
+    const csri_fmt fmt = {CSRI_F_BGR_, 640, 360};
+    vector<unsigned char> pixels(fmt.width * fmt.height * 4);
+    if (!inst || csri_request_fmt(inst, &fmt)) {
+        ADD_FAILURE() << "Cannot open or configure CSRI renderer";
+        csri_close(inst);
+        return pixels;
+    }
+    csri_frame frame = {};
+    frame.pixfmt = fmt.pixfmt;
+    frame.strides[0] = fmt.width * 4;
+    frame.planes[0] = pixels.data();
+    csri_render(inst, &frame, 1.5);
+    csri_close(inst);
+    EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](unsigned char c) { return c != 0; }));
+    return pixels;
+}
+}
+
+TEST(OverallTest, EnumeratesNamedRenderersAndOpensFiles)
+{
+    auto* renderer = csri_renderer_default();
+    for (const char* base : {"vsfilter_textsub", "vsfilter_textsub_libass", "vsfilter_textsub_mod"}) {
+        const string name = string(base) + suffix;
+        SCOPED_TRACE(name);
+        ASSERT_NE(nullptr, renderer);
+        auto* info = csri_renderer_info(renderer);
+        ASSERT_NE(nullptr, info);
+        EXPECT_EQ(name, info->name);
+        EXPECT_EQ(renderer, csri_renderer_byname(name.c_str(), nullptr));
+        EXPECT_EQ(renderer, csri_renderer_byname(name.c_str(), info->specific));
+        EXPECT_EQ(nullptr, csri_renderer_byname(name.c_str(), "missing"));
+        auto* instance = csri_open_file(renderer, scriptPath.c_str(), nullptr);
+        ASSERT_NE(nullptr, instance);
+        csri_close(instance);
+        renderer = csri_renderer_next(renderer);
+    }
+    EXPECT_EQ(nullptr, renderer);
+    EXPECT_EQ(nullptr, csri_renderer_byname("unknown", nullptr));
+}
+
+TEST(OverallTest, SelectsCsriBackendsForMemorySubtitles)
+{
+    static const char script[] = R"ass([Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,42,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\pos(32,32)\1vc(FF,FF00,FF0000,FFFFFF)}Gradient
+)ass";
+    auto render = [](csri_rend* renderer, csri_openflag* flags = nullptr) {
+        return RenderSample(csri_open_mem(renderer, script, sizeof(script) - 1, flags));
+    };
+    auto* legacy = csri_renderer_default();
+    auto* libass = csri_renderer_next(legacy);
+    auto* mod = csri_renderer_next(libass);
+    ASSERT_NE(nullptr, mod);
+    const auto xyPixels = render(legacy);
+    const auto libassPixels = render(libass);
+    const auto modPixels = render(mod);
+    EXPECT_NE(xyPixels, libassPixels);
+    EXPECT_NE(xyPixels, modPixels);
+    EXPECT_NE(libassPixels, modPixels);
+
+    EXPECT_EQ(xyPixels, render(nullptr));
+    csri_openflag obsolete = {"xy.vsfilter.compat", {}, nullptr};
+    obsolete.data.lval = 1;
+    EXPECT_EQ(xyPixels, render(legacy, &obsolete));
+    EXPECT_EQ(libassPixels, render(libass, &obsolete));
+    obsolete.data.lval = 0;
+    EXPECT_EQ(modPixels, render(mod, &obsolete));
+}
+
+namespace
+{
+int VS_CC CheckPlugin(const char* id, const char* ns, const char*, int, int api, int, VSPlugin*) noexcept
+{
+    EXPECT_STREQ("com.xy.vsfilter", id);
+    EXPECT_STREQ("xyvsf", ns);
+    EXPECT_EQ(VAPOURSYNTH_API_VERSION, api);
+    return 1;
+}
+
+int VS_CC CollectFunction(const char* name, const char* args, const char* result, VSPublicFunction create,
+                          void* data, VSPlugin* plugin) noexcept
+{
+    if (!strcmp(name, "VobSub")) {
+        EXPECT_STREQ("clip:vnode;file:data;", args);
+    } else {
+        EXPECT_STREQ("clip:vnode;file:data;charset:int:opt;fps:float:opt;vfr:data:opt;", args);
+        EXPECT_NE(nullptr, data);
+    }
+    EXPECT_STREQ("clip:vnode;", result);
+    EXPECT_NE(nullptr, create);
+    reinterpret_cast<vector<string>*>(plugin)->emplace_back(name);
+    return 1;
+}
+}
+
+TEST(OverallTest, RegistersVapourSynthFunctions)
+{
+    vector<string> functions;
+    const VSPLUGINAPI api = {nullptr, CheckPlugin, CollectFunction};
+    VapourSynthPluginInit2(reinterpret_cast<VSPlugin*>(&functions), &api);
+    EXPECT_EQ((vector<string>{"TextSub", "TextSubLibass", "TextSubMod", "VobSub"}), functions);
+}
+
+#ifdef _WIN64
+extern "C" __declspec(dllimport) int __cdecl VirtualdubFilterModuleInit2(
+    VDXFilterModule*, const VDXFilterFunctions*, int&, int&);
+extern "C" __declspec(dllimport) void __cdecl VirtualdubFilterModuleDeinit(
+    VDXFilterModule*, const VDXFilterFunctions*);
+
+TEST(OverallTest, VirtualDubScriptRendersTextThroughPluginProvider)
+{
+    static vector<VDXFilterDefinition*> definitions;
+    VDXFilterFunctions host = {};
+    host.addFilter = [](VDXFilterModule*, VDXFilterDefinition* def, int) {
+        definitions.push_back(def);
+        return def;
+    };
+    host.removeFilter = [](VDXFilterDefinition* def) {
+        definitions.erase(remove(definitions.begin(), definitions.end(), def), definitions.end());
+    };
+    int version, compatibility;
+    ASSERT_EQ(0, VirtualdubFilterModuleInit2(nullptr, &host, version, compatibility));
+    for (const char* name : {"TextSub", "TextSubLibass", "TextSubMod"}) {
+        SCOPED_TRACE(name);
+        auto it = find_if(definitions.begin(), definitions.end(),
+                          [name](auto* d) { return !strcmp(d->name, name); });
+        EXPECT_NE(definitions.end(), it);
+        if (it == definitions.end()) continue;
+        auto* def = *it;
+        void* instance = nullptr;
+        VDXFBitmap bitmap = {};
+        bitmap.w = 640;
+        bitmap.h = 360;
+        bitmap.depth = 32;
+        bitmap.pitch = bitmap.w * 4;
+        vector<uint32> pixels(bitmap.w * bitmap.h);
+        bitmap.data = pixels.data();
+        VDXFilterStateInfo state = {};
+        state.lMicrosecsPerFrame = 40000;
+        state.lSourceFrameMS = 1500;
+        VDXFilterActivation fa{def, &instance, bitmap, bitmap, nullptr, nullptr};
+        fa.pfsi = &state;
+        const int error = def->initProc(&fa, &host);
+        EXPECT_EQ(0, error);
+        if (error) continue;
+
+        char file[] = "test/unit_test/fixtures/libass_regression.ass";
+        char* path = file;
+        VDXScriptValue args[] = {&path, 1};
+        auto configure = reinterpret_cast<VDXScriptVoidFunctionPtr>(def->script_obj->func_list[0].func_ptr);
+        configure(nullptr, &fa, args, 2);
+        EXPECT_EQ(0, def->runProc(&fa, &host));
+        EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; }));
+
+        // Reopening on the same filter must bind the new subtitle source.
+        char missing[] = "test/unit_test/fixtures/nonexistent.ass";
+        path = missing;
+        configure(nullptr, &fa, args, 2);
+        fill(pixels.begin(), pixels.end(), 0);
+        EXPECT_EQ(0, def->runProc(&fa, &host));
+        EXPECT_TRUE(all_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel == 0; }));
+        path = file;
+        configure(nullptr, &fa, args, 2);
+        EXPECT_EQ(0, def->runProc(&fa, &host));
+        EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; }));
+        def->deinitProc(&fa, &host);
+    }
+    VirtualdubFilterModuleDeinit(nullptr, &host);
+    EXPECT_TRUE(definitions.empty());
+}
+#endif
 
 TEST(OverallTest, RejectsUnsupportedPixelFormats)
 {
@@ -47,7 +247,7 @@ void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, dou
     ASSERT_GT(width, 0);
     ASSERT_GT(height, 0);
     ASSERT_LT(start, end);
-    csri_fmt fmt = { CSRI_F_BGR_, width, height };
+    csri_fmt fmt = { CSRI_F_BGR_, static_cast<unsigned>(width), static_cast<unsigned>(height) };
     ASSERT_EQ(0, csri_request_fmt(g_csri_inst_yyy, &fmt));
 
     const size_t stride = (static_cast<size_t>(width) * 4 + 15) & ~size_t(15);
