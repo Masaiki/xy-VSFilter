@@ -43,8 +43,10 @@ To select or repeat tests after building, run from the repository root:
 ./bin/lib_17.0/x64/Release/unit_test.exe test/unit_test/fixtures/libass_regression.ass --gtest_filter=OverallTest.* --gtest_repeat=2
 ```
 
-The legacy alpha-blend, subsampling/interlace, intrinsics, filter, and benchmark
-headers commented out in `main.cpp` are **not compiled or covered by CI**.
+`AlphaBlendTest` compares YV12, NV12 and P010/P016 output against scalar
+references across strides, widths and offsets. It also covers YUY2 alpha
+precision and narrow or in-place chroma subsampling. The other legacy test
+and benchmark headers commented out in `main.cpp` are not compiled by CI.
 Files under `test/` alone do not register automated tests.
 
 See [fixtures/README.md](fixtures/README.md) for the pinned font and deliberate

@@ -173,10 +173,6 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
         __m128i d3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 32));
         __m128i d4 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 48));
 
-        __m128i ra;
-#ifdef _DEBUG
-        ra = _mm_setzero_si128();
-#endif // _DEBUG
         __m128i a1 = _mm_unpacklo_epi8(a, zero);
         a1 = _mm_add_epi16(a1, ones);
         a1 = _mm_mullo_epi16(a1, c_a);
@@ -189,8 +185,7 @@ static __forceinline void packed_pix_mix_sse2(BYTE *dst, const BYTE *alpha, int 
 
         a = _mm_packus_epi16(a1, a2);
 
-        ra = _mm_cmpeq_epi32(ra, ra);
-        ra = _mm_xor_si128(ra, a);
+        const __m128i ra = _mm_xor_si128(_mm_set1_epi32(-1), a);
         a1 = _mm_unpacklo_epi8(ra, a);
         a2 = _mm_unpackhi_epi8(a1, zero);
         a1 = _mm_unpacklo_epi8(a1, zero);

@@ -3,10 +3,8 @@
 #include <iostream>
 #include <vector>
 
-#define XY_UNIT_TEST
 //#include "test_interlaced_uv_alphablend.h"
 //#include "test_subsample_and_interlace.h"
-//#include "test_alphablend.h"
 //#include "test_instrinsics_macro.h"
 
 //#include "test_xy_filter.h"
@@ -18,6 +16,7 @@
 #include "test_libass_log.h"
 #include "test_media_side_data.h"
 #include "test_video_info2_color_info.h"
+#include "test_alphablend.h"
 #include "test_vobsub_rar.h"
 #include "test_vsfilter_mod.h"
 #include "test_overall.h"

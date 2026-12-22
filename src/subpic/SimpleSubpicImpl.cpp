@@ -1,7 +1,6 @@
 #include "stdafx.h"
 #include "SimpleSubpicImpl.h"
 #include "ISimpleSubPic.h"
-#include "xy_intrinsics.h"
 #include "../subtitles/xy_malloc.h"
 #include "MemSubPic.h"
 
@@ -340,10 +339,6 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
             CMemSubPic::AlphaBltYv12Luma( d, dst.pitch, w, h, sy, sa, src.pitch );
             CMemSubPic::AlphaBltYv12Chroma( dd[0], dst.pitchUV, w, h2, su, sa, src.pitch);
             CMemSubPic::AlphaBltYv12Chroma( dd[1], dst.pitchUV, w, h2, sv, sa, src.pitch);
-#ifndef _WIN64
-            // TODOX64 : fixme!
-            _mm_empty();
-#endif
         }
         break;
     default:
@@ -351,8 +346,6 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
         break;
     }
 
-    //emms要40个cpu周期
-    //__asm emms;
     return S_OK;
 }
 
@@ -484,7 +477,6 @@ HRESULT SimpleSubpic::ConvertColorSpace()
 void SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first )
 {
     ASSERT(bitmap!=NULL);
-    //fix me: check alignment and log error
     int w = bitmap->size.cx, h = bitmap->size.cy;
     ASSERT(h%2==0);
     const BYTE* u_start = reinterpret_cast<const BYTE*>(bitmap->extra.plans[2]);
@@ -501,29 +493,5 @@ void SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first
         u_start = tmp;
     }
 
-    //Todo: fix me. 
-    //Walkarround for alignment
-    if ( ((bitmap->pitch | (intptr_t)u_start | (intptr_t)v_start)&15) == 0 )
-    {
-        for (int i=0;i<h;i+=2)
-        {
-            int w16 = w&~15;
-            hleft_vmid_subsample_and_interlace_2_line_sse2(dst, u_start, v_start, w16, bitmap->pitch);
-            ASSERT(w>0);
-            hleft_vmid_subsample_and_interlace_2_line_c(dst+w16, u_start+w16, v_start+w16, w&15, bitmap->pitch, -1);
-            u_start += 2*bitmap->pitch;
-            v_start += 2*bitmap->pitch;
-            dst += bitmap->pitch;
-        }
-    }
-    else
-    {
-        for (int i=0;i<h;i+=2)
-        {
-            hleft_vmid_subsample_and_interlace_2_line_c(dst, u_start, v_start, w, bitmap->pitch);
-            u_start += 2*bitmap->pitch;
-            v_start += 2*bitmap->pitch;
-            dst += bitmap->pitch;
-        }
-    }
+    CMemSubPic::SubsampleAndInterlace(dst, u_start, v_start, h, w, bitmap->pitch);
 }

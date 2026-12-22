@@ -114,82 +114,6 @@ static void SaveNvxx2File(SubPicDesc& spd, const CRect& cRect, const char * file
 #include "xy_intrinsics.h"
 #include "../dsutil/vd.h"
 
-#ifndef _WIN64
-static void AlphaBlt_YUY2_MMX(int w, int h, BYTE* d, int dstpitch, PCUINT8 s, int srcpitch)
-{
-    for(int j = 0; j < h; j++, s += srcpitch, d += dstpitch)
-    {
-        unsigned int ia, c;
-        PCUINT8 s2 = s;
-        PCUINT8 s2end = s2 + w*4;
-        DWORD* d2 = (DWORD*)d;
-        ASSERT(w>0);
-        int last_a = w>0?s2[3]:0;
-        for(; s2 < s2end; s2 += 8, d2++)
-        {
-            ia = (last_a + 2*s2[3] + s2[7])>>2;
-            last_a = s2[7];
-            if(ia < 0xff)
-            {
-                //int y1 = (BYTE)(((((*d2&0xff))*s2[3])>>8) + s2[1]); // + y1;
-                //int u = (BYTE)((((((*d2>>8)&0xff))*ia)>>8) + s2[0]); // + u;
-                //int y2 = (BYTE)((((((*d2>>16)&0xff))*s2[7])>>8) + s2[5]); // + y2;                    
-                //int v = (BYTE)((((((*d2>>24)&0xff))*ia)>>8) + s2[4]); // + v;
-                //*d2 = (v<<24)|(y2<<16)|(u<<8)|y1;
-                    
-                ia = (ia<<24)|(s2[7]<<16)|(ia<<8)|s2[3];
-                c = (s2[4]<<24)|(s2[5]<<16)|(s2[0]<<8)|s2[1]; // (v<<24)|(y2<<16)|(u<<8)|y1;
-                __asm
-                {
-                        mov			edi, d2
-                        pxor		mm0, mm0
-                        movd		mm2, c
-                        punpcklbw	mm2, mm0
-                        movd		mm3, [edi]
-                        punpcklbw	mm3, mm0
-                        movd		mm4, ia
-                        punpcklbw	mm4, mm0
-                        psraw		mm4, 1          //or else, overflow because psraw shift in sign bit
-                        pmullw		mm3, mm4
-                        psraw		mm3, 7
-                        paddsw		mm3, mm2
-                        packuswb	mm3, mm3
-                        movd		[edi], mm3
-                };
-            }
-        }
-    }
-    _mm_empty();
-}
-#endif
-
-void AlphaBlt_YUY2_C(int w, int h, BYTE* d, int dstpitch, PCUINT8 s, int srcpitch)
-{
-    for(int j = 0; j < h; j++, s += srcpitch, d += dstpitch)
-    {
-        DWORD ia;
-        PCUINT8 s2 = s;
-        PCUINT8 s2end = s2 + w*4;
-        DWORD* d2 = (DWORD*)d;
-        ASSERT(w>0);
-        int last_a = w>0?s2[3]:0;
-        for(; s2 < s2end; s2 += 8, d2++)
-        {
-            ia = (last_a + 2*s2[3] + s2[7])>>2;
-            last_a = s2[7];
-            if(ia < 0xff)
-            {
-                DWORD y1 = (BYTE)(((((*d2&0xff))*s2[3])>>8) + s2[1]); // + y1;
-                DWORD u = (BYTE)((((((*d2>>8)&0xff))*ia)>>8) + s2[0]); // + u;
-                DWORD y2 = (BYTE)((((((*d2>>16)&0xff))*s2[7])>>8) + s2[5]); // + y2;                    
-                DWORD v = (BYTE)((((((*d2>>24)&0xff))*ia)>>8) + s2[4]); // + v;
-                *d2 = (v<<24)|(y2<<16)|(u<<8)|y1;
-            }
-        }
-    }
-}
-
-
 //
 // CMemSubPic
 //
@@ -504,7 +428,6 @@ HRESULT CMemSubPic::UnlockRGBA_YUV(CAtlList<CRect>* dirtyRectList)
 
 void CMemSubPic::SubsampleAndInterlace( const CRect& cRect, bool u_first )
 {
-    //fix me: check alignment and log error
     int w = cRect.Width(), h = cRect.Height();
     BYTE* u_plan = reinterpret_cast<BYTE*>(m_spd.bits) + m_spd.pitch*m_spd.h*2;
     BYTE* u_start = u_plan + m_spd.pitch*(cRect.top)+ cRect.left;
@@ -517,17 +440,7 @@ void CMemSubPic::SubsampleAndInterlace( const CRect& cRect, bool u_first )
         u_start = tmp;
     }
 
-    //Todo: fix me. 
-    //Walkarround for alignment
-    if (((m_spd.pitch|w) &15) == 0)
-    {
-        ASSERT(w%16==0);
-        SubsampleAndInterlace(dst, u_start, v_start, h, w, m_spd.pitch);
-    }
-    else
-    {
-        SubsampleAndInterlaceC(dst, u_start, v_start, h, w, m_spd.pitch);
-    }
+    SubsampleAndInterlace(dst, u_start, v_start, h, w, m_spd.pitch);
 }
 
 namespace
@@ -892,10 +805,6 @@ HRESULT CMemSubPic::AlphaBltOther(const RECT* pSrc, const RECT* pDst, SubPicDesc
 
             AlphaBltYv12Chroma( dd[0], dst.pitchUV, w, h2, ss[0], src_origin, src.pitch);
             AlphaBltYv12Chroma( dd[1], dst.pitchUV, w, h2, ss[1], src_origin, src.pitch);
-#ifndef _WIN64
-            // TODOX64 : fixme!
-            _mm_empty();
-#endif
         }
         break;
     default:
@@ -903,8 +812,6 @@ HRESULT CMemSubPic::AlphaBltOther(const RECT* pSrc, const RECT* pDst, SubPicDesc
         break;
     }
 
-    //emmsҪ40��cpu����
-    //__asm emms;
     return S_OK;
 }
 
@@ -1311,337 +1218,78 @@ STDMETHODIMP CMemSubPic::SetDirtyRectEx(CAtlList<CRect>* dirtyRectList )
 // static 
 // 
 
-void CMemSubPic::AlphaBltYv12Luma(byte* dst, int dst_pitch,
-    int w, int h,
-    const byte* sub, const byte* alpha, int sub_pitch)
+namespace
 {
-    if( (
-         ((reinterpret_cast<intptr_t>(alpha) ^ reinterpret_cast<intptr_t>(sub))
-         |(reinterpret_cast<intptr_t>(alpha) ^ reinterpret_cast<intptr_t>(dst))
-         | static_cast<intptr_t>(sub_pitch)
-         | static_cast<intptr_t>(dst_pitch) ) & 15 )==0
-        && w > 32)
-    {
-        int head = (16 - (reinterpret_cast<intptr_t>(alpha)&15))&15;
-        int tail = (w-head) & 15;
-        int w1 = w - head - tail;
-        for(int i=0; i<h; i++, dst += dst_pitch, alpha += sub_pitch, sub += sub_pitch)
-        {
-            const BYTE* sa = alpha;
-            const BYTE* s2 = sub;
-            const BYTE* s2end_mod16 = s2 + w1;
-            const BYTE* s2end = s2 + w;
-            BYTE* d2 = dst;
+using namespace SubPicBlend;
 
-            for( ; (reinterpret_cast<intptr_t>(s2)&15) != 0; s2++, sa++, d2++)
-            {
-                if(sa[0] < 0xff)
-                {                    
-                    d2[0] = ((d2[0]*sa[0])>>8) + s2[0];
-                }
-            }
-            for(; s2 < s2end_mod16; s2+=16, sa+=16, d2+=16)
-            {
-                pix_alpha_blend_yv12_luma_sse2(d2, sa, s2);                        
-            }
-            for(; s2 < s2end; s2++, sa++, d2++)
-            {
-                if(sa[0] < 0xff)
-                {                    
-                    d2[0] = ((d2[0]*sa[0])>>8) + s2[0];
-                }
-            }
-        }
-    }
-    else //fix me: only a workaround for non-mod-16 size video
-    {
-        CMemSubPic::AlphaBltYv12LumaC(dst, dst_pitch, w, h, sub, alpha, sub_pitch);
+template<class Sample>
+void BlendLuma(BYTE* dst, int dstPitch, int w, int h, const BYTE* src, const BYTE* alpha, int pitch)
+{
+    for (int y = 0; y < h; ++y, dst += dstPitch, src += pitch, alpha += pitch) {
+        auto* row = reinterpret_cast<Sample*>(dst);
+        int x = 0;
+        for (; x + 16 <= w; x += 16)
+            Mix16(row + x, Load16(src + x), Load16(alpha + x));
+        for (; x < w; ++x)
+            row[x] = Mix(row[x], src[x], alpha[x]);
     }
 }
 
-void CMemSubPic::AlphaBltYv12LumaC( byte* dst, int dst_pitch, int w, int h, const byte* sub, const byte* alpha, int sub_pitch )
+template<class Sample>
+HRESULT BlendSemiPlanar420(const BYTE* alpha, const BYTE* luma, const BYTE* uv, int pitch,
+                           BYTE* dstY, BYTE* dstUV, int dstPitch, int w, int h)
 {
-    for(int i=0; i<h; i++, dst += dst_pitch, alpha += sub_pitch, sub += sub_pitch)
-    {
-        const BYTE* sa = alpha;
-        const BYTE* s2 = sub;
-        const BYTE* s2end = s2 + w;
-        BYTE* d2 = dst;
-        for(; s2 < s2end; s2+=1, sa+=1, d2+=1)
-        {
-            if(sa[0] < 0xff)
-            {
-                //					d2[0] = (((d2[0]-0x10)*s2[3])>>8) + s2[1];  
-                d2[0] = ((d2[0]*sa[0])>>8) + s2[0];
-            }
+    BlendLuma<Sample>(dstY, dstPitch, w, h, luma, alpha, pitch);
+    // UV has already been subsampled. Each pair shares one filtered alpha.
+    for (int y = 0; y < h / 2; ++y, dstUV += dstPitch, uv += pitch, alpha += 2 * pitch) {
+        auto* row = reinterpret_cast<Sample*>(dstUV);
+        int x = 0;
+        for (; x + 16 <= w; x += 16) {
+            const auto a = Chroma8(alpha, x, pitch);
+            Mix16(row + x, Load16(uv + x), _mm_unpacklo_epi8(a, a));
         }
-    }
-}
-
-void CMemSubPic::AlphaBltYv12Chroma(byte* dst_uv, int dst_pitch,
-    int w, int chroma_h,
-    const byte* src_uv, const byte* src_a, int src_pitch)
-{
-    if( (
-        ((reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(src_uv)) 
-        |(reinterpret_cast<intptr_t>(src_a) ^ (2*reinterpret_cast<intptr_t>(dst_uv)))
-        | static_cast<intptr_t>(src_pitch) 
-        | (2*static_cast<intptr_t>(dst_pitch)) ) & 15) ==0 &&
-        w > 16)
-    {
-        int head = (16 - (reinterpret_cast<intptr_t>(src_a)&15))&15;
-        int tail = (w-head) & 15;
-        int w00 = w - head - tail;
-
-        int pitch = src_pitch;
-        for(int j = 0; j < chroma_h; j++, src_uv += src_pitch*2, src_a += src_pitch*2, dst_uv += dst_pitch)
-        {
-            hleft_vmid_mix_uv_yv12_c2(dst_uv, head, src_uv, src_a, src_pitch);
-            hleft_vmid_mix_uv_yv12_sse2(dst_uv+(head>>1), w00, src_uv+head, src_a+head, src_pitch, head>0 ? -1 : 0);
-            hleft_vmid_mix_uv_yv12_c2(dst_uv+((head+w00)>>1), tail, src_uv+head+w00, src_a+head+w00, src_pitch, (w00+head)>0 ? -1 : 0);
-        }
-    }
-    else//fix me: only a workaround for non-mod-16 size video
-    {
-        AlphaBltYv12ChromaC(dst_uv, dst_pitch, w, chroma_h, src_uv, src_a, src_pitch);
-    }
-}
-
-void CMemSubPic::AlphaBltYv12ChromaC( byte* dst, int dst_pitch, int w, int chroma_h, const byte* sub_chroma, const byte* alpha, int sub_pitch )
-{
-    for(int j = 0; j < chroma_h; j++, sub_chroma += sub_pitch*2, alpha += sub_pitch*2, dst += dst_pitch)
-    {
-        hleft_vmid_mix_uv_yv12_c(dst, w, sub_chroma, alpha, sub_pitch);
-    }
-}
-
-HRESULT CMemSubPic::AlphaBltAnv12_P010( const BYTE* src_a, const BYTE* src_y, const BYTE* src_uv, int src_pitch, 
-    BYTE* dst_y, BYTE* dst_uv, int dst_pitch, int w, int h )
-{
-    const BYTE* sa = src_a;
-    if( (
-        ((reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(src_y))         
-        |(reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(dst_y))
-        | static_cast<intptr_t>(src_pitch)
-        | static_cast<intptr_t>(dst_pitch) ) & 15 )==0 && 
-        w > 32 )
-    {
-        int head = (16 - reinterpret_cast<intptr_t>(src_a)&15)&15;
-        int tail = (w - head) & 15;
-
-        for(int i=0; i<h; i++, sa += src_pitch, src_y += src_pitch, dst_y += dst_pitch)
-        {
-            const BYTE* sa2 = sa;
-            const BYTE* s2 = src_y;
-            const BYTE* s2end_mod16 = s2 + (w&~15);
-            BYTE* d2 = dst_y;
-            WORD* d_w=reinterpret_cast<WORD*>(dst_y);
-
-            switch( head )//important: it is safe since w > 16 
-            {
-            case 15:
-#define _XY_MIX_ONE if(sa2[0] < 0xff) { d_w[0] = ((d_w[0]*sa2[0])>>8) + (s2[0]<<8); } sa2++;d_w++;s2++;
-                _XY_MIX_ONE
-            case 14:
-                _XY_MIX_ONE
-            case 13:
-                _XY_MIX_ONE
-            case 12:
-                _XY_MIX_ONE
-            case 11:
-                _XY_MIX_ONE
-            case 10:
-                _XY_MIX_ONE
-            case 9:
-                _XY_MIX_ONE
-            case 8:
-                _XY_MIX_ONE
-            case 7:
-                _XY_MIX_ONE
-            case 6:
-                _XY_MIX_ONE
-            case 5:
-                _XY_MIX_ONE
-            case 4:
-                _XY_MIX_ONE
-            case 3:
-                _XY_MIX_ONE
-            case 2:
-                _XY_MIX_ONE
-            case 1://fall through on purpose
-                _XY_MIX_ONE
-            }
-            for(; s2 < s2end_mod16; s2+=16, sa2+=16, d_w+=16)
-            {
-                mix_16_y_p010_sse2( reinterpret_cast<BYTE*>(d_w), s2, sa2);
-            }
-            switch( tail )//important: it is safe since w > 16 
-            {
-            case 15:
-                _XY_MIX_ONE
-            case 14:
-                _XY_MIX_ONE
-            case 13:
-                _XY_MIX_ONE
-            case 12:
-                _XY_MIX_ONE
-            case 11:
-                _XY_MIX_ONE
-            case 10:
-                _XY_MIX_ONE
-            case 9:
-                _XY_MIX_ONE
-            case 8:
-                _XY_MIX_ONE
-            case 7:
-                _XY_MIX_ONE
-            case 6:
-                _XY_MIX_ONE
-            case 5:
-                _XY_MIX_ONE
-            case 4:
-                _XY_MIX_ONE
-            case 3:
-                _XY_MIX_ONE
-            case 2:
-                _XY_MIX_ONE
-            case 1://fall through on purpose
-                _XY_MIX_ONE
-            }
-        }
-    }
-    else //fix me: only a workaround for non-mod-16 size video
-    {
-        for(int i=0; i<h; i++, sa += src_pitch, src_y += src_pitch, dst_y += dst_pitch)
-        {
-            const BYTE* sa2 = sa;
-            const BYTE* s2 = src_y;
-            const BYTE* s2end = s2 + w;
-            WORD* d_w = reinterpret_cast<WORD*>(dst_y);
-            for(; s2 < s2end; s2+=1, sa2+=1, d_w+=1)
-            {
-                if(sa2[0] < 0xff)
-                {                            
-                    d_w[0] = ((d_w[0]*sa2[0])>>8) + (s2[0]<<8);
-                }
-            }
-        }
-    }
-    //UV
-    int h2 = h/2;
-    BYTE* d = dst_uv;
-    if( (
-        ((reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(src_uv)) 
-        |(reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(dst_uv))
-        | static_cast<intptr_t>(src_pitch) 
-        | static_cast<intptr_t>(dst_pitch) ) & 15) ==0 &&
-        w > 16 )
-    {
-        int head = (16-(reinterpret_cast<intptr_t>(src_a)&15))&15;
-        int tail = (w-head) & 15;
-        int w00 = w - head - tail;
-
-        ASSERT(w>0);//the calls to mix may failed if w==0
-        for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-        {
-            hleft_vmid_mix_uv_p010_c2(d, head, src_uv, src_a, src_pitch);
-            hleft_vmid_mix_uv_p010_sse2(d+2*head, w00, src_uv+head, src_a+head, src_pitch, head>0 ? -1 : 0);
-            hleft_vmid_mix_uv_p010_c2(d+2*(head+w00), tail, src_uv+head+w00, src_a+head+w00, src_pitch, (w00+head)>0 ? -1 : 0);
-        }
-    }
-    else
-    {        
-        for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-        {
-            hleft_vmid_mix_uv_p010_c(d, w, src_uv, src_a, src_pitch);
-        }
-    }
-#ifndef _WIN64
-    // TODOX64 : fixme!
-    _mm_empty();
-#endif
-    return S_OK;
-}
-
-HRESULT CMemSubPic::AlphaBltAnv12_P010_C( const BYTE* src_a, const BYTE* src_y, const BYTE* src_uv, int src_pitch, BYTE* dst_y, BYTE* dst_uv, int dst_pitch, int w, int h )
-{
-    const BYTE* sa = src_a;
-    for(int i=0; i<h; i++, sa += src_pitch, src_y += src_pitch, dst_y += dst_pitch)
-    {
-        const BYTE* sa2 = sa;
-        const BYTE* s2 = src_y;
-        const BYTE* s2end = s2 + w;
-        WORD* d2 = reinterpret_cast<WORD*>(dst_y);
-        for(; s2 < s2end; s2+=1, sa2+=1, d2+=1)
-        {
-            if(sa2[0] < 0xff)
-            {                            
-                d2[0] = ((d2[0]*sa2[0])>>8) + (s2[0]<<8);
-            }
-        }
-    }
-    //UV
-    int h2 = h/2;
-    BYTE* d = dst_uv;
-    for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-    {
-        hleft_vmid_mix_uv_p010_c(d, w, src_uv, src_a, src_pitch);
-    }
-    return S_OK;
-}
-
-HRESULT CMemSubPic::AlphaBltAnv12_Nv12( const BYTE* src_a, const BYTE* src_y, const BYTE* src_uv, int src_pitch, 
-    BYTE* dst_y, BYTE* dst_uv, int dst_pitch, int w, int h )
-{
-    AlphaBltYv12Luma( dst_y, dst_pitch, w, h, src_y, src_a, src_pitch );
-
-    int h2 = h/2;
-    if( (
-         ((reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(src_uv)) 
-         |(reinterpret_cast<intptr_t>(src_a) ^ reinterpret_cast<intptr_t>(dst_uv))
-         | static_cast<intptr_t>(src_pitch) 
-         | static_cast<intptr_t>(dst_pitch) ) & 15) ==0 &&
-        w > 16 )
-    {
-        BYTE* d = dst_uv;
-
-        int head = (16-(reinterpret_cast<intptr_t>(src_a)&15))&15;
-        int tail = (w-head) & 15;
-        int w00 = w - head - tail;
-
-        ASSERT(w>0);//the calls to mix may failed if w==0
-        for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-        {
-            hleft_vmid_mix_uv_nv12_c2(d, head, src_uv, src_a, src_pitch);
-            hleft_vmid_mix_uv_nv12_sse2(d+head, w00, src_uv+head, src_a+head, src_pitch, head>0 ? -1 : 0);
-            hleft_vmid_mix_uv_nv12_c2(d+head+w00, tail, src_uv+head+w00, src_a+head+w00, src_pitch, (w00+head)>0 ? -1 : 0);
-        }
-#ifndef _WIN64
-        // TODOX64 : fixme!
-        _mm_empty();
-#endif
-    }
-    else
-    {
-        BYTE* d = dst_uv;
-        for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-        {
-            hleft_vmid_mix_uv_nv12_c(d, w, src_uv, src_a, src_pitch);
+        for (; x < w; x += 2) {
+            const BYTE a = Chroma(alpha, x, pitch);
+            row[x] = Mix(row[x], uv[x], a);
+            row[x + 1] = Mix(row[x + 1], uv[x + 1], a);
         }
     }
     return S_OK;
 }
+}
 
-HRESULT CMemSubPic::AlphaBltAnv12_Nv12_C( const BYTE* src_a, const BYTE* src_y, const BYTE* src_uv, int src_pitch, BYTE* dst_y, BYTE* dst_uv, int dst_pitch, int w, int h )
+void CMemSubPic::AlphaBltYv12Luma(BYTE* dst, int dstPitch, int w, int h,
+                                  const BYTE* src, const BYTE* alpha, int pitch)
 {
-    AlphaBltYv12LumaC( dst_y, dst_pitch, w, h, src_y, src_a, src_pitch );
-    int h2 = h/2;
-    BYTE* d = dst_uv;
-    for(int j = 0; j < h2; j++, src_uv += src_pitch, src_a += src_pitch*2, d += dst_pitch)
-    {
-        hleft_vmid_mix_uv_nv12_c(d, w, src_uv, src_a, src_pitch);
+    BlendLuma<BYTE>(dst, dstPitch, w, h, src, alpha, pitch);
+}
+
+void CMemSubPic::AlphaBltYv12Chroma(BYTE* dst, int dstPitch, int w, int h,
+                                    const BYTE* src, const BYTE* alpha, int pitch)
+{
+    using namespace SubPicBlend;
+    for (int y = 0; y < h; ++y, dst += dstPitch, src += 2 * pitch, alpha += 2 * pitch) {
+        int x = 0;
+        for (; x + 16 <= w; x += 16) {
+            auto* p = reinterpret_cast<__m128i*>(dst + x / 2);
+            const auto mixed = MixBytes(_mm_loadl_epi64(p), Chroma8(src, x, pitch), Chroma8(alpha, x, pitch));
+            _mm_storel_epi64(p, mixed);
+        }
+        for (; x < w; x += 2)
+            dst[x / 2] = Mix(dst[x / 2], Chroma(src, x, pitch), Chroma(alpha, x, pitch));
     }
-    return S_OK;
+}
+
+HRESULT CMemSubPic::AlphaBltAnv12_P010(const BYTE* alpha, const BYTE* luma, const BYTE* uv, int pitch,
+                                      BYTE* dstY, BYTE* dstUV, int dstPitch, int w, int h)
+{
+    return BlendSemiPlanar420<WORD>(alpha, luma, uv, pitch, dstY, dstUV, dstPitch, w, h);
+}
+
+HRESULT CMemSubPic::AlphaBltAnv12_Nv12(const BYTE* alpha, const BYTE* luma, const BYTE* uv, int pitch,
+                                      BYTE* dstY, BYTE* dstUV, int dstPitch, int w, int h)
+{
+    return BlendSemiPlanar420<BYTE>(alpha, luma, uv, pitch, dstY, dstUV, dstPitch, w, h);
 }
 
 void CMemSubPic::SubsampleAndInterlace( BYTE* dst, const BYTE* u, const BYTE* v, int h, int w, int pitch )
@@ -1655,24 +1303,44 @@ void CMemSubPic::SubsampleAndInterlace( BYTE* dst, const BYTE* u, const BYTE* v,
     }
 }
 
-void CMemSubPic::SubsampleAndInterlaceC( BYTE* dst, const BYTE* u, const BYTE* v, int h, int w, int pitch )
+void CMemSubPic::AlphaBlt_YUY2(int w, int h, BYTE* dst, int dstPitch, PCUINT8 src, int srcPitch)
 {
-    for (int i=0;i<h;i+=2)
-    {
-        hleft_vmid_subsample_and_interlace_2_line_c(dst, u, v, w, pitch);
-        u += 2*pitch;
-        v += 2*pitch;
-        dst += pitch;
-    }
-}
+    using namespace SubPicBlend;
+    if (w <= 0) return;
+    for (int y = 0; y < h; ++y, src += srcPitch, dst += dstPitch) {
+        const BYTE* s = src;
+        BYTE* d = dst;
+        __m128i previous = _mm_cvtsi32_si128(s[3]);
+        int x = 0;
+        for (; x + 8 <= w; x += 8, s += 32, d += 16) {
+            const __m128i lo = Load16(s);
+            const __m128i hi = Load16(s + 16);
+            // Each source dword holds U or V, Y, unused, inverse alpha.
+            // Sign extend the low words so signed packing preserves all 16 bits.
+            const __m128i uvY = _mm_packs_epi32(_mm_srai_epi32(_mm_slli_epi32(lo, 16), 16),
+                                                 _mm_srai_epi32(_mm_slli_epi32(hi, 16), 16));
+            const __m128i yUV = _mm_or_si128(_mm_srli_epi16(uvY, 8), _mm_slli_epi16(uvY, 8));
+            const __m128i a = _mm_packs_epi32(_mm_srli_epi32(lo, 24), _mm_srli_epi32(hi, 24));
 
-void CMemSubPic::AlphaBlt_YUY2(int w, int h, BYTE* d, int dstpitch, PCUINT8 s, int srcpitch)
-{
-#ifdef _WIN64
-    AlphaBlt_YUY2_C(w, h, d, dstpitch, s, srcpitch);
-#else
-    AlphaBlt_YUY2_MMX(w, h, d, dstpitch, s, srcpitch);
-#endif
+            // One 1:2:1 alpha per pair. Carry the last odd pixel across blocks.
+            const __m128i odd = _mm_srli_epi32(a, 16);
+            const __m128i left = _mm_or_si128(_mm_slli_si128(odd, 4), previous);
+            previous = _mm_srli_si128(odd, 12);
+            const __m128i sum = _mm_add_epi32(left, _mm_madd_epi16(a, _mm_set1_epi32(0x00010002)));
+            const __m128i uv = _mm_srli_epi32(sum, 2);
+            const __m128i pair = _mm_or_si128(_mm_slli_epi32(uv, 8), _mm_slli_epi32(uv, 24));
+            Mix16(d, yUV, _mm_or_si128(a, pair));
+        }
+        int lastAlpha = _mm_cvtsi128_si32(previous);
+        for (; x < w; x += 2, s += 8, d += 4) {
+            const BYTE alpha = static_cast<BYTE>((lastAlpha + 2 * s[3] + s[7]) >> 2);
+            lastAlpha = s[7];
+            d[0] = Mix(d[0], s[1], s[3]);
+            d[1] = Mix(d[1], s[0], alpha);
+            d[2] = Mix(d[2], s[5], s[7]);
+            d[3] = Mix(d[3], s[4], alpha);
+        }
+    }
 }
 
 HRESULT CMemSubPic::FlipAlphaValue( const CRect& dirtyRect )
