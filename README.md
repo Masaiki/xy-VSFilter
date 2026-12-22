@@ -121,7 +121,8 @@ to use their native readers.
 | VSFilterMod | `TextSubMod` | `MaskSubMod` | `vsfilter_textsub_mod` |
 
 **AviSynth** keeps the same arguments for all three variants. This AviSynth
-2.5 example assumes a video clip named `clip`.
+2.5 example assumes a video clip named `clip`. If you set `RGBA` manually,
+set it before creating the filter. Each instance reads it at creation time.
 
 ```avs
 LoadPlugin("C:\filters\VSFilter.dll")
@@ -155,10 +156,9 @@ core.xyvsf.TextSubMod(clip, file=r"C:\subs\effects.ass").set_output()
 
 **CSRI** defaults to `vsfilter_textsub`. Pass the handle returned by
 `csri_renderer_byname(name, NULL)` to `csri_open_file` or `csri_open_mem`.
-Debug builds append `_debug` to each name. The original renderer still
-accepts `xy.vsfilter.compat` with `data.lval` set to 0 for legacy or 1 for MOD.
-The named Libass and Mod renderers ignore this flag. All three accept
-`CSRI_F_BGR_` frames.
+All three accept `CSRI_F_BGR_` frames. Debug builds append `_debug` to each name.
+The old `xy.vsfilter.compat` flag is ignored. Callers that passed 1 for MOD
+should select `vsfilter_textsub_mod` by name.
 
 ## Troubleshooting
 

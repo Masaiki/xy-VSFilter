@@ -116,11 +116,13 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\pos(32,32)\1vc(FF,FF00,FF000
     EXPECT_NE(xyPixels, modPixels);
     EXPECT_NE(libassPixels, modPixels);
 
-    csri_openflag compat = {"xy.vsfilter.compat", {}, nullptr};
-    EXPECT_EQ(xyPixels, render(nullptr, &compat));
-    compat.data.lval = 1;
-    EXPECT_EQ(modPixels, render(legacy, &compat));
-    EXPECT_EQ(libassPixels, render(libass, &compat));
+    EXPECT_EQ(xyPixels, render(nullptr));
+    csri_openflag obsolete = {"xy.vsfilter.compat", {}, nullptr};
+    obsolete.data.lval = 1;
+    EXPECT_EQ(xyPixels, render(legacy, &obsolete));
+    EXPECT_EQ(libassPixels, render(libass, &obsolete));
+    obsolete.data.lval = 0;
+    EXPECT_EQ(modPixels, render(mod, &obsolete));
 }
 
 namespace
@@ -204,6 +206,18 @@ TEST(OverallTest, VirtualDubScriptRendersTextThroughPluginProvider)
         char* path = file;
         VDXScriptValue args[] = {&path, 1};
         auto configure = reinterpret_cast<VDXScriptVoidFunctionPtr>(def->script_obj->func_list[0].func_ptr);
+        configure(nullptr, &fa, args, 2);
+        EXPECT_EQ(0, def->runProc(&fa, &host));
+        EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; }));
+
+        // Reopening on the same filter must bind the new subtitle source.
+        char missing[] = "test/unit_test/fixtures/nonexistent.ass";
+        path = missing;
+        configure(nullptr, &fa, args, 2);
+        fill(pixels.begin(), pixels.end(), 0);
+        EXPECT_EQ(0, def->runProc(&fa, &host));
+        EXPECT_TRUE(all_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel == 0; }));
+        path = file;
         configure(nullptr, &fa, args, 2);
         EXPECT_EQ(0, def->runProc(&fa, &host));
         EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; }));

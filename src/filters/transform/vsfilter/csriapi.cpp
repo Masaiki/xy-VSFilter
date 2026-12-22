@@ -55,43 +55,40 @@ struct Instance
     CSize size{0, 0};
 };
 
-std::unique_ptr<Instance> CreateInstance(csri_rend* handle, const csri_openflag* flags)
+Renderer* FindRenderer(csri_rend* handle)
 {
     // Some direct DLL callers pass NULL for the default renderer.
     if (!handle) handle = csri_renderer_default();
-    for (const auto& renderer : renderers) {
-        if (handle != &renderer) continue;
-        auto preset = renderer.preset;
-        // Keep the old compatibility flag on the original entry only.
-        if (handle == csri_renderer_default()) {
-            for (auto* flag = flags; flag; flag = flag->next) {
-                if (flag->name && !strcmp(flag->name, "xy.vsfilter.compat"))
-                    preset.compatibility = NormalizeVsFilterCompatibilityMode(flag->data.lval);
-            }
-        }
-        auto instance = std::make_unique<Instance>();
-        preset.Configure(instance->text);
-        return instance;
-    }
+    for (auto& renderer : renderers)
+        if (handle == &renderer) return &renderer;
     return nullptr;
+}
+
+std::unique_ptr<Instance> CreateInstance(csri_rend* handle)
+{
+    const auto* renderer = FindRenderer(handle);
+    if (!renderer) return nullptr;
+    auto instance = std::make_unique<Instance>();
+    renderer->preset.Configure(instance->text);
+    return instance;
 }
 }
 
-CSRIAPI csri_inst* csri_open_file(csri_rend* renderer, const char* filename, csri_openflag* flags)
+CSRIAPI csri_inst* csri_open_file(csri_rend* renderer, const char* filename, csri_openflag*)
 {
     CAutoLock lock(&Plugin::RenderLock());
     if (!filename || !*filename) return nullptr;
-    auto instance = CreateInstance(renderer, flags);
+    auto instance = CreateInstance(renderer);
     if (!instance || !instance->text.Open(CString(CA2W(filename, CP_UTF8)), DEFAULT_CHARSET))
         return nullptr;
     return instance.release();
 }
 
-CSRIAPI csri_inst* csri_open_mem(csri_rend* renderer, const void* data, size_t length, csri_openflag* flags)
+CSRIAPI csri_inst* csri_open_mem(csri_rend* renderer, const void* data, size_t length, csri_openflag*)
 {
     CAutoLock lock(&Plugin::RenderLock());
     if (!data || !length || length > INT_MAX) return nullptr;
-    auto instance = CreateInstance(renderer, flags);
+    auto instance = CreateInstance(renderer);
     if (!instance || !instance->text.Open((BYTE*)data, static_cast<int>(length), DEFAULT_CHARSET,
                                            _T("CSRI memory subtitles")))
         return nullptr;
@@ -124,9 +121,7 @@ CSRIAPI void csri_render(csri_inst* inst, csri_frame* frame, double time)
     spd.w = instance->size.cx;
     spd.h = instance->size.cy;
     spd.vidrect = CRect(CPoint(0, 0), instance->size);
-    // MOD blends directly into BGRX. Preserve the historical surface for the other modes.
-    spd.type = instance->text.m_vsfilter_compatibility_mode == VSFILTER_COMPATIBILITY_MOD
-        ? MSP_RGB32 : MSP_RGBA;
+    spd.type = MSP_RGB32;
     spd.bpp = 32;
     spd.bits = frame->planes[0];
     spd.pitch = static_cast<int>(frame->strides[0]);
@@ -147,10 +142,8 @@ CSRIAPI csri_rend* csri_renderer_byext(unsigned n_ext, csri_ext_id*)
 
 CSRIAPI csri_info* csri_renderer_info(csri_rend* rend)
 {
-    if (!rend) rend = csri_renderer_default();
-    for (auto& renderer : renderers)
-        if (rend == &renderer) return &renderer.info;
-    return nullptr;
+    auto* renderer = FindRenderer(rend);
+    return renderer ? &renderer->info : nullptr;
 }
 
 CSRIAPI csri_rend* csri_renderer_byname(const char* name, const char* specific)

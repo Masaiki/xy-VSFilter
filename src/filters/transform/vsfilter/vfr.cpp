@@ -132,51 +132,38 @@ public:
 
 
 class TimecodesV2 : public VFRTranslator {
-private:
-	// Main data
-	std::vector<double> timestamps;
-	// For when data are exhausted (well, they shouldn't, then the vfr file is bad)
-	int last_known_frame;
-	double last_known_timestamp;
-	double assumed_spf;
+    std::vector<double> timestamps;
 
 public:
-	virtual double TimeStampFromFrameNumber(int n)
-	{
-		if (n < (int)timestamps.size() && n >= 0) {
-			return timestamps[n];
-		}
-		if (n < 0) return 0.0;
-		return last_known_timestamp + (n - last_known_frame) * assumed_spf;
-	}
+    double TimeStampFromFrameNumber(int n) override
+    {
+        if (n < 0) return 0.0;
+        const auto frame = static_cast<size_t>(n);
+        if (frame < timestamps.size()) return timestamps[frame];
 
-	TimecodesV2(FILE *vfrfile)
-	{
-		char buf[50];
+        // Extend a short timecodes file using its final frame interval.
+        const auto last = timestamps.size() - 1;
+        const double interval = timestamps[last] - timestamps[last - 1];
+        return timestamps[last] + (frame - last) * interval;
+    }
 
-		timestamps.reserve(8192); // should be enough for most cases
-
-		while (fgets(buf, 50, vfrfile)) {
-			// Comment?
-			if (buf[0] == '#') continue;
-            if (strspn(buf, " \t\r\n") == strlen(buf)) continue;
+    explicit TimecodesV2(FILE* vfrfile)
+    {
+        char buf[50];
+        timestamps.reserve(8192);
+        while (fgets(buf, sizeof(buf), vfrfile)) {
+            if (buf[0] == '#' || strspn(buf, " \t\r\n") == strlen(buf)) continue;
             char* end;
             const double seconds = strtod(buf, &end) / 1000;
             if (end == buf || !std::isfinite(seconds) ||
                 (!timestamps.empty() && seconds < timestamps.back()))
                 throw std::invalid_argument("Invalid timecode");
             timestamps.push_back(seconds);
-		}
-
+        }
         if (timestamps.size() < 2)
             throw std::invalid_argument("Missing timecodes");
-		last_known_frame = (int)timestamps.size()-1;
-		last_known_timestamp = timestamps[last_known_frame];
-		assumed_spf = last_known_timestamp - timestamps[last_known_frame - 1];
-	}
-
+    }
 };
-
 
 std::unique_ptr<VFRTranslator> GetVFRTranslator(const wchar_t* path)
 {

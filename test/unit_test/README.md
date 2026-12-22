@@ -18,8 +18,8 @@ The script builds the dependencies and test executable, then runs:
   metadata.
 - `csri-smoke`: the `OverallTest` suite, using the synthetic
   `fixtures/libass_regression.ass`. It calls the built `VSFilter.dll` through
-  CSRI, checks renderer enumeration, file and memory loading, compatibility
-  flag selection and VapourSynth API 4 registration without a host. On x64 it
+  CSRI, checks renderer enumeration, file and memory loading, ignored
+  open flags and VapourSynth API 4 registration without a host. On x64 it
   also renders a frame through each VirtualDub text filter. The suite
   rejects unsupported pixel formats and renders twice on the same instance
   within one test, checking pixels and buffer guards. Both passes contribute to

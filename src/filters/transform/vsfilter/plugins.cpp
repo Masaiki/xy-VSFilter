@@ -64,16 +64,19 @@ protected:
 	CCritSec m_csSubLock;
 	CComPtr<ISimpleSubPicProvider> m_simple_provider;
 	CComPtr<ISubPicProvider> m_pSubPicProvider;
-	DWORD_PTR m_SubPicProviderId;
 
-    CSimpleTextSubtitle::YCbCrMatrix m_script_selected_yuv;
-    CSimpleTextSubtitle::YCbCrRange m_script_selected_range;
+    void ResetSource()
+    {
+        SetFileName(_T(""));
+        m_simple_provider.Release();
+        m_pSubPicProvider.Release();
+    }
 
 public:
     CFilter() 
         : CUnknown(NAME("CFilter"), NULL)
         , CDirectVobSub(DirectVobFilterOptions, &m_csSubLock)
-        , m_fps(-1), m_SubPicProviderId(0)
+        , m_fps(-1)
     {
         m_xy_str_opt[STRING_NAME] = L"CFilter";
 
@@ -90,20 +93,16 @@ public:
         CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
         CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
 
-        
-        m_script_selected_yuv = CSimpleTextSubtitle::YCbCrMatrix_AUTO;
-        m_script_selected_range = CSimpleTextSubtitle::YCbCrRange_AUTO;
-
         CAMThread::Create();
     }
+
     virtual ~CFilter()
     {
         // A pending reload may need RenderLock before the worker can exit.
         CAMThread::CallWorker(0);
         CAMThread::Close();
         CAutoLock lock(&RenderLock());
-        m_simple_provider.Release();
-        m_pSubPicProvider.Release();
+        ResetSource();
     }
 
     DECLARE_IUNKNOWN;
@@ -121,129 +120,68 @@ public:
 	CString GetFileName() {CAutoLock cAutoLock(this); return m_fn;}
 	void SetFileName(CString fn) {CAutoLock cAutoLock(this); m_fn = fn;}
 
-    void SetYuvMatrix(SubPicDesc& dst)
+    bool IsOpen() const { return m_pSubPicProvider != nullptr; }
+
+private:
+    void ApplyRenderSettings(const SubPicDesc& dst)
     {
-        ColorConvTable::YuvMatrixType yuv_matrix = ColorConvTable::BT601;
-        ColorConvTable::YuvRangeType yuv_range = ColorConvTable::RANGE_TV;
-
-        if ( m_xy_int_opt[INT_COLOR_SPACE]==CDirectVobSub::YuvMatrix_AUTO )
-        {
-            switch(m_script_selected_yuv)
-            {
-            case CSimpleTextSubtitle::YCbCrMatrix_BT601:
-                yuv_matrix = ColorConvTable::BT601;
-                break;
-            case CSimpleTextSubtitle::YCbCrMatrix_BT709:
-                yuv_matrix = ColorConvTable::BT709;
-                break;
-            case CSimpleTextSubtitle::YCbCrMatrix_BT2020:
-                yuv_matrix = ColorConvTable::BT2020;
-                break;
-            case CSimpleTextSubtitle::YCbCrMatrix_AUTO:
-            default:
-                yuv_matrix = ColorConvTable::BT601;                
-                break;
-            }
-        }
-        else
-        {
-            switch(m_xy_int_opt[INT_COLOR_SPACE])
-            {
-            case CDirectVobSub::BT_601:
-                yuv_matrix = ColorConvTable::BT601;
-                break;
-            case CDirectVobSub::BT_709:
-                yuv_matrix = ColorConvTable::BT709;
-                break;
-            case CDirectVobSub::BT_2020:
-                yuv_matrix = ColorConvTable::BT2020;
-                break;
-            case CDirectVobSub::GUESS:
-                yuv_matrix = (dst.w > m_bt601Width || dst.h > m_bt601Height) ? ColorConvTable::BT709 : ColorConvTable::BT601;
-                break;
-            }
+        // Reload can change the script's matrix, range and PlayRes in place.
+        auto* text = dynamic_cast<CRenderedTextSubtitle*>(m_pSubPicProvider.p);
+        auto matrix = ColorConvTable::BT601;
+        switch (m_xy_int_opt[INT_COLOR_SPACE]) {
+        case YuvMatrix_AUTO:
+            if (text && text->m_eYCbCrMatrix == CSimpleTextSubtitle::YCbCrMatrix_BT709)
+                matrix = ColorConvTable::BT709;
+            else if (text && text->m_eYCbCrMatrix == CSimpleTextSubtitle::YCbCrMatrix_BT2020)
+                matrix = ColorConvTable::BT2020;
+            break;
+        case BT_709:
+            matrix = ColorConvTable::BT709;
+            break;
+        case BT_2020:
+            matrix = ColorConvTable::BT2020;
+            break;
+        case GUESS:
+            if (dst.w > m_bt601Width || dst.h > m_bt601Height)
+                matrix = ColorConvTable::BT709;
+            break;
         }
 
-        if( m_xy_int_opt[INT_YUV_RANGE]==CDirectVobSub::YuvRange_Auto )
-        {
-            switch(m_script_selected_range)
-            {
-            case CSimpleTextSubtitle::YCbCrRange_PC:
-                yuv_range = ColorConvTable::RANGE_PC;
-                break;
-            case CSimpleTextSubtitle::YCbCrRange_TV:
-                yuv_range = ColorConvTable::RANGE_TV;
-                break;
-            case CSimpleTextSubtitle::YCbCrRange_AUTO:
-            default:        
-                yuv_range = ColorConvTable::RANGE_TV;
-                break;
-            }
-        }
-        else
-        {
-            switch(m_xy_int_opt[INT_YUV_RANGE])
-            {
-            case CDirectVobSub::YuvRange_TV:
-                yuv_range = ColorConvTable::RANGE_TV;
-                break;
-            case CDirectVobSub::YuvRange_PC:
-                yuv_range = ColorConvTable::RANGE_PC;
-                break;
-            case CDirectVobSub::YuvRange_Auto:
-                yuv_range = ColorConvTable::RANGE_TV;
-                break;
-            }
-        }
+        const int rangeOption = m_xy_int_opt[INT_YUV_RANGE];
+        const bool fullRange = rangeOption == YuvRange_PC ||
+            (rangeOption == YuvRange_Auto && text && text->m_eYCbCrRange == CSimpleTextSubtitle::YCbCrRange_PC);
+        const auto range = fullRange ? ColorConvTable::RANGE_PC : ColorConvTable::RANGE_TV;
 
-        if (auto* rts = dynamic_cast<CRenderedTextSubtitle*>(m_pSubPicProvider.p)) {
-            rts->m_render_settings.matrix = yuv_matrix;
-            rts->m_render_settings.range = yuv_range;
-            rts->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
+        m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = text ? text->m_dstScreenSize : CSize(0, 0);
+        if (text) {
+            text->m_render_settings.matrix = matrix;
+            text->m_render_settings.range = range;
+            text->m_render_settings.subpixel.SetSubpixelLevel(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
         }
-        ColorConvTable::SetDefaultConvType(yuv_matrix, yuv_range);
+        // Another filter may have changed the shared conversion table.
+        ColorConvTable::SetDefaultConvType(matrix, range);
     }
 
-    HRESULT LookupSubPic(SubPicDesc& dst, REFERENCE_TIME rt, double fps, ISimpleSubPic** output)
+public:
+    HRESULT LookupSubPic(const SubPicDesc& dst, REFERENCE_TIME rt, double fps, ISimpleSubPic** output)
     {
-        HRESULT hr = NOERROR;
-        if(!m_pSubPicProvider)
-            return E_FAIL;
+        if (!IsOpen()) return E_FAIL;
 
-        CSize size(dst.w, dst.h);
-
-        if(!m_simple_provider)
-        {
-            if(!(m_simple_provider = new SimpleSubPicProvider2(dst.type, size, size, CRect(CPoint(0,0), size), this, &hr)) || FAILED(hr))
-            {
-                m_simple_provider = NULL;
-                return FAILED(hr) ? hr : E_OUTOFMEMORY;
-            }
+        ApplyRenderSettings(dst);
+        if (!m_simple_provider) {
+            const CSize size(dst.w, dst.h);
             // SIZE_ORIGINAL_VIDEO is read-only to option clients. The host supplies it here.
             m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = size;
-        }
-
-        // Another filter may have changed the shared conversion table.
-        SetYuvMatrix(dst);
-        if(m_SubPicProviderId != (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider)
-        {
-            CSize playres(0,0);
-            CLSID clsid;
-            CComQIPtr<IPersist> tmp = m_pSubPicProvider;
-            tmp->GetClassID(&clsid);
-            if(clsid == __uuidof(CRenderedTextSubtitle))
-            {
-                CRenderedTextSubtitle* pRTS = dynamic_cast<CRenderedTextSubtitle*>((ISubPicProvider*)m_pSubPicProvider);
-                playres = pRTS->m_dstScreenSize;
-            }
-            m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = playres;
-
-            if (fps > 0 && std::isfinite(fps)) m_simple_provider->SetFPS(fps);
-            hr = m_simple_provider->SetSubPicProvider(m_pSubPicProvider);
+            HRESULT hr;
+            CComPtr<ISimpleSubPicProvider> provider = new SimpleSubPicProvider2(
+                dst.type, size, size, CRect(CPoint(0, 0), size), this, &hr);
+            if (!provider) return E_OUTOFMEMORY;
             if (FAILED(hr)) return hr;
-            m_SubPicProviderId = (DWORD_PTR)(ISubPicProvider*)m_pSubPicProvider;
+            if (fps > 0 && std::isfinite(fps)) provider->SetFPS(fps);
+            hr = provider->SetSubPicProvider(m_pSubPicProvider);
+            if (FAILED(hr)) return hr;
+            m_simple_provider.Attach(provider.Detach());
         }
-
         return m_simple_provider->LookupSubPic(rt, output) ? S_OK : S_FALSE;
     }
 
@@ -260,84 +198,53 @@ public:
         return(true);
     }
 
-	DWORD ThreadProc()
-	{
-		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    DWORD ThreadProc() override
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        HANDLE handles[] = {GetRequestHandle(), INVALID_HANDLE_VALUE};
+        CString watched;
+        CFileStatus previous;
+        while (true) {
+            const DWORD count = handles[1] == INVALID_HANDLE_VALUE ? 1 : 2;
+            const DWORD result = WaitForMultipleObjects(count, handles, FALSE, 1000);
+            if (result == WAIT_OBJECT_0) break;
+            if (result == WAIT_TIMEOUT) {
+                const CString file = GetFileName();
+                if (file == watched) continue;
+                if (handles[1] != INVALID_HANDLE_VALUE) {
+                    FindCloseChangeNotification(handles[1]);
+                    handles[1] = INVALID_HANDLE_VALUE;
+                    watched.Empty();
+                }
+                if (file.IsEmpty() || !CFileGetStatus(file, previous)) continue;
+                CPath directory(file);
+                directory.RemoveFileSpec();
+                handles[1] = FindFirstChangeNotification(directory, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
+                if (handles[1] != INVALID_HANDLE_VALUE) watched = file;
+                continue;
+            }
+            if (result != WAIT_OBJECT_0 + 1 || !FindNextChangeNotification(handles[1])) {
+                // Even if directory monitoring fails, CallWorker still needs a reply at shutdown.
+                XY_LOG_WARN("Subtitle file notification failed: " << GetLastError());
+                GetRequest();
+                break;
+            }
 
-		CAtlArray<HANDLE> handles;
-		handles.Add(GetRequestHandle());
+            CFileStatus current;
+            if (!CFileGetStatus(watched, current) || current.m_mtime <= previous.m_mtime) continue;
+            previous = current;
 
-		// fn names the file with an active directory notification.
-		CString fn;
-		CFileStatus fs;
-		fs.m_mtime = 0;
-
-		while(1)
-		{
-			DWORD i = WaitForMultipleObjects(handles.GetCount(), handles.GetData(), FALSE, 1000);
-
-			if(WAIT_OBJECT_0 == i)
-			{
-				Reply(S_OK);
-				break;
-			}
-			else if(i == WAIT_OBJECT_0 + 1)
-			{
-				if(FindNextChangeNotification(handles[i - WAIT_OBJECT_0]))
-				{
-					CFileStatus fs2;
-					fs2.m_mtime = 0;
-					CFileGetStatus(fn, fs2);
-
-					if(fs.m_mtime < fs2.m_mtime)
-					{
-						fs.m_mtime = fs2.m_mtime;
-
-						CAutoLock lock(&RenderLock());
-						if (fn != GetFileName()) continue;
-						if(CComQIPtr<ISubStream> pSubStream = m_pSubPicProvider)
-						{
-							CAutoLock cAutoLock(&m_csSubLock);
-							if (SUCCEEDED(pSubStream->Reload()) && m_simple_provider)
-								m_simple_provider->Invalidate();
-						}
-					}
-				}
-			}
-			else if(WAIT_TIMEOUT == i)
-			{
-				CString fn2 = GetFileName();
-
-				if(fn != fn2)
-				{
-					if (handles.GetCount() > 1) {
-						FindCloseChangeNotification(handles[1]);
-						handles.SetCount(1);
-						fn.Empty();
-					}
-					if (fn2.IsEmpty()) continue;
-					CPath p(fn2);
-					p.RemoveFileSpec();
-					HANDLE h = FindFirstChangeNotification(p, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE); 
-					if(h != INVALID_HANDLE_VALUE)
-					{
-						fn = fn2;
-						handles.Add(h);
-						CFileGetStatus(fn, fs);
-					}
-				}
-			}
-			else // if(WAIT_ABANDONED_0 == i || WAIT_FAILED == i)
-			{
-				break;
-			}
-		}
-
-		for(size_t i = 1; i < handles.GetCount(); i++)
-			FindCloseChangeNotification(handles[i]);
-
-		return 0;
-	}
+            CAutoLock lock(&RenderLock());
+            if (watched != GetFileName()) continue;
+            CComQIPtr<ISubStream> stream = m_pSubPicProvider;
+            CAutoLock subLock(&m_csSubLock);
+            if (stream && SUCCEEDED(stream->Reload()) && m_simple_provider)
+                m_simple_provider->Invalidate();
+        }
+        if (handles[1] != INVALID_HANDLE_VALUE) FindCloseChangeNotification(handles[1]);
+        Reply(S_OK);
+        return 0;
+    }
 };
 
 class CVobSubFilter : virtual public CFilter
@@ -348,21 +255,19 @@ public:
 		if(!fn.IsEmpty()) Open(fn);
 	}
 
-	bool Open(CString fn)
-	{
-		CAutoLock lock(&RenderLock());
-		SetFileName(_T(""));
-		m_pSubPicProvider = NULL;
-
-		if(CVobSubFile* vsf = new CVobSubFile(&m_csSubLock))
-		{
-			m_pSubPicProvider = (ISubPicProvider*)vsf;
-			if(vsf->Open(CString(fn))) SetFileName(fn);
-			else m_pSubPicProvider = NULL;
-		}
-
-		return !!m_pSubPicProvider;
-	}
+    bool Open(CString fn)
+    {
+        CAutoLock lock(&RenderLock());
+        ResetSource();
+        auto* source = new CVobSubFile(&m_csSubLock);
+        m_pSubPicProvider = static_cast<ISubPicProvider*>(source);
+        if (!source->Open(fn)) {
+            m_pSubPicProvider.Release();
+            return false;
+        }
+        SetFileName(fn);
+        return true;
+    }
 };
 
 // Both scripting APIs retain the registration data for the life of the plugin.
@@ -387,8 +292,7 @@ public:
     bool Open(CString fn, int CharSet)
     {
         CAutoLock lock(&RenderLock());
-        SetFileName(_T(""));
-        m_pSubPicProvider.Release();
+        ResetSource();
 
         auto* ssfRenderer = new ssf::CRenderer(&m_csSubLock);
         m_pSubPicProvider = static_cast<ISubPicProvider*>(ssfRenderer);
@@ -400,8 +304,6 @@ public:
                 m_pSubPicProvider.Release();
                 return false;
             }
-            m_script_selected_yuv = rts->m_eYCbCrMatrix;
-            m_script_selected_range = rts->m_eYCbCrRange;
         }
         m_CharSet = CharSet;
         SetFileName(fn);
@@ -988,7 +890,7 @@ public:
             CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env)
                 : CVobSubFilter(CString(fn))
                 , CAvisynthFilter(c, env) {
-                if (!m_pSubPicProvider) {
+                if (!IsOpen()) {
                     env->ThrowError("VobSub: Can't open \"%s\"", fn);
                 }
             }
@@ -1006,7 +908,7 @@ public:
                                    const TextSubRenderer& renderer, int CharSet, float fps, bool mask = false)
                 : CTextSubFilter(renderer, CString(fn), CharSet, fps)
                 , CAvisynthFilter(c, env, mask) {
-                if (!m_pSubPicProvider) {
+                if (!IsOpen()) {
                     env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
                 }
             }
@@ -1118,7 +1020,7 @@ public:
             CVobSubAvisynthFilter(PClip c, const char* fn, IScriptEnvironment* env)
                 : CVobSubFilter(CString(fn))
                 , CAvisynthFilter(c, env) {
-                if (!m_pSubPicProvider) {
+                if (!IsOpen()) {
                     env->ThrowError("VobSub: Can't open \"%s\"", fn);
                 }
             }
@@ -1137,7 +1039,7 @@ public:
                                    std::unique_ptr<VFRTranslator> vfr, bool mask = false)
                 : CTextSubFilter(renderer, CString(fn), CharSet, fps)
                 , CAvisynthFilter(c, env, std::move(vfr), mask) {
-                if (!m_pSubPicProvider) {
+                if (!IsOpen()) {
                     env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
                 }
             }
@@ -1382,35 +1284,39 @@ public:
                 return;
             }
 
-            int error;
-            std::unique_ptr<VFRTranslator> vfr;
-            const char* timecodes = api->mapGetData(in, "vfr", 0, &error);
-            if (!error) {
-                if (strlen(timecodes) != size_t(api->mapGetDataSize(in, "vfr", 0, nullptr))) {
-                    api->mapSetError(out, "xyvsf: invalid timecodes path");
-                    return;
+            auto filter = std::make_unique<Filter>();
+            filter->fps = vi->fpsDen ? double(vi->fpsNum) / vi->fpsDen : 0;
+            int charset = DEFAULT_CHARSET;
+            if (renderer) {
+                int error;
+                const auto value = api->mapGetInt(in, "charset", 0, &error);
+                if (!error) {
+                    if (value < 0 || value > 255) {
+                        api->mapSetError(out, "xyvsf: charset must be a Windows character set from 0 to 255");
+                        return;
+                    }
+                    charset = static_cast<int>(value);
                 }
-                vfr = GetVFRTranslator(CA2W(timecodes, CP_UTF8));
-                if (!vfr) {
-                    api->mapSetError(out, "xyvsf: cannot read timecodes");
-                    return;
+                const char* timecodes = api->mapGetData(in, "vfr", 0, &error);
+                if (!error) {
+                    if (strlen(timecodes) != size_t(api->mapGetDataSize(in, "vfr", 0, nullptr))) {
+                        api->mapSetError(out, "xyvsf: invalid timecodes path");
+                        return;
+                    }
+                    filter->vfr = GetVFRTranslator(CA2W(timecodes, CP_UTF8));
+                    if (!filter->vfr) {
+                        api->mapSetError(out, "xyvsf: cannot read timecodes");
+                        return;
+                    }
+                    // Frame-based subtitles still need a nominal rate with timecodes.
+                    if (!filter->fps) filter->fps = 25;
                 }
+                const double fps = api->mapGetFloat(in, "fps", 0, &error);
+                if (!error) filter->fps = fps;
             }
-            double fps = api->mapGetFloat(in, "fps", 0, &error);
-            if (error) {
-                fps = vi->fpsDen ? double(vi->fpsNum) / vi->fpsDen : 0;
-                // Timecodes supply timestamps. Frame-based subtitle formats still need a nominal rate.
-                if (!fps && vfr) fps = 25;
-            }
-            if (!std::isfinite(fps) || fps <= 0) {
+            if (!std::isfinite(filter->fps) || filter->fps <= 0) {
                 api->mapSetError(out, renderer ? "xyvsf: specify a positive fps or provide vfr timecodes"
                                                : "xyvsf: VobSub requires a constant frame rate");
-                return;
-            }
-            auto charset = api->mapGetInt(in, "charset", 0, &error);
-            if (error) charset = DEFAULT_CHARSET;
-            if (charset < 0 || charset > 255) {
-                api->mapSetError(out, "xyvsf: charset must be a Windows character set from 0 to 255");
                 return;
             }
             const char* file = api->mapGetData(in, "file", 0, nullptr);
@@ -1419,15 +1325,12 @@ public:
                 return;
             }
 
-            auto filter = std::make_unique<Filter>();
-            filter->fps = fps;
-            filter->vfr = std::move(vfr);
             const CString path(CA2W(file, CP_UTF8));
             if (renderer)
-                filter->subtitles = std::make_unique<CTextSubFilter>(*renderer, path, static_cast<int>(charset));
+                filter->subtitles = std::make_unique<CTextSubFilter>(*renderer, path, charset);
             else
                 filter->subtitles = std::make_unique<CVobSubFilter>(path);
-            if (filter->subtitles->GetFileName().IsEmpty()) {
+            if (!filter->subtitles->IsOpen()) {
                 api->mapSetError(out, "xyvsf: cannot open subtitle file");
                 return;
             }
