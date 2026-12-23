@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <baseclasses/streams.h>
 #include <dvdmedia.h>
+#include "moreuuids.h"
+#include "SubtitleInputPin.h"
 #include "../../src/subpic/MemSubPic.h"
 #include "../../src/filters/transform/BaseVideoFilter/BaseVideoFilter.h"
 
@@ -267,6 +269,75 @@ protected:
 
     CComPtr<TestVideoSinkFilter> sink;
 };
+
+class TestSubtitlePin : public CSubtitleInputPin
+{
+public:
+    TestSubtitlePin(CBaseFilter *filter, CCritSec *lock, HRESULT *result, const CMediaType&)
+        : CSubtitleInputPin(filter, lock, lock, result) {}
+
+    void AddSubStream(ISubStream*) override {}
+    void RemoveSubStream(ISubStream*) override {}
+    void InvalidateSubtitle(REFERENCE_TIME, ISubStream*) override {}
+};
+
+class SubtitleInputPinTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ASSERT_TRUE(SUCCEEDED(com_result));
+        HRESULT hr = S_OK;
+        source = new TestVideoSourceFilter(MakeP010VideoType(0), &hr);
+        ASSERT_EQ(S_OK, hr);
+        sink = new TestVideoPeer<TestSubtitlePin>(mt, &hr);
+        ASSERT_EQ(S_OK, hr);
+        pin = sink->GetPin(0);
+        mt.majortype = MEDIATYPE_Subtitle;
+        mt.formattype = FORMAT_SubtitleInfo;
+    }
+
+    void TearDown() override
+    {
+        if (pin && pin->IsConnected()) EXPECT_EQ(S_OK, pin->Disconnect());
+        sink.Release();
+        source.Release();
+        if (SUCCEEDED(com_result)) CoUninitialize();
+    }
+
+    SUBTITLEINFO* SetHeader(const char* text)
+    {
+        const DWORD size = static_cast<DWORD>(strlen(text));
+        auto info = reinterpret_cast<SUBTITLEINFO*>(mt.AllocFormatBuffer(sizeof(SUBTITLEINFO) + size));
+        *info = {};
+        info->dwOffset = sizeof(SUBTITLEINFO);
+        memcpy(mt.pbFormat + info->dwOffset, text, size);
+        return info;
+    }
+
+    HRESULT com_result = E_FAIL;
+    CMediaType mt;
+    CComPtr<TestVideoSourceFilter> source;
+    CComPtr<TestVideoPeer<TestSubtitlePin>> sink;
+    TestSubtitlePin* pin = nullptr;
+};
+
+TEST_F(SubtitleInputPinTest, ReadsUtf8AssHeadersWithFullPartialAndMissingBom)
+{
+    mt.subtype = MEDIASUBTYPE_ASS;
+    // A malformed byte in a comment must not switch an embedded UTF-8 track to ANSI.
+    for (const char* prefix : {"\xef\xbb\xbf", "", "\xef\xbc\x81\n;\x80\n"}) {
+        const std::string header = std::string(prefix) + "[Script Info]\nPlayResX: 640\nPlayResY: 360\n";
+        SetHeader(header.c_str());
+        ASSERT_EQ(S_OK, pin->ReceiveConnection(source->GetPin(0), &mt));
+        auto subtitle = static_cast<CRenderedTextSubtitle*>(pin->GetSubStream());
+        ASSERT_NE(nullptr, subtitle);
+        EXPECT_EQ(CTextFile::UTF8, subtitle->m_encoding);
+        EXPECT_EQ(640, subtitle->m_dstScreenSize.cx);
+        ASSERT_EQ(S_OK, pin->Disconnect());
+    }
+}
 
 TEST_F(BaseVideoFilterTest, PreservesVideoInfo2ControlFlagsForP010Output)
 {

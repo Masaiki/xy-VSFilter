@@ -496,27 +496,24 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 && codecPrivateOffset < mt.FormatLength()
                 && mt.FormatLength() - codecPrivateOffset <= INT_MAX;
 
-            if(hasSubtitleHeader)
-            {
-                CMediaType mt1 = mt;
-                if(mt1.cbFormat - dwOffset >= 3
-                    && mt1.pbFormat[dwOffset+0] != 0xef
-                    && mt1.pbFormat[dwOffset+1] != 0xbb
-                    && mt1.pbFormat[dwOffset+2] != 0xfb)
-                {
-                    dwOffset -= 3;
-                    mt1.pbFormat[dwOffset+0] = 0xef;
-                    mt1.pbFormat[dwOffset+1] = 0xbb;
-                    mt1.pbFormat[dwOffset+2] = 0xbf;
+            BYTE* header = hasSubtitleHeader ? mt.Format() + codecPrivateOffset : nullptr;
+            const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - codecPrivateOffset) : 0;
+            if (hasSubtitleHeader) {
+                // Only the legacy reader needs a BOM to prevent fallback to ANSI.
+                static constexpr BYTE bom[] = {0xef, 0xbb, 0xbf};
+                constexpr int bomSize = sizeof(bom);
+                if (length >= bomSize && !memcmp(header, bom, bomSize)) {
+                    pRTS->Open(header, length, DEFAULT_CHARSET, pRTS->m_name);
+                } else if (length <= INT_MAX - bomSize) {
+                    std::vector<BYTE> utf8(sizeof(bom) + length);
+                    memcpy(utf8.data(), bom, sizeof(bom));
+                    memcpy(utf8.data() + sizeof(bom), header, length);
+                    pRTS->Open(utf8.data(), static_cast<int>(utf8.size()), DEFAULT_CHARSET, pRTS->m_name);
                 }
-
-                pRTS->Open(mt1.pbFormat + dwOffset, mt1.cbFormat - dwOffset, DEFAULT_CHARSET, pRTS->m_name);
             }
 
             if (mt.subtype != MEDIASUBTYPE_UTF8) {
-                char* header = hasSubtitleHeader ? reinterpret_cast<char*>(mt.Format() + codecPrivateOffset) : nullptr;
-                const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - codecPrivateOffset) : 0;
-                pRTS->OpenEmbeddedAss(header, length, mt.subtype == MEDIASUBTYPE_ASS2,
+                pRTS->OpenEmbeddedAss(reinterpret_cast<char*>(header), length, mt.subtype == MEDIASUBTYPE_ASS2,
                     pReceivePin, GetGraphFromFilter(m_pFilter));
                 if (!hasSubtitleHeader) {
                     XY_LOG_WARN(L"Invalid ASS/SSA subtitle header for '" << pRTS->m_name.GetString() << L"'");
