@@ -695,6 +695,87 @@ TEST(LibassRegressionUtilityTest, FixtureHashTreatsCrLfAsLf)
     EXPECT_EQ(Sha256NormalizedText(lf), Sha256NormalizedText(crlf));
 }
 
+TEST(LibassRegressionUtilityTest, ReturnsFinalLineOnceAndValidatesUtf8)
+{
+    CTextFile input(CTextFile::UTF8);
+    CStringW line;
+    for (const char* data : {"last", "last\n", "last\r\n"}) {
+        ASSERT_TRUE(input.OpenMemory(data, strlen(data)));
+        ASSERT_TRUE(input.ReadString(line));
+        EXPECT_TRUE(line == L"last");
+        EXPECT_FALSE(input.ReadString(line));
+    }
+    for (const char* data : {"\xd6\xd0\xce\xc4", "\xe0\x80\x80", "\xed\xa0\x80",
+                             "\xf4\x90\x80\x80", "\xe4\xb8"}) {
+        ASSERT_TRUE(input.OpenMemory(data, strlen(data)));
+        ASSERT_TRUE(input.ReadString(line));
+        EXPECT_EQ(CTextFile::DEFAULT_ENCODING, input.GetEncoding());
+        EXPECT_EQ(strlen(data), size_t(line.GetLength()));
+        EXPECT_FALSE(input.ReadString(line));
+    }
+    std::string split = std::string(4095, 'a') + "\xe4\xb8\xad";
+    ASSERT_TRUE(input.OpenMemory(split.data(), split.size()));
+    ASSERT_TRUE(input.ReadString(line));
+    EXPECT_EQ(CTextFile::UTF8, input.GetEncoding());
+    EXPECT_TRUE(line.Right(1) == L"\u4e2d");
+    EXPECT_FALSE(input.ReadString(line));
+}
+
+static bool OpenSubRipText(CRenderedTextSubtitle& file, const std::string& script)
+{
+    CTextFile input(CTextFile::UTF8);
+    return input.OpenMemory(script.data(), script.size()) && file.Open(&input, DEFAULT_CHARSET, L"SubRip");
+}
+
+TEST(SubRipTest, ReadsShortFieldsAsIntegerMilliseconds)
+{
+    const std::string script("1\n00:00:01,5 --> 00:00:02.50\nFirst\n\n"
+          "2\n00:00:03.05 --> 00:00:04,005\nSecond\n\n"
+          "3\n00:00:05 --> 00:00:06\nThird");
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    ASSERT_TRUE(OpenSubRipText(file, script));
+    EXPECT_EQ(1005, file.TranslateStart(0, 25));
+    EXPECT_EQ(2050, file.TranslateEnd(0, 25));
+    EXPECT_EQ(3005, file.TranslateStart(1, 25));
+    EXPECT_EQ(4005, file.TranslateEnd(1, 25));
+    EXPECT_EQ(5000, file.TranslateStart(2, 25));
+    EXPECT_EQ(6000, file.TranslateEnd(2, 25));
+}
+
+TEST(SubRipTest, AcceptsOptionalNumbersAndKeepsNumericCaptions)
+{
+    for (const char* number : {"", "2\n"}) {
+        const std::string script = std::string("00:00:00,000 --> 00:00:01,000\nFirst\n\n") + number +
+              "00:00:02,050 --> 00:00:03,250\n123\nSecond\n\n"
+              "3\n00:00:04,000 --> 00:00:05,000\nThird\n\n456";
+        CCritSec lock;
+        CRenderedTextSubtitle file(&lock);
+        ASSERT_TRUE(OpenSubRipText(file, script));
+        ASSERT_EQ(4000, file.TranslateStart(2, 25));
+        EXPECT_EQ(2050, file.TranslateStart(1, 25));
+        EXPECT_EQ(3250, file.TranslateEnd(1, 25));
+        EXPECT_TRUE(file.GetStrW(0) == L"First");
+        EXPECT_TRUE(file.GetStrW(1) == L"123\nSecond");
+        EXPECT_TRUE(file.GetStrW(2) == L"Third\n\n456");
+    }
+}
+
+TEST(SubRipTest, ConfirmsNumberLinesOnlyAtTheNextTimestamp)
+{
+    const std::string script("0\n1\n00:00:00,000 --> 00:00:01,000\nFirst\n\n"
+          "2\n\n00:00:01,000 --> 00:00:02,000\nSecond\n\n"
+          "2\n3\n00:00:02,000 --> 00:00:03,000\nThird\n\n"
+          "123\n\n456\nText\n\n789");
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    ASSERT_TRUE(OpenSubRipText(file, script));
+    ASSERT_EQ(2000, file.TranslateStart(2, 25));
+    EXPECT_STREQ(L"First", file.GetStrW(0).GetString());
+    EXPECT_STREQ(L"Second", file.GetStrW(1).GetString());
+    EXPECT_STREQ(L"Third\n\n123\n\n456\nText\n\n789", file.GetStrW(2).GetString());
+}
+
 TEST(LibassRegressionUtilityTest, MemorySourcePreservesBomOffsetsAndEncodingFallback)
 {
     CTextFile input(CTextFile::UTF8);

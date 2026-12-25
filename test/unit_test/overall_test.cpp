@@ -65,6 +65,54 @@ vector<unsigned char> RenderSample(csri_inst* inst)
 }
 }
 
+namespace
+{
+vector<unsigned char> RenderSrt(const string& text)
+{
+    const string script = "1\n00:00:01,000 --> 00:00:02,000\n" + text + "\n";
+    return RenderSample(csri_open_mem(csri_renderer_default(), script.data(), script.size(), nullptr));
+}
+}
+
+TEST(OverallTest, HtmlFontBlackAndSignedSizes)
+{
+    const auto black = RenderSrt("<font color=\"black\" outline-color=\"red\">Text</font>");
+    EXPECT_EQ(black, RenderSrt("<font color=\"#000000\" outline-color=\"#ff0000\">Text</font>"));
+    EXPECT_NE(black, RenderSrt("<font color=\"white\" outline-color=\"red\">Text</font>"));
+
+    const auto smallerText = RenderSrt("<font size=\"30\"><font size=\"-5\">Text</font></font>");
+    const auto largerText = RenderSrt("<font size=\"30\"><font size=\"+5\">Text</font></font>");
+    EXPECT_EQ(smallerText, RenderSrt("<font size=\"25\">Text</font>"));
+    EXPECT_EQ(largerText, RenderSrt("<font size=\"35\">Text</font>"));
+    EXPECT_NE(smallerText, largerText);
+}
+
+TEST(OverallTest, ClosingHtmlFontRestoresOuterAttributes)
+{
+    const string outer = "<font color=\"red\" size=\"25\" outline-level=\"1\" shadow-level=\"1\">";
+    const string inner = "<font color=\"blue\" size=\"35\" outline-level=\"6\" shadow-level=\"6\">";
+    const auto nested = RenderSrt(outer + "A" + inner + "B</font>C</font>D");
+    EXPECT_EQ(nested, RenderSrt(outer + "A</font>" + inner + "B</font>" + outer + "C</font>D"));
+    EXPECT_NE(nested, RenderSrt(outer + "A</font>" + inner + "B</font>CD"));
+    EXPECT_EQ(RenderSrt(inner + "A</font>B"),
+              RenderSrt(inner + "A</font><font outline-level=\"2\" shadow-level=\"3\">B</font>"));
+    EXPECT_EQ(RenderSrt(outer + "A<i>B</font>C</i>"),
+              RenderSrt(outer + "A<i>B</i></font><i>C</i>"));
+}
+
+TEST(OverallTest, AssEffectAndTextCanShareAPrefix)
+{
+    auto render = [](const string& fields) {
+        const string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0," + fields + "\n";
+        return RenderSample(csri_open_mem(csri_renderer_default(), script.data(), script.size(), nullptr));
+    };
+    EXPECT_NE(render("Banner;5,Banner"), render(",Banner"));
+    EXPECT_NE(render("Banner;5,Banner;5"), render(",Banner;5"));
+    EXPECT_EQ(render("Banner;5"), render(",Banner;5"));
+}
+
 TEST(OverallTest, EnumeratesNamedRenderersAndOpensFiles)
 {
     auto* renderer = csri_renderer_default();

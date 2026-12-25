@@ -3869,7 +3869,8 @@ CRenderedTextSubtitle::SharedPtrConstAssTagList CRenderedTextSubtitle::GetAssTag
     return assTags;
 }
 
-bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org)
+bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, const STSStyle& org,
+                                          std::vector<STSStyle>& fontStack)
 {
     if(str.Find(L"!--") == 0)
         return(true);
@@ -3906,6 +3907,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     {
         if(!fClosing)
         {
+            fontStack.push_back(style);
             for(size_t i = 0; i < attribs.GetCount(); i++)
             {
                 if(params[i].IsEmpty()) continue;
@@ -3916,12 +3918,10 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
                 }
                 else if(attribs[i] == L"size")
                 {
-                    if(params[i][0] == L'+')
-                        style.fontSize += wcstol(params[i], NULL, 10);
-                    else if(params[i][0] == L'-')
-                        style.fontSize -= wcstol(params[i], NULL, 10);
-                    else
-                        style.fontSize = wcstol(params[i], NULL, 10);
+                    const long size = wcstol(params[i], nullptr, 10);
+                    const bool relative = params[i][0] == L'+' || params[i][0] == L'-';
+                    const double newSize = relative ? style.fontSize + size : size;
+                    if (newSize > 0) style.fontSize = newSize;
                 }
                 else if(attribs[i] == L"color")
                 {
@@ -3943,23 +3943,21 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
                 {
                     style.shadowDepthX = style.shadowDepthY = wcstol(params[i], NULL, 10);
                 }
-                if(nColor >= 0 && nColor < 4)
-                {
-                    CString key = params[i].TrimLeft(L'#');
-                    DWORD val;
-                    if(g_colors.Lookup(key, val))
-                        style.colors[nColor] = val;
-                    else if((style.colors[nColor] = _tcstol(key, NULL, 16)) == 0)
-                        style.colors[nColor] = 0x00ffffff;  // default is white
-                    style.colors[nColor] = ((style.colors[nColor]>>16)&0xff)|((style.colors[nColor]&0xff)<<16)|(style.colors[nColor]&0x00ff00);
-                }
+                if (nColor >= 0) style.colors[nColor] = ParseHtmlColor(params[i]);
             }
         }
         else
         {
-            style.fontName = org.fontName;
-            style.fontSize = org.fontSize;
-            memcpy(style.colors, org.colors, sizeof(style.colors));
+            // Restore only attributes owned by <font>. Other tags can span its end.
+            const STSStyle& previous = fontStack.empty() ? org : fontStack.back();
+            style.fontName = previous.fontName;
+            style.fontSize = previous.fontSize;
+            style.outlineWidthX = previous.outlineWidthX;
+            style.outlineWidthY = previous.outlineWidthY;
+            style.shadowDepthX = previous.shadowDepthX;
+            style.shadowDepthY = previous.shadowDepthY;
+            memcpy(style.colors, previous.colors, sizeof(style.colors));
+            if (!fontStack.empty()) fontStack.pop_back();
         }
     }
     else if(tag == L"k" && attribs.GetCount() == 1 && attribs[0] == L"t")
@@ -4101,6 +4099,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
     const auto& blocks = cached == m_animatedEntries.end() ? parsed.blocks : cached->second.blocks;
     size_t block = 0;
     bool uniformText = false;
+    std::vector<STSStyle> fontStack;
     while(!str.IsEmpty())
     {
         bool fParsed = false;
@@ -4132,7 +4131,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
         else if(str[0] == L'<' && (i = str.Find(L'>')) > 0)
         {
             sub->m_polygonAnimation.reset();
-            fParsed = ParseHtmlTag(sub, str.Mid(1, i-1), stss, orgstss);
+            fParsed = ParseHtmlTag(sub, str.Mid(1, i-1), stss, orgstss, fontStack);
             if(fParsed)
                 str = str.Mid(i+1);
         }

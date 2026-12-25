@@ -39,6 +39,10 @@ namespace Utf8 { // could be a static class, instead of a namespace, if it needs
 		if(!isFirstOfMultibyte(buf[0])) return false; // not single byte, nor valid multi-byte first byte
 		int charContinuationBytes = continuationBytes(buf[0]);
 		if(buflen < charContinuationBytes+1) return false; // character does not fit in buffer
+		// Exclude overlong encodings, UTF-16 surrogates and values above U+10FFFF.
+		if ((buf[0] == 0xe0 && buf[1] < 0xa0) || (buf[0] == 0xed && buf[1] >= 0xa0) ||
+		    (buf[0] == 0xf0 && buf[1] < 0x90) || (buf[0] == 0xf4 && buf[1] >= 0x90))
+			return false;
 		for(int i = charContinuationBytes; i>0; --i)
 			if(!isContinuation(*(++buf))) return false; // not enough continuation bytes
 		return true;  // the character is valid (if there are too many continuation bytes, it is the next character that will be invalid)

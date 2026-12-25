@@ -391,6 +391,41 @@ TEST(SubtitleBlendTest, BitmapSubtitleFillPreservesTransparentPixelsAndUsesInver
     }
 }
 
+TEST(SubtitleBlendTest, KaraokeOpacitySwitchKeepsVectorClipInPlace)
+{
+    SharedPtrOverlay overlay(new Overlay());
+    overlay->mOverlayWidth = overlay->mOverlayPitch = 64;
+    overlay->mOverlayHeight = 2;
+    overlay->mBody.reset(new BYTE[128], std::default_delete<BYTE[]>());
+    memset(overlay->mBody.get(), 64, 128);
+
+    GrayImage2 mask;
+    mask.left_top = CPoint(4, 0);
+    mask.size = CSize(52, 2);
+    mask.pitch = 56;
+    mask.data.reset(new BYTE[112](), std::default_delete<BYTE[]>());
+    for (int y = 0; y < 2; ++y)
+        for (int x = 4; x < 56; ++x)
+            mask.data.get()[y * mask.pitch + x - 4] = (x < 16 || x >= 40 + y) ? 64 : 0;
+
+    // The split may precede the visible tile, cross its gap, or lie past it.
+    for (DWORD split : {0, 6, 16, 24, 42, 60}) {
+        const DWORD colors[] = {0xffff0000, 0, 0x7f00ff00, split, 0, 0x00ffffff};
+        const CRect clip(8, 0, 55, 2);
+        CRect dirty;
+        auto alpha = Rasterizer::CompositeAlphaMask(overlay, clip, &mask, 0, 0, colors, true, false, &dirty);
+        ASSERT_TRUE(alpha);
+        ASSERT_TRUE(dirty == clip);
+        for (int y = 0; y < 2; ++y) {
+            for (int x = clip.left; x < clip.right; ++x) {
+                const int expected = (x < 16 || x >= 40 + y) ? (x < split ? 255 : 127) : 0;
+                ASSERT_EQ(expected, alpha.get()[y * overlay->mOverlayPitch + x])
+                    << "split=" << split << " x=" << x << " y=" << y;
+            }
+        }
+    }
+}
+
 TEST(SubtitleBlendTest, ClippedKaraokeUsesOverlayCoordinatesForBothLayouts)
 {
     SharedPtrOverlay overlay(new Overlay());
