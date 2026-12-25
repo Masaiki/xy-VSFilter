@@ -91,8 +91,6 @@ bool TextInfoCacheKey::operator==( const TextInfoCacheKey& key ) const
         && m_font_orientation == key.m_font_orientation
         && ( m_style==key.m_style ||
         (static_cast<const STSStyleBase&>(m_style).operator==(key.m_style)
-        && m_style.get().fontScaleX == key.m_style.get().fontScaleX
-        && m_style.get().fontScaleY == key.m_style.get().fontScaleY
         && m_style.get().fontSpacing == key.m_style.get().fontSpacing) );
 }
 
@@ -101,10 +99,6 @@ ULONG TextInfoCacheKey::UpdateHashValue()
     m_hash_value = m_str_id;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += hash_value( static_cast<const STSStyleBase&>(m_style.get()) );
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += hash_value( m_style.get().fontScaleX );
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += hash_value( m_style.get().fontScaleY );
     m_hash_value += (m_hash_value<<5);
     m_hash_value += hash_value( m_style.get().fontSpacing );
     m_hash_value += (m_hash_value<<5);
@@ -274,12 +268,13 @@ ULONG OverlayKey::UpdateHashValue()
 bool ScanLineDataCacheKey::operator==( const ScanLineDataCacheKey& key ) const
 {
     AddFuncCalls(ScanLineDataCacheKey_EQUAL);
+    if (m_mod_compatibility_mode != key.m_mod_compatibility_mode) return false;
     return (m_path_data && key.m_path_data) ? *m_path_data==*key.m_path_data : m_path_data==key.m_path_data;
 }
 
 ULONG ScanLineDataCacheKey::UpdateHashValue()
 {
-    m_hash_value = PathDataTraits::Hash(*m_path_data);
+    m_hash_value = PathDataTraits::Hash(*m_path_data) * 33 + m_mod_compatibility_mode;
     return m_hash_value;
 }
 
@@ -291,7 +286,6 @@ bool OverlayNoOffsetKey::operator==( const OverlayNoOffsetKey& key ) const
 {
     AddFuncCalls(OverlayNoOffsetKey_EQUAL);
     return (this==&key) || ( this->m_border == key.m_border && this->m_rasterize_sub == key.m_rasterize_sub &&
-        m_mod_compatibility_mode == key.m_mod_compatibility_mode &&
         ScanLineDataCacheKey::operator==(key) );
 }
 
@@ -302,7 +296,6 @@ ULONG OverlayNoOffsetKey::UpdateHashValue()
     m_hash_value += m_border;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_rasterize_sub;
-    m_hash_value = m_hash_value * 33 + m_mod_compatibility_mode;
     return m_hash_value;
 }
 

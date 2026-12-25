@@ -327,6 +327,7 @@ public:
     std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     // Relative to the event start. A transform may be dormant for most of an event.
     int                      m_transformUntil = INT_MAX;
+    bool                     m_hasJitter = false;
     bool                     m_karaoke = false;
     bool                     m_fAnimated;  // Temporary layout owned by the current frame.
     bool                     m_fAnimated2; // Output can vary during the event.
@@ -370,13 +371,13 @@ public:
 
 struct CSubtitle2
 {
-    CSubtitle2():s(NULL), clip_offset(0, 0), has_clip_offset(false), rt(0){}
+    CSubtitle2():s(NULL), clip_offset(0, 0), rt(0){}
 
     CSubtitle2(CSubtitle* s_,const CRectCoor2& clipRect_, const CPoint& org_, const CPoint& org2_
         , const CPoint& p_, int alpha_, int time_, REFERENCE_TIME rt_
-        , const CPoint& clip_offset_ = CPoint(0, 0), bool has_clip_offset_ = false)
+        , const CPoint& clip_offset_ = CPoint(0, 0))
         : s(s_), clipRect(clipRect_), org(org_), org2(org2_), p(p_), alpha(alpha_), time(time_)
-        , clip_offset(clip_offset_), has_clip_offset(has_clip_offset_), rt(rt_)
+        , clip_offset(clip_offset_), rt(rt_)
     {
 
     }
@@ -389,7 +390,6 @@ struct CSubtitle2
     int              alpha;
     int              time;
     CPoint           clip_offset;
-    bool             has_clip_offset;
     REFERENCE_TIME   rt;
 };
 

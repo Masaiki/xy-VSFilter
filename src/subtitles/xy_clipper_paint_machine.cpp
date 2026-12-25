@@ -15,7 +15,7 @@ void CClipperPaintMachine::Paint(SharedPtrGrayImage2 *output)
 {
     if (!m_painted)
     {
-        if (m_clipper!=NULL)
+        if (m_hash_key.m_clipper!=NULL)
         {
             auto* cache = CacheManager::GetClipperAlphaMaskMruCache();
             POSITION pos = cache->Lookup(m_hash_key);
@@ -23,10 +23,10 @@ void CClipperPaintMachine::Paint(SharedPtrGrayImage2 *output)
                 m_alpha_mask = cache->GetAt(pos);
                 cache->UpdateCache(pos);
             } else {
-                if (m_offset == CPoint(0, 0)) {
-                    m_alpha_mask.reset(m_clipper->Paint());
+                if (m_hash_key.m_offset == CPoint(0, 0)) {
+                    m_alpha_mask.reset(m_hash_key.m_clipper->Paint());
                 } else {
-                    CClipperPaintMachine base(m_clipper);
+                    CClipperPaintMachine base(m_hash_key.m_clipper);
                     base.Paint(&m_alpha_mask);
                     if (m_alpha_mask) ShiftMask();
                 }
@@ -43,10 +43,21 @@ void CClipperPaintMachine::Paint(SharedPtrGrayImage2 *output)
 
 void CClipperPaintMachine::ShiftMask()
 {
-    SharedPtrGrayImage2 shifted(DEBUG_NEW GrayImage2(*m_alpha_mask));
-    if (!m_clipper->m_inverse)
+    const auto& clipper = *m_hash_key.m_clipper;
+    const CPoint offset = m_hash_key.m_offset;
+    const GrayImage2& source = *m_alpha_mask;
+    SharedPtrGrayImage2 shifted(DEBUG_NEW GrayImage2(source));
+    if (!clipper.m_inverse)
     {
-        shifted->left_top.Offset(m_offset);
+        const CRect canvas(CPoint(), clipper.m_size);
+        const CRect visible = CRect(source.left_top, source.size) & canvas;
+        shifted->size = visible.Size();
+        shifted->left_top = visible.TopLeft() + offset;
+        if (!visible.IsRectEmpty()) {
+            const int skip = (visible.top - source.left_top.y) * source.pitch
+                           + (visible.left - source.left_top.x);
+            shifted->data = SharedPtrByte(source.data, source.data.get() + skip);
+        }
     }
     else
     {
@@ -60,20 +71,13 @@ void CClipperPaintMachine::ShiftMask()
         shifted->data.reset(shifted_data, xy_free);
         memset(shifted_data, 0x40, byte_count);
 
-        const GrayImage2& source = *m_alpha_mask;
-        for (int y = 0; y < shifted->size.cy; ++y)
-        {
-            const int source_y = y - m_offset.y;
-            if (source_y < 0 || source_y >= source.size.cy)
-                continue;
-            BYTE* destination_row = shifted_data + y * shifted->pitch;
-            const BYTE* source_row = source.data.get() + source_y * source.pitch;
-            for (int x = 0; x < shifted->size.cx; ++x)
-            {
-                const int source_x = x - m_offset.x;
-                if (source_x >= 0 && source_x < source.size.cx)
-                    destination_row[x] = source_row[source_x];
-            }
+        const CRect canvas(CPoint(), source.size);
+        const CRect overlap = canvas & (canvas + offset);
+        for (int y = overlap.top; y < overlap.bottom; ++y) {
+            const int source_y = y - offset.y;
+            BYTE* dst = shifted_data + y * shifted->pitch + overlap.left;
+            const BYTE* src = source.data.get() + source_y * source.pitch + (overlap.left - offset.x);
+            memcpy(dst, src, overlap.Width());
         }
     }
     m_alpha_mask = shifted;

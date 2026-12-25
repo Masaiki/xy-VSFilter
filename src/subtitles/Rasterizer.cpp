@@ -898,19 +898,15 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
 
 const float Rasterizer::GAUSSIAN_BLUR_THREHOLD = 0.333333f;
 
-namespace
+// In eighth-pixels. MOD rounds up for allocation but uses the unrounded
+// expansion when computing the karaoke divider.
+int Rasterizer::ModBlurPadding(float be_strength, double gaussian_blur_strength)
 {
-int GetVsFilterModBlurAdjust(float be_strength, double gaussian_blur_strength)
-{
-    int blur_adjust = 0;
-    if (gaussian_blur_strength > 0) {
-        blur_adjust += static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
-    }
-    if (be_strength > 0) {
-        blur_adjust += 8;
-    }
-    return (blur_adjust + 7) & ~7;
-}
+    int padding = 0;
+    if (gaussian_blur_strength > 0)
+        padding = static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
+    if (be_strength >= 0.5f) padding += 8;
+    return padding;
 }
 
 bool Rasterizer::IsItReallyBlur( float be_strength, double gaussian_blur_strength )
@@ -1087,14 +1083,7 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     // VSFilterMod stores \be as an integer and expands the raster by one
     // pixel for each non-zero \be, regardless of its numeric strength.
     const int mod_be = max(0, static_cast<int>(be_strength + 0.5f));
-    int blur_adjust = 0;
-    if (gaussian_blur_strength > 0) {
-        blur_adjust += static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
-    }
-    if (mod_be > 0) {
-        blur_adjust += 8;
-    }
-    blur_adjust = (blur_adjust + 7) & ~7;
+    const int blur_adjust = (ModBlurPadding(be_strength, gaussian_blur_strength) + 7) & ~7;
 
     output_overlay->mOffsetX = input_overlay.mOffsetX - blur_adjust;
     output_overlay->mOffsetY = input_overlay.mOffsetY - blur_adjust;
@@ -1647,8 +1636,10 @@ CRect Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip
             if (!body) shape -= overlay.mBody.get()[src];
             if (shape <= 0) continue;
             const BYTE alpha = static_cast<BYTE>((shape * (color >> 24) + 32) >> 6);
-            if (target.type == XyBitmap::PACK) {
-                SubtitleBlend::PackedPixel(target.plans[0] + dst + 4 * (x - target.x), color, alpha);
+            if (target.type != XyBitmap::PLANNA) {
+                BYTE* pixel = target.plans[0] + dst + 4 * (x - target.x);
+                if (target.type == XyBitmap::MOD_RGB32) SubtitleBlend::ModPixel(pixel, color, alpha);
+                else SubtitleBlend::PackedPixel(pixel, color, alpha);
             } else {
                 const int off = dst + x - target.x;
                 SubtitleBlend::PlanarPixel(target.plans[0] + off, target.plans[1] + off,
@@ -1878,7 +1869,10 @@ void Rasterizer::Draw(XyBitmap* bitmap, SharedPtrOverlay overlay, const CRect& c
                     bitmap->plans[2] + pos, bitmap->plans[3] + pos, alpha, end - start, sw[0]);
             } else {
                 BYTE* dst = bitmap->plans[0] + offset + 4 * (left + start);
-                SubtitleBlend::PackedRow(dst, alpha, end - start, sw[0]);
+                if (bitmap->type == XyBitmap::MOD_RGB32)
+                    SubtitleBlend::PackedRow<true>(dst, alpha, end - start, sw[0]);
+                else
+                    SubtitleBlend::PackedRow(dst, alpha, end - start, sw[0]);
             }
         }
         start = end;
@@ -2669,7 +2663,7 @@ ScanLineData::~ScanLineData()
 {    
 }
 
-void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, bool fBSpline)
+void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, Curve curve)
 {
     const POINT* pt0 = path_data.mpPathPoints + ptbase;
     const POINT* pt1 = path_data.mpPathPoints + ptbase + 1;
@@ -2684,7 +2678,7 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, bool f
     double y2 = pt2->y;
     double y3 = pt3->y;
     double cx3, cx2, cx1, cx0, cy3, cy2, cy1, cy0;
-    if(fBSpline)
+    if(curve != Curve::Bezier)
     {
         // 1   [-1 +3 -3 +1]
         // - * [+3 -6 +3  0]
@@ -2694,11 +2688,18 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, bool f
         cx3 = _1div6*(-  x0+3*x1-3*x2+x3);
         cx2 = _1div6*( 3*x0-6*x1+3*x2);
         cx1 = _1div6*(-3*x0	   +3*x2);
-        cx0 = _1div6*(   x0+4*x1+1*x2);
         cy3 = _1div6*(-  y0+3*y1-3*y2+y3);
         cy2 = _1div6*( 3*y0-6*y1+3*y2);
         cy1 = _1div6*(-3*y0     +3*y2);
-        cy0 = _1div6*(   y0+4*y1+1*y2);
+        // The reference Release build groups the outer control points first.
+        // A last-bit difference can change the truncated 1/64-pixel coordinate.
+        if (curve == Curve::ModBSpline) {
+            cx0 = (x0 + x2) * _1div6 + x1 * (4.0 / 6.0);
+            cy0 = (y0 + y2) * _1div6 + y1 * (4.0 / 6.0);
+        } else {
+            cx0 = _1div6 * (x0 + 4*x1 + x2);
+            cy0 = _1div6 * (y0 + 4*y1 + y2);
+        }
     }
     else // bezier
     {
@@ -2742,8 +2743,8 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, bool f
         double y = cy0 + t*(cy1 + t*(cy2 + t*cy3));
         _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
     }
-    double x = cx0 + cx1 + cx2 + cx3;
-    double y = cy0 + cy1 + cy2 + cy3;
+    double x = curve == Curve::ModBSpline ? (cx0 + cx1) + (cx2 + cx3) : cx0 + cx1 + cx2 + cx3;
+    double y = curve == Curve::ModBSpline ? (cy0 + cy1) + (cy2 + cy3) : cy0 + cy1 + cy2 + cy3;
     _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
 }
 
@@ -2809,7 +2810,7 @@ void ScanLineData::_EvaluateLine(int x0, int y0, int x1, int y1)
     }
 }
 
-bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch)
+bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch, bool mod_compatibility_mode)
 {
     int lastmoveto = -1;
     int i;
@@ -2832,7 +2833,7 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scr
     const size_t initial = mHeight < 128 ? 2 * mHeight + 1 : 2048;
     if (edges.size() < initial) edges.resize(initial);
     rows.assign(mHeight, 0);
-    // Scan convert the outline.  Yuck, Bezier curves....
+    const Curve spline = mod_compatibility_mode ? Curve::ModBSpline : Curve::BSpline;
     // Unfortunately, Windows 95/98 GDI has a bad habit of giving us text
     // paths with all but the first figure left open, so we can't rely
     // on the PT_CLOSEFIGURE flag being used appropriately.
@@ -2857,15 +2858,15 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scr
             if(path_data.mPathPoints - (i-1) >= 2) _EvaluateLine(path_data, i-1, i);
             break;
         case PT_BEZIERTO:
-            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, false);
+            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, Curve::Bezier);
             i += 2;
             break;
         case PT_BSPLINETO:
-            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, true);
+            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, spline);
             i += 2;
             break;
         case PT_BSPLINEPATCHTO:
-            if(path_data.mPathPoints - (i-3) >= 4) _EvaluateBezier(path_data, i-3, true);
+            if(path_data.mPathPoints - (i-3) >= 4) _EvaluateBezier(path_data, i-3, spline);
             break;
         }
     }

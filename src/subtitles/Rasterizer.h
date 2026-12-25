@@ -106,7 +106,8 @@ private:
     typedef unsigned char byte;
 
 private:
-    void _EvaluateBezier(const PathData& path_data, int ptbase, bool fBSpline);
+    enum class Curve { Bezier, BSpline, ModBSpline };
+    void _EvaluateBezier(const PathData& path_data, int ptbase, Curve curve);
     void _EvaluateLine(const PathData& path_data, int pt1idx, int pt2idx);
     void _EvaluateLine(int x0, int y0, int x1, int y1);	
     // The following function is templated and forcingly inlined for performance sake
@@ -116,7 +117,7 @@ public:
     ScanLineData();
     virtual ~ScanLineData();
 
-    bool ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch);
+    bool ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch, bool mod_compatibility_mode);
     void DeleteOutlines();
 
     friend class Rasterizer;
@@ -231,6 +232,7 @@ public:
     static bool Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
         SharedPtrOverlay overlay, bool vsfilter_mod_compatibility = false);
 
+    static int ModBlurPadding(float be_strength, double gaussian_blur_strength);
     static bool IsItReallyBlur(float be_strength, double gaussian_blur_strength);
     static bool OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength, 
         double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay);

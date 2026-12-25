@@ -71,7 +71,7 @@ CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const 
     const CRect clip = draw_item.clip_rect & clip_rect;
     // Avoid a full temporary alpha plane for narrow, solid spans. Wider spans
     // benefit from the vectorized mask and blend loops below.
-    if (!alpha_mask && draw_item.switchpts[1] == 0xffffffff && bitmap->type == XyBitmap::PACK &&
+    if (!alpha_mask && draw_item.switchpts[1] == 0xffffffff && bitmap->type != XyBitmap::PLANNA &&
         (std::min)(clip.Width(), overlay->mOverlayWidth) <= 32) {
         return Rasterizer::DrawSolid(*bitmap, *overlay, clip, CPoint(draw_item.xsub, draw_item.ysub),
             draw_item.switchpts[0], draw_item.fBody, draw_item.fBorder);
@@ -144,7 +144,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
         const int paint_y = height - row - 1 + mod_y_offset;
         for (int column = 0; column < width; ++column) {
             const int paint_x = result.left - mod_overlay_x + column;
-            const int layer = single_layer || paint_x < switch_x + 1 ? 0 : 1;
+            const int layer = single_layer || paint_x < switch_x ? 0 : 1;
             const DWORD color = draw_item.mod_paint_source->GetColor(
                 layer, paint_x, paint_y, mod_gradient_width, mod_gradient_height,
                 subpixel_x, subpixel_y, image_clip_diff);
@@ -154,7 +154,9 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
                 SubtitleBlend::PlanarPixel(bitmap->plans[0] + pos, bitmap->plans[1] + pos,
                     bitmap->plans[2] + pos, bitmap->plans[3] + pos, color, alpha);
             } else {
-                SubtitleBlend::PackedPixel(bitmap->plans[0] + offset + 4 * (left + column), color, alpha);
+                BYTE* dst = bitmap->plans[0] + offset + 4 * (left + column);
+                if (bitmap->type == XyBitmap::MOD_RGB32) SubtitleBlend::ModPixel(dst, color, alpha);
+                else SubtitleBlend::PackedPixel(dst, color, alpha);
             }
         }
         source += overlay->mOverlayPitch;
@@ -410,7 +412,7 @@ void CompositeDrawItem::DrawDirect(SubPicDesc& target,
     // makes the MOD path use the same per-pixel operation and avoids losing
     // low-alpha tails in the second blend.
     XyBitmap direct;
-    direct.type = XyBitmap::PACK;
+    direct.type = XyBitmap::MOD_RGB32;
     direct.x = 0;
     direct.y = 0;
     direct.w = target.w;

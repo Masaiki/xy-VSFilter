@@ -13,7 +13,7 @@ struct SubPicDesc;
 class XyBitmap
 {
 public:
-    enum MemLayout { PACK, PLANNA, RESERVED };
+    enum MemLayout { PACK, PLANNA, MOD_RGB32 }; // MOD_RGB32 blends directly into the host frame.
 
     int type;
     
