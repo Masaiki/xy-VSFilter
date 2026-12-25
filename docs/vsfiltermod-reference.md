@@ -4,14 +4,16 @@
 
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
-The comparison build was a local x64 Release (MOD) build of that fork at
-`c19277af18acd218bd3ac920ef424f7c6914834c`. This revision includes fixes
-made after the archived build. The revision matters because the DLL file
-version alone does not identify the rendering behavior.
+The pixel comparison uses the fork's x64 Release (MOD) build at
+[`c19277a`](https://github.com/Masaiki/VSFilterMod/commit/c19277af18acd218bd3ac920ef424f7c6914834c).
+Check the Git revision in the About dialog because different builds can
+share a DLL version number.
 
 ## Changes from older fork builds
 
-Scripts that compensated for the behavior at `990ae2b` may need adjustments.
+Scripts that compensated for the behavior at
+[`990ae2b`](https://github.com/Masaiki/VSFilterMod/commit/990ae2b7a8213a22b2e0d59952d84d0a3358d605)
+may need adjustments.
 The following examples use a three-second event with no border or shadow,
 matching 640x480 PlayRes and output unless specified.
 
@@ -57,10 +59,28 @@ The [CSRI tests](../test/unit_test/overall_test.cpp) cover rendering and
 playback order. The [font tests](../test/unit_test/test_font_fallback.h)
 check scaling across modes.
 
-Use `vsfilter_textsub_mod` in xy-VSFilter and the fork's default CSRI
-renderer. Pass identical ASS bytes to both. For the synthetic comparison,
-generate the 45 fixtures with [regression.py](../test/pixel_regression/regression.py)
-and render from their directory so both DLLs can find `texture.png`.
+To build the reference DLL, run these commands from a scratch directory
+in a Visual Studio 2022 Developer PowerShell with the v143 C++ tools,
+MFC/ATL and a Windows SDK installed.
+
+```powershell
+git clone https://github.com/Masaiki/VSFilterMod.git
+Set-Location VSFilterMod
+git switch --detach c19277af18acd218bd3ac920ef424f7c6914834c
+msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+```
+
+Use `bin/x64/VSFilter/Release (MOD)/VSFilterMod.dll` as the reference.
+From the xy-VSFilter root, run
+`python test/pixel_regression/regression.py generate` with Pillow installed.
+Use the 45 ASS files in `bin/pixel-regression/fixtures` and render from
+that directory so both DLLs can find `texture.png`.
+
+Select `vsfilter_textsub_mod` in xy-VSFilter and the default CSRI renderer
+in the reference DLL. Pass identical ASS bytes through `csri_open_mem` and
+compare the complete frame buffers after each call to `csri_render`.
+This comparison uses two CSRI renderers. The native pixel runner uses a
+different set of backgrounds.
 
 Use 320x240 and 640x360 BGR32 frames. Before each request, fill the buffer
 with byte 128, byte 0 or the repeating sequence 0 through 255. Start a
@@ -68,5 +88,6 @@ fresh instance for each script, size and background. Request 0, 0.01,
 0.333, 0.5, 1, 1.999, 2, 0.5, 0.5, 0.333 and 0 seconds in that order.
 
 All 2,970 sampled frames matched byte for byte on the x64 Release test
-machine. These checks include repeated requests and backward seeks.
+machine. The reference renderer changed the background in 2,660 of those
+frames. The sample includes repeated requests and backward seeks.
 Other hosts, installed fonts and pixel formats require separate testing.
