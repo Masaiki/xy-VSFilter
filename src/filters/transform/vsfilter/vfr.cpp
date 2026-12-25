@@ -23,113 +23,118 @@
     IRC: jfs in #aegisub on irc.rizon.net
 
  */
-#include "StdAfx.h"
 #include "vfr.h"
-#include <stdio.h>
-#include <string.h>
-#include <vector>
+#include <algorithm>
+#include <climits>
+#include <cstring>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
+#include <vector>
 
+bool FrameTimestamp(int frame, double fps, VFRTranslator* vfr, int64_t& ticks)
+{
+    const double seconds = vfr ? vfr->TimeStampFromFrameNumber(frame) : frame / fps;
+    return SecondsToTicks(seconds, ticks);
+}
 
-// Work with seconds per frame (spf) here instead of fps since that's more natural for the translation we're doing
+bool SecondsToTicks(double seconds, int64_t& ticks)
+{
+    const double value = seconds * 10000000.0;
+    if (!std::isfinite(value) || value < double(INT64_MIN) || value >= double(INT64_MAX))
+        return false;
+    // Truncating even a fraction of a tick can move a frame before a subtitle boundary.
+    ticks = std::llround(value);
+    return true;
+}
 
+static void StripTimecodeComment(std::string& text)
+{
+    // A header starts with '#'. Only a separate trailing comment may follow a value.
+    const auto hash = text.find('#', 1);
+    if (hash != std::string::npos && (text[hash - 1] == ' ' || text[hash - 1] == '\t'))
+        text.erase(hash);
+}
+
+static bool ReadTimecodeLine(std::istream& input, std::istringstream& line)
+{
+    std::string text;
+    while (std::getline(input, text)) {
+        const auto start = text.find_first_not_of(" \t\r");
+        if (start == std::string::npos || text[start] == '#') continue;
+        StripTimecodeComment(text);
+        line.clear();
+        line.str(text.substr(start));
+        return true;
+    }
+    if (!input.eof()) throw std::invalid_argument("Cannot read timecodes");
+    return false;
+}
+
+static double ReadNumber(std::istringstream& line)
+{
+    double value;
+    if (!(line >> value) || !std::isfinite(value) || !(line >> std::ws).eof())
+        throw std::invalid_argument("Invalid timecode value");
+    return value;
+}
+
+static double ReadFrameDuration(std::istringstream& line)
+{
+    const double fps = ReadNumber(line);
+    if (fps <= 0 || !std::isfinite(1.0 / fps))
+        throw std::invalid_argument("Invalid frame rate");
+    return 1.0 / fps;
+}
 
 class TimecodesV1 : public VFRTranslator {
-private:
-	// Used when sections run out
-	double default_spf;
-	double first_non_section_timestamp;
-	int first_non_section_frame;
-
-	// Also generate sections for unspecified ones
-	// (use the default framerate then)
-	struct FrameRateSection {
-		double start_time;
-		double spf;
-		int start_frame;
-		int end_frame;
-	};
-	std::vector<FrameRateSection> sections;
+    struct Section {
+        int start;
+        int end;
+        double startTime;
+        double duration;
+    };
+    std::vector<Section> sections;
 
 public:
-	virtual double TimeStampFromFrameNumber(int n)
-	{
-		// Find correct section
-		for (size_t i = 0; i < sections.size(); i++) {
-			FrameRateSection &sect = sections[i];
-			if (n >= sect.start_frame && n <= sect.end_frame) {
-				return sect.start_time + (n - sect.start_frame) * sect.spf;
-			}
-		}
-		// Not in a section
-		if (n < 0) return 0.0;
-		return first_non_section_timestamp + (n - first_non_section_frame) * default_spf;
-	}
+    double TimeStampFromFrameNumber(int n) override
+    {
+        if (n < 0) return 0.0;
+        // Sections cover every frame through INT_MAX, including default-rate gaps.
+        const auto section = std::lower_bound(sections.begin(), sections.end(), n,
+            [](const Section& s, int frame) { return s.end < frame; });
+        return section->startTime + (n - section->start) * section->duration;
+    }
 
-	TimecodesV1(FILE *vfrfile)
-	{
-		char buf[100];
-
-		default_spf = -1;
-		double cur_time = 0.0;
-
-		FrameRateSection temp_section;
-		temp_section.start_time = 0.0;
-		temp_section.spf = -1;
-		temp_section.start_frame = 0;
-		temp_section.end_frame = 0;
-
-		while (fgets(buf, 100, vfrfile)) {
-			// Comment?
-			if (buf[0] == '#') continue;
-
-			if (_strnicmp(buf, "Assume ", 7) == 0 && default_spf < 0) {
-				char *num = buf+7;
-				default_spf = atof(num);
-				if (std::isfinite(default_spf) && default_spf > 0)
-					default_spf = 1 / default_spf;
-				else
-					default_spf = -1;
-				temp_section.spf = default_spf;
-				continue;
-			}
-
-			int start_frame, end_frame;
-			float fps;
-			if (sscanf_s(buf, "%d,%d,%f", &start_frame, &end_frame, &fps) == 3) {
-                if (default_spf <= 0 || start_frame < temp_section.start_frame || end_frame < start_frame ||
-                    end_frame == INT_MAX || !std::isfinite(fps) || fps <= 0)
-                    throw std::invalid_argument("Invalid timecode section");
-				// Finish the current temp section
-				temp_section.end_frame = start_frame - 1;
-				if (temp_section.end_frame >= temp_section.start_frame) {
-					cur_time += (temp_section.end_frame - temp_section.start_frame + 1) * temp_section.spf;
-					sections.push_back(temp_section);
-				}
-				// Insert the section corresponding to this line
-				temp_section.spf = 1/fps;
-				temp_section.start_frame = start_frame;
-				temp_section.end_frame = end_frame;
-				temp_section.start_time = cur_time;
-				cur_time += (end_frame - start_frame + 1) / fps;
-				sections.push_back(temp_section);
-				// Begin new temp section
-				temp_section.spf = default_spf;
-				temp_section.start_frame = end_frame + 1;
-				temp_section.end_frame = end_frame; // yes, negative duration
-				temp_section.start_time = cur_time;
-			}
-		}
-
-        if (default_spf <= 0)
+    explicit TimecodesV1(std::istream& input)
+    {
+        std::istringstream line;
+        std::string keyword;
+        if (!ReadTimecodeLine(input, line) || !(line >> keyword) || _stricmp(keyword.c_str(), "Assume"))
             throw std::invalid_argument("Missing default frame rate");
-		first_non_section_timestamp = cur_time;
-		first_non_section_frame = temp_section.start_frame;
-	}
+        const double defaultDuration = ReadFrameDuration(line);
 
+        int frame = 0;
+        double time = 0;
+        while (ReadTimecodeLine(input, line)) {
+            int start, end;
+            char first, second;
+            if (!(line >> start >> first >> end >> second) || first != ',' || second != ',' ||
+                start < frame || end < start || end == INT_MAX)
+                throw std::invalid_argument("Invalid timecode section");
+            const double duration = ReadFrameDuration(line);
+            if (start > frame) {
+                sections.push_back({frame, start - 1, time, defaultDuration});
+                time += (start - frame) * defaultDuration;
+            }
+            sections.push_back({start, end, time, duration});
+            frame = end + 1;
+            time += (frame - start) * duration;
+        }
+        sections.push_back({frame, INT_MAX, time, defaultDuration});
+    }
 };
-
 
 class TimecodesV2 : public VFRTranslator {
     std::vector<double> timestamps;
@@ -147,16 +152,13 @@ public:
         return timestamps[last] + (frame - last) * interval;
     }
 
-    explicit TimecodesV2(FILE* vfrfile)
+    explicit TimecodesV2(std::istream& input)
     {
-        char buf[50];
+        std::istringstream line;
         timestamps.reserve(8192);
-        while (fgets(buf, sizeof(buf), vfrfile)) {
-            if (buf[0] == '#' || strspn(buf, " \t\r\n") == strlen(buf)) continue;
-            char* end;
-            const double seconds = strtod(buf, &end) / 1000;
-            if (end == buf || !std::isfinite(seconds) ||
-                (!timestamps.empty() && seconds < timestamps.back()))
+        while (ReadTimecodeLine(input, line)) {
+            const double seconds = ReadNumber(line) / 1000;
+            if (!timestamps.empty() && seconds < timestamps.back())
                 throw std::invalid_argument("Invalid timecode");
             timestamps.push_back(seconds);
         }
@@ -168,15 +170,15 @@ public:
 std::unique_ptr<VFRTranslator> GetVFRTranslator(const wchar_t* path)
 {
     if (!path || !*path) return nullptr;
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path, L"r") != 0) return nullptr;
-    std::unique_ptr<FILE, decltype(&fclose)> closeFile(file, fclose);
-    char header[64];
-    if (!fgets(header, sizeof(header), file)) return nullptr;
+    std::ifstream file(path);
+    std::string header;
+    if (!std::getline(file, header)) return nullptr;
+    StripTimecodeComment(header);
+    header.erase(header.find_last_not_of(" \t\r") + 1);
     try {
-        if (!_strnicmp(header, "# timecode format v1", 20) || !_strnicmp(header, "# timestamp format v1", 21))
+        if (!_stricmp(header.c_str(), "# timecode format v1") || !_stricmp(header.c_str(), "# timestamp format v1"))
             return std::make_unique<TimecodesV1>(file);
-        if (!_strnicmp(header, "# timecode format v2", 20) || !_strnicmp(header, "# timestamp format v2", 21))
+        if (!_stricmp(header.c_str(), "# timecode format v2") || !_stricmp(header.c_str(), "# timestamp format v2"))
             return std::make_unique<TimecodesV2>(file);
     } catch (const std::invalid_argument&) {
         return nullptr;

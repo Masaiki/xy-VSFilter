@@ -62,6 +62,7 @@
     <ClCompile Include="csriapi.cpp" />
     <ClCompile Include="DirectVobSub.cpp" />
     <ClCompile Include="SubtitleStreams.cpp" />
+    <ClCompile Include="SubtitleFileWatcher.cpp" />
     <ClCompile Include="DirectVobSubFilter.cpp" />
     <ClCompile Include="DirectVobSubFilterDll.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
@@ -76,7 +77,9 @@
     <ClCompile Include="SubRenderOptionsImpl.cpp" />
     <ClCompile Include="Systray.cpp" />
     <ClCompile Include="TextInputPin.cpp" />
-    <ClCompile Include="vfr.cpp" />
+    <ClCompile Include="vfr.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="VSFilter.cpp" />
     <ClCompile Include="XyOptionsImpl.cpp" />
     <ClCompile Include="xy_logger.cpp">
@@ -89,6 +92,7 @@
     <ClInclude Include="csri_wrapper.h" />
     <ClInclude Include="DirectVobSub.h" />
     <ClInclude Include="SubtitleStreams.h" />
+    <ClInclude Include="SubtitleFileWatcher.h" />
     <ClInclude Include="DirectVobSubFilter.h" />
     <ClInclude Include="VideoFrame.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />

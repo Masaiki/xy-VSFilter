@@ -107,7 +107,7 @@ protected:
 	STSStyle m_defStyle;
 
 	bool m_fAdvancedRenderer;
-	int m_nReloaderDisableCount;
+	int m_nReloaderDisableCount = 0;
 	int m_SubtitleDelay, m_SubtitleSpeedMul, m_SubtitleSpeedDiv;
 	NORMALIZEDRECT m_ZoomRect;
 

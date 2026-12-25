@@ -5430,7 +5430,7 @@ STDMETHODIMP CRenderedTextSubtitle::Reload()
     CFileStatus s;
     if (!CFile::GetStatus(m_path, s)) return E_FAIL;
     const CStringW selected = m_samiClasses.empty() ? CStringW() : m_samiClasses[m_samiStream];
-    if (m_path.IsEmpty() || !Open(m_path, DEFAULT_CHARSET)) return E_FAIL;
+    if (m_path.IsEmpty() || !Open(m_path, m_source_charset)) return E_FAIL;
     const auto it = std::find(m_samiClasses.begin(), m_samiClasses.end(), selected);
     return it == m_samiClasses.end() ? S_OK : SetStream(int(it - m_samiClasses.begin()));
 }

@@ -65,11 +65,69 @@ protected:
 	CComPtr<ISimpleSubPicProvider> m_simple_provider;
 	CComPtr<ISubPicProvider> m_pSubPicProvider;
 
-    void ResetSource()
+    // Presets are owned by the static plugin registrations. Null selects VobSub.
+    const TextSubRenderer* m_renderer = nullptr;
+    int m_CharSet = DEFAULT_CHARSET;
+
+private:
+    FILETIME m_lastWrite = {};
+
+    CComPtr<ISubPicProvider> LoadSource(const CString& fn, int charset, bool showErrors)
     {
-        SetFileName(_T(""));
+        CComPtr<ISubPicProvider> source;
+        if (!m_renderer) {
+            auto* vob = new CVobSubFile(&m_csSubLock);
+            source = static_cast<ISubPicProvider*>(vob);
+            if (!vob->Open(fn)) source.Release();
+            return source;
+        }
+
+        auto* ssfRenderer = new ssf::CRenderer(&m_csSubLock);
+        source = static_cast<ISubPicProvider*>(ssfRenderer);
+        if (ssfRenderer->Open(fn)) return source;
+
+        auto* text = new CRenderedTextSubtitle(&m_csSubLock);
+        source = static_cast<ISubPicProvider*>(text);
+        m_renderer->Configure(*text);
+        if (!text->Open(fn, charset, CString(), showErrors)) source.Release();
+        return source;
+    }
+
+    void ReloadIfChanged(const CString& file)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesEx(file, GetFileExInfoStandard, &info)) return;
+
+        CAutoLock lock(&RenderLock());
+        if (file != GetFileName() || !CompareFileTime(&info.ftLastWriteTime, &m_lastWrite)) return;
+
+        // A writer may still be populating the file. Retry on the next notification
+        // or timeout, keeping the last successful source and its cached frame intact.
+        CFile snapshot;
+        if (!snapshot.Open(file, CFile::modeRead | CFile::shareDenyWrite)) return;
+        FILETIME stamp;
+        if (!GetFileTime(snapshot.m_hFile, nullptr, nullptr, &stamp)) return;
+        auto source = LoadSource(file, m_CharSet, false);
+        if (!source) return;
         m_simple_provider.Release();
-        m_pSubPicProvider.Release();
+        m_pSubPicProvider = source;
+        m_lastWrite = stamp;
+    }
+
+protected:
+    bool OpenSource(const CString& fn, int charset)
+    {
+        CAutoLock lock(&RenderLock());
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        GetFileAttributesEx(fn, GetFileExInfoStandard, &info);
+        // An explicit configuration change must never keep rendering the old file.
+        m_simple_provider.Release();
+        m_pSubPicProvider = LoadSource(fn, charset, true);
+        SetFileName(m_pSubPicProvider ? fn : CString());
+        if (!m_pSubPicProvider) return false;
+        m_CharSet = charset;
+        m_lastWrite = info.ftLastWriteTime;
+        return true;
     }
 
 public:
@@ -102,7 +160,8 @@ public:
         CAMThread::CallWorker(0);
         CAMThread::Close();
         CAutoLock lock(&RenderLock());
-        ResetSource();
+        m_simple_provider.Release();
+        m_pSubPicProvider.Release();
     }
 
     DECLARE_IUNKNOWN;
@@ -185,7 +244,7 @@ public:
         return m_simple_provider->LookupSubPic(rt, output) ? S_OK : S_FALSE;
     }
 
-    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
+    bool Render(SubPicDesc& dst, REFERENCE_TIME rt, double fps)
     {
         CAutoLock lock(&RenderLock());
         CComPtr<ISimpleSubPic> pSubPic;
@@ -203,43 +262,28 @@ public:
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         HANDLE handles[] = {GetRequestHandle(), INVALID_HANDLE_VALUE};
         CString watched;
-        CFileStatus previous;
         while (true) {
             const DWORD count = handles[1] == INVALID_HANDLE_VALUE ? 1 : 2;
             const DWORD result = WaitForMultipleObjects(count, handles, FALSE, 1000);
             if (result == WAIT_OBJECT_0) break;
-            if (result == WAIT_TIMEOUT) {
-                const CString file = GetFileName();
-                if (file == watched) continue;
+            const CString file = GetFileName();
+            const bool watching = result == WAIT_TIMEOUT ||
+                (result == WAIT_OBJECT_0 + 1 && FindNextChangeNotification(handles[1]));
+            if (!watching || watched != file) {
                 if (handles[1] != INVALID_HANDLE_VALUE) {
                     FindCloseChangeNotification(handles[1]);
                     handles[1] = INVALID_HANDLE_VALUE;
-                    watched.Empty();
                 }
-                if (file.IsEmpty() || !CFileGetStatus(file, previous)) continue;
-                CPath directory(file);
-                directory.RemoveFileSpec();
-                handles[1] = FindFirstChangeNotification(directory, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-                if (handles[1] != INVALID_HANDLE_VALUE) watched = file;
-                continue;
+                watched.Empty();
+                if (!file.IsEmpty()) {
+                    CPath directory(file);
+                    directory.RemoveFileSpec();
+                    handles[1] = FindFirstChangeNotification(directory, FALSE,
+                        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+                    if (handles[1] != INVALID_HANDLE_VALUE) watched = file;
+                }
             }
-            if (result != WAIT_OBJECT_0 + 1 || !FindNextChangeNotification(handles[1])) {
-                // Even if directory monitoring fails, CallWorker still needs a reply at shutdown.
-                XY_LOG_WARN("Subtitle file notification failed: " << GetLastError());
-                GetRequest();
-                break;
-            }
-
-            CFileStatus current;
-            if (!CFileGetStatus(watched, current) || current.m_mtime <= previous.m_mtime) continue;
-            previous = current;
-
-            CAutoLock lock(&RenderLock());
-            if (watched != GetFileName()) continue;
-            CComQIPtr<ISubStream> stream = m_pSubPicProvider;
-            CAutoLock subLock(&m_csSubLock);
-            if (stream && SUCCEEDED(stream->Reload()) && m_simple_provider)
-                m_simple_provider->Invalidate();
+            if (!file.IsEmpty()) ReloadIfChanged(file);
         }
         if (handles[1] != INVALID_HANDLE_VALUE) FindCloseChangeNotification(handles[1]);
         Reply(S_OK);
@@ -257,16 +301,7 @@ public:
 
     bool Open(CString fn)
     {
-        CAutoLock lock(&RenderLock());
-        ResetSource();
-        auto* source = new CVobSubFile(&m_csSubLock);
-        m_pSubPicProvider = static_cast<ISubPicProvider*>(source);
-        if (!source->Open(fn)) {
-            m_pSubPicProvider.Release();
-            return false;
-        }
-        SetFileName(fn);
-        return true;
+        return OpenSource(fn, DEFAULT_CHARSET);
     }
 };
 
@@ -275,14 +310,12 @@ static TextSubRenderer textSubFunctions[] = {TextSub, TextSubLibass, TextSubMod}
 
 class CTextSubFilter : virtual public CFilter
 {
-    const TextSubRenderer m_renderer;
-    int m_CharSet;
-
 public:
     explicit CTextSubFilter(const TextSubRenderer& renderer, CString fn = _T(""),
                             int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : m_renderer(renderer), m_CharSet(CharSet)
     {
+        m_renderer = &renderer;
+        m_CharSet = CharSet;
         m_fps = fps;
         if (!fn.IsEmpty()) Open(fn, CharSet);
     }
@@ -291,23 +324,7 @@ public:
 
     bool Open(CString fn, int CharSet)
     {
-        CAutoLock lock(&RenderLock());
-        ResetSource();
-
-        auto* ssfRenderer = new ssf::CRenderer(&m_csSubLock);
-        m_pSubPicProvider = static_cast<ISubPicProvider*>(ssfRenderer);
-        if (!ssfRenderer->Open(fn)) {
-            auto* rts = new CRenderedTextSubtitle(&m_csSubLock);
-            m_pSubPicProvider = static_cast<ISubPicProvider*>(rts);
-            m_renderer.Configure(*rts);
-            if (!rts->Open(fn, CharSet)) {
-                m_pSubPicProvider.Release();
-                return false;
-            }
-        }
-        m_CharSet = CharSet;
-        SetFileName(fn);
-        return true;
+        return OpenSource(fn, CharSet);
     }
 };
 
@@ -876,9 +893,12 @@ public:
                         vi.IsYUY2() ? MSP_YUY2 :
                         -1;
 
-                float fps = m_fps > 0 ? m_fps : (float)vi.fps_numerator / vi.fps_denominator;
+                const double fps = m_fps > 0 ? m_fps : double(vi.fps_numerator) / vi.fps_denominator;
 
-                Render(dst, (REFERENCE_TIME)(10000000i64 * n / fps), fps);
+                REFERENCE_TIME timestamp;
+                if (!FrameTimestamp(n, fps, nullptr, timestamp))
+                    env->ThrowError("VSFilter: invalid subtitle timestamp");
+                Render(dst, timestamp, fps);
 
                 return frame;
             }
@@ -998,16 +1018,11 @@ public:
                 /*vi.IsIYUV()*/ vi.pixel_type == VideoInfo::CS_IYUV ? (s_fSwapUV ? MSP_YV12 : MSP_IYUV) :
                         -1;
 
-                float fps = m_fps > 0 ? m_fps : (float)vi.fps_numerator / vi.fps_denominator;
+                const double fps = m_fps > 0 ? m_fps : double(vi.fps_numerator) / vi.fps_denominator;
 
                 REFERENCE_TIME timestamp;
-
-                if (!vfr) {
-                    timestamp = (REFERENCE_TIME)(10000000i64 * n / fps);
-                } else {
-                    timestamp = (REFERENCE_TIME)(10000000 * vfr->TimeStampFromFrameNumber(n));
-                }
-
+                if (!FrameTimestamp(n, fps, vfr.get(), timestamp))
+                    env->ThrowError("VSFilter: invalid subtitle timestamp");
                 Render(dst, timestamp, fps);
 
                 return frame;
@@ -1220,13 +1235,11 @@ public:
             dst.type = vi->format.colorFamily == cfRGB ? MSP_RGB24 :
                        vi->format.bitsPerSample == 16 ? MSP_P016 : MSP_IYUV;
             dst.vidrect = CRect(0, 0, dst.w, dst.h);
-            const double seconds = filter.vfr ? filter.vfr->TimeStampFromFrameNumber(n) : n / filter.fps;
-            const double ticks = seconds * 10000000.0;
-            if (!std::isfinite(ticks) || ticks < double(INT64_MIN) || ticks >= double(INT64_MAX)) {
+            REFERENCE_TIME rt;
+            if (!FrameTimestamp(n, filter.fps, filter.vfr.get(), rt)) {
                 api->setFilterError("xyvsf: invalid subtitle timestamp", ctx);
                 return nullptr;
             }
-            const auto rt = static_cast<REFERENCE_TIME>(ticks);
 
             CAutoLock lock(&RenderLock());
             CComPtr<ISimpleSubPic> subtitle;

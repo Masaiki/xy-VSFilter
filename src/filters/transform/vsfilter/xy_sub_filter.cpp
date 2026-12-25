@@ -275,18 +275,13 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     max_size = max_size < (SIZE_MAX>>20) ? (max_size<<20) : SIZE_MAX;
     CRenderedTextSubtitle::SetMaxCacheSize(max_size);
 
-    m_frd.ThreadStartedEvent.Create(0, FALSE, FALSE, 0);
-    m_frd.EndThreadEvent.Create(0, FALSE, FALSE, 0);
-    m_frd.RefreshEvent.Create(0, FALSE, FALSE, 0);
-    CAMThread::Create();
-
-    WaitForSingleObject(m_frd.ThreadStartedEvent, INFINITE);
+    if (!CAMThread::Create() && phr) *phr = E_FAIL;
 }
 
 XySubFilter::~XySubFilter()
 {
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
-    m_frd.EndThreadEvent.Set();
+    m_watcher.Stop();
     CAMThread::Close();
 
     for(unsigned i = 0; i < m_pSubtitleInputPin.GetCount(); i++)
@@ -1176,149 +1171,9 @@ STDMETHODIMP XySubFilter::Info(long lIndex, AM_MEDIA_TYPE** ppmt, DWORD* pdwFlag
     return hr;
 }
 
-//
-// FRD
-// 
-void XySubFilter::SetupFRD(CStringArray& paths, CAtlArray<HANDLE>& handles)
-{
-    XY_LOG_INFO(XY_LOG_VAR_2_STR(paths.GetCount())<<XY_LOG_VAR_2_STR(handles.GetCount()));
-    CAutoLock cAutolock(&m_csFilter);
-
-    for(unsigned i = 2; i < handles.GetCount(); i++)
-    {
-        FindCloseChangeNotification(handles[i]);
-    }
-
-    paths.RemoveAll();
-    handles.RemoveAll();
-
-    handles.Add(m_frd.EndThreadEvent);
-    handles.Add(m_frd.RefreshEvent);
-
-    m_frd.mtime.SetCount(m_frd.files.GetCount());
-
-    POSITION pos = m_frd.files.GetHeadPosition();
-    for(unsigned i = 0; pos; i++)
-    {
-        CString fn = m_frd.files.GetNext(pos);
-
-        CFileStatus status;
-        if(CFileGetStatus(fn, status))
-            m_frd.mtime[i] = status.m_mtime;
-
-        fn.Replace('\\', '/');
-        fn = fn.Left(fn.ReverseFind('/')+1);
-
-        bool fFound = false;
-
-        for(int j = 0; !fFound && j < paths.GetCount(); j++)
-        {
-            if(paths[j] == fn) fFound = true;
-        }
-
-        if(!fFound)
-        {
-            paths.Add(fn);
-
-            HANDLE h = FindFirstChangeNotification(fn, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-            if(h != INVALID_HANDLE_VALUE) handles.Add(h);
-        }
-    }
-}
-
 DWORD XySubFilter::ThreadProc()
 {
-    XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
-    SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST/*THREAD_PRIORITY_BELOW_NORMAL*/);
-
-    CStringArray paths;
-    CAtlArray<HANDLE> handles;
-
-    SetupFRD(paths, handles);
-    m_frd.ThreadStartedEvent.Set();
-    while(1)
-    {
-        DWORD idx = WaitForMultipleObjects(handles.GetCount(), handles.GetData(), FALSE, INFINITE);
-
-        if(idx == (WAIT_OBJECT_0 + 0)) // m_frd.hEndThreadEvent
-        {
-            break;
-        }
-        if(idx == (WAIT_OBJECT_0 + 1)) // m_frd.hRefreshEvent
-        {
-            SetupFRD(paths, handles);
-        }
-        else if(idx >= (WAIT_OBJECT_0 + 2) && idx < (WAIT_OBJECT_0 + handles.GetCount()))
-        {
-            bool fLocked = true;
-            IsSubtitleReloaderLocked(&fLocked);
-            if(fLocked) continue;
-
-            if(FindNextChangeNotification(handles[idx - WAIT_OBJECT_0]) == FALSE)
-                break;
-
-            int j = 0;
-
-            POSITION pos = m_frd.files.GetHeadPosition();
-            for(int i = 0; pos && j == 0; i++)
-            {
-                CString fn = m_frd.files.GetNext(pos);
-
-                CFileStatus status;
-                if(CFileGetStatus(fn, status) && m_frd.mtime[i] != status.m_mtime)
-                {
-                    for(j = 0; j < 10; j++)
-                    {
-                        FILE* f = NULL;
-                        if(!_tfopen_s(&f, fn, _T("rb+")))
-                        {
-                            fclose(f);
-                            j = 0;
-                            break;
-                        }
-                        else
-                        {
-                            Sleep(100);
-                            j++;
-                        }
-                    }
-                }
-            }
-
-            if(j > 0)
-            {
-                SetupFRD(paths, handles);
-            }
-            else
-            {
-                Sleep(500);
-
-                POSITION pos = m_frd.files.GetHeadPosition();
-                for(int i = 0; pos; i++)
-                {
-                    CFileStatus status;
-                    if(CFileGetStatus(m_frd.files.GetNext(pos), status)
-                        && m_frd.mtime[i] != status.m_mtime)
-                    {
-                        Open();
-                        SetupFRD(paths, handles);
-                        break;
-                    }
-                }
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for(unsigned i = 2; i < handles.GetCount(); i++)
-    {
-        FindCloseChangeNotification(handles[i]);
-    }
-
-    return 0;
+    return m_watcher.Run(m_csFilter, *this, [this] { return Open(true); });
 }
 
 //
@@ -1689,7 +1544,7 @@ void XySubFilter::SetRgbOutputLevel()
     }
 }
 
-bool XySubFilter::Open()
+bool XySubFilter::Open(bool reload)
 {
     XY_AUTO_TIMING(TEXT("XySubFilter::Open"));
 
@@ -1698,10 +1553,8 @@ bool XySubFilter::Open()
 
     CAutoLock cAutolock(&m_csFilter);
 
-    m_streams.Clear();
-
-    m_frd.files.RemoveAll();
-
+    SubtitleFileWatcher::Files files;
+    SubtitleStreams next;
     CAtlArray<CString> paths;
 
     for(int i = 0; i < 10; i++)
@@ -1717,16 +1570,17 @@ bool XySubFilter::Open()
 
     for(unsigned i = 0; i < ret.GetCount(); i++)
     {
-        if(m_frd.files.Find(ret[i].full_file_name))
-            continue;
-
-        const CStringW ext = PathFindExtensionW(ret[i].full_file_name.MakeLower().GetString());
+        const CString& path = ret[i].full_file_name;
+        if (files.count(path)) continue;
+        const auto stamp = SubtitleFileWatcher::LastWrite(path);
+        CStringW ext = PathFindExtensionW(path);
+        ext.MakeLower();
         CComPtr<ISubStream> pSubStream;
 
         if (!pSubStream && ext == L".sup")
         {
             CAutoPtr<SupFileSubtitleProvider> sup(DEBUG_NEW SupFileSubtitleProvider());
-            if (sup && sup->Open(ret[i].full_file_name) && sup->GetStreamCount() > 0)
+            if (sup && sup->Open(path) && sup->GetStreamCount() > 0)
             {
                 pSubStream = sup.Detach();
             }
@@ -1736,10 +1590,11 @@ bool XySubFilter::Open()
         {
             CAutoTiming t(TEXT("CVobSubFile::Open"), 0);
             CAutoPtr<CVobSubFile> pVSF(DEBUG_NEW CVobSubFile(&m_csFilter));
-            if (pVSF && pVSF->Open(ret[i].full_file_name) && pVSF->GetStreamCount() > 0)
+            if (pVSF && pVSF->Open(path) && pVSF->GetStreamCount() > 0)
             {
                 pSubStream = pVSF.Detach();
-                m_frd.files.AddTail(ret[i].full_file_name.Left(ret[i].full_file_name.GetLength() - 4) + _T(".sub"));
+                const CString sub = path.Left(path.GetLength() - 4) + _T(".sub");
+                files.emplace(sub, SubtitleFileWatcher::LastWrite(sub));
             }
         }
 
@@ -1747,7 +1602,7 @@ bool XySubFilter::Open()
         {
             CAutoTiming t(TEXT("ssf::CRenderer::Open"), 0);
             CAutoPtr<ssf::CRenderer> pSSF(DEBUG_NEW ssf::CRenderer(&m_csFilter));
-            if (pSSF && pSSF->Open(ret[i].full_file_name) && pSSF->GetStreamCount() > 0)
+            if (pSSF && pSSF->Open(path) && pSSF->GetStreamCount() > 0)
             {
                 pSubStream = pSSF.Detach();
             }
@@ -1755,41 +1610,44 @@ bool XySubFilter::Open()
 
         if(!pSubStream)
         {
-            //            CAutoTiming t(TEXT("CRenderedTextSubtitle::Open"), 0);
             XY_AUTO_TIMING(TEXT("CRenderedTextSubtitle::Open"));
             CAutoPtr<CRenderedTextSubtitle> pRTS(DEBUG_NEW CRenderedTextSubtitle(&m_csFilter));
             if (pRTS) ConfigureTextRenderer(*pRTS);
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
-            if(pRTS && pRTS->Open(ret[i].full_file_name, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
+            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), !reload) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
-                m_frd.files.AddTail(ret[i].full_file_name + _T(".style"));
+                const CString style = path + _T(".style");
+                files.emplace(style, SubtitleFileWatcher::LastWrite(style));
             }
         }
 
-        if(pSubStream)
-        {
-            m_streams.AddExternal(pSubStream);
-            m_frd.files.AddTail(ret[i].full_file_name);
+        if (pSubStream) {
+            next.AddExternal(pSubStream, path);
+            files.emplace(path, stamp);
+        } else if (reload && m_watcher.IsWatched(path)) {
+            return false;
         }
     }
 
+    if (reload && next.Sources().empty()) return false;
     for(unsigned i = 0; i < m_pSubtitleInputPin.GetCount(); i++)
     {
         if(m_pSubtitleInputPin[i]->IsConnected())
         {
-            m_streams.AddEmbedded(m_pSubtitleInputPin[i]->GetSubStream());
+            next.AddEmbedded(m_pSubtitleInputPin[i]->GetSubStream());
         }
     }
 
-    hr = put_SelectedLanguage(FindPreferedLanguage());
+    const int restored = m_streams.Replace(std::move(next), reload ? m_xy_int_opt[INT_SELECTED_LANGUAGE] : -1);
+    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferedLanguage());
     CHECK_N_LOG(hr, "Failed to set option");
     if (S_FALSE == hr)
         UpdateSubtitle(); // make sure pSubPicProvider of our queue gets updated even if the stream number hasn't changed
 
-    m_frd.RefreshEvent.Set();
+    m_watcher.SetFiles(std::move(files));
 
     return !m_streams.Sources().empty();
 }

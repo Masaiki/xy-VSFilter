@@ -21,6 +21,24 @@
 
 #pragma once
 
+// DirectShow distinguishes untimed samples from samples with only a start.
+// GetTime supplies a synthetic one-tick stop for the latter, not a frame duration.
+struct VideoSampleTime
+{
+    REFERENCE_TIME start = 0;
+    REFERENCE_TIME stop = 0;
+    HRESULT status;
+
+    explicit VideoSampleTime(IMediaSample* sample) : status(sample->GetTime(&start, &stop)) {}
+    bool HasStart() const { return status == S_OK || status == VFW_S_NO_STOP_TIME; }
+    REFERENCE_TIME Duration() const { return status == S_OK && stop > start ? stop - start : 0; }
+
+    HRESULT CopyTo(IMediaSample* sample)
+    {
+        return sample->SetTime(HasStart() ? &start : nullptr, status == S_OK ? &stop : nullptr);
+    }
+};
+
 struct OutputFormatBase
 {
     const GUID* subtype; 

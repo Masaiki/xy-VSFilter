@@ -19,11 +19,12 @@ public:
 
     struct Source {
         CComPtr<ISubStream> stream;
-        bool embedded = false;
+        CString path; // Empty for an embedded stream.
     };
 
     void Clear();
-    void AddExternal(ISubStream* stream);
+    void AddExternal(ISubStream* stream, const CString& path);
+    int Replace(SubtitleStreams&& next, int previousLanguage);
     void AddEmbedded(ISubStream* stream);
     void Remove(ISubStream* stream);
     const std::list<Source>& Sources() const { return m_sources; }
@@ -34,7 +35,7 @@ public:
     void Select(int& language, bool hidden);
 
     ISubStream* Current() const { return m_current ? m_current->stream.p : nullptr; }
-    bool IsExternal() const { return m_current && !m_current->embedded; }
+    bool IsExternal() const { return m_current && !m_current->path.IsEmpty(); }
     CRenderedTextSubtitle* Text() const;
     SubtitleRenderBackend ActualBackend() const;
     ColorConvTable::YuvMatrixType ScriptMatrix() const;

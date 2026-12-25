@@ -280,7 +280,7 @@ public:
     void RemoveAllEntries();
     void CreateSegments();
 
-    bool Open(CString    fn           , int CharSet, CString name = _T(""));
+    bool Open(CString fn, int CharSet, CString name = _T(""), bool showErrors = true);
     bool Open(CTextFile* f            , int CharSet, CString name);
     bool Open(BYTE     * data, int len, int CharSet, CString name);
     void EnsureLegacyEventsLoaded();
@@ -347,13 +347,14 @@ public:
     friend bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
     friend bool OpenMicroDVD(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
 private:
-    bool Open(CTextFile* f, int CharSet, CString name, bool defer_events);
+    bool Open(CTextFile* f, int CharSet, CString name, bool defer_events, bool showErrors);
     bool CopyStyles(const CSTSStyleMap& styles, bool fAppend = false);
     bool m_legacy_events_deferred;
-    int  m_deferred_charset;
     bool m_opening_from_memory;
 
 protected:
+    int m_source_charset = DEFAULT_CHARSET;
+
     // Declared before the context so its non-owning view survives until teardown.
     EmbeddedAssTrack m_embedded;
 
