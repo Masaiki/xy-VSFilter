@@ -258,25 +258,21 @@ bool CTextFile::ReadLine() {
 			memmove(m_readbuffer, m_readbuffer + m_bufferPos, count);
 			m_bufferCount = count + ReadBytes(m_readbuffer + count, sizeof(m_readbuffer) - count);
 			m_bufferPos = 0;
-			if (m_bufferCount == count) return true;
+			if (m_bufferCount != count) continue;
+			// A truncated sequence at EOF is invalid, not an empty line.
+			m_bufferPos = count;
+			c = CHARERR_REOPEN;
+		}
+
+		if (c == CHARERR_REOPEN && !m_offset && m_encoding == UTF8) {
+			// Only unmarked UTF-8 is a guess. Reread this line as legacy bytes.
+			m_encoding = DEFAULT_ENCODING;
+			m_convertedBuffer.clear();
+			Seek(startPos, begin);
 			continue;
 		}
 
-		if (c == CHARERR_REOPEN) {
-			if (m_offset) {
-				// File had a BOM, so don't try to reopen as DEFAULT_ENCODING
-				c = '?';
-			}
-			else {
-				// Switch to DEFAULT_ENCODING and read the line again
-				m_encoding = DEFAULT_ENCODING;
-				m_convertedBuffer.clear();
-				Seek(startPos, begin);
-				continue;
-			}
-		}
-
-		XY_LOG_ERROR("This character code '" << c << "'is out of UTF-16 accessible range");
+		XY_LOG_ERROR("Invalid character at byte " << GetPosition());
 		m_convertedBuffer.push_back(L'?');
 	}
 }
@@ -294,6 +290,7 @@ int CTextFile::NextChar() {
 		}
 
 		unsigned char *rdbuf = m_readbuffer + m_bufferPos - 1;
+		if (!Utf8::isValid(rdbuf, nContinuationBytes + 1)) return CHARERR_REOPEN;
 		m_bufferPos += nContinuationBytes;
 
 		switch (nContinuationBytes) {
@@ -334,7 +331,7 @@ BOOL CTextFile::ReadString(CStringW& str) {
 	if (!m_convertedBuffer.empty()) {
 		str.Append(&m_convertedBuffer[0], m_convertedBuffer.size());
 	}
-	return !fEOF;
+	return !fEOF || !m_convertedBuffer.empty();
 }
 
 //

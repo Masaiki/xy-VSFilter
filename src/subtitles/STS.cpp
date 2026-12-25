@@ -201,6 +201,19 @@ CHtmlColorMap::CHtmlColorMap()
 
 CHtmlColorMap g_colors;
 
+COLORREF ParseHtmlColor(CStringW value)
+{
+    value.TrimLeft(L'#');
+    DWORD rgb;
+    if (!g_colors.Lookup(CString(value.MakeLower()), rgb)) {
+        wchar_t* end;
+        rgb = wcstoul(value, &end, 16);
+        if (end == value.GetString() || *end || rgb > 0xffffff) return 0xffffff;
+    }
+    // HTML stores RRGGBB. COLORREF and ASS use BBGGRR.
+    return RGB(rgb >> 16, rgb >> 8, rgb);
+}
+
 CString g_default_style(_T("Default"));
 
 //
@@ -522,69 +535,67 @@ static CStringW SubRipper2SSA(CStringW str, int CharSet)
     return(str);
 }
 
+static bool ParseSubRipTiming(const CStringW& line, int& start, int& end)
+{
+    WCHAR sep;
+    int hh1, mm1, ss1, hh2, mm2, ss2;
+    WCHAR msStr1[5] = {}, msStr2[5] = {};
+    int count = swscanf_s(line, L"%d%c%d%c%d%4[^-] --> %d%c%d%c%d%4s",
+        &hh1, &sep, 1, &mm1, &sep, 1, &ss1, msStr1, (unsigned int)_countof(msStr1),
+        &hh2, &sep, 1, &mm2, &sep, 1, &ss2, msStr2, (unsigned int)_countof(msStr2));
+    if (count < 11) return false;
+
+    // Short SubRip fields are integer milliseconds, e.g. ",5" means 5 ms.
+    auto timestamp = [](int h, int m, int s, const WCHAR* field) {
+        const auto ms = ((h * 60LL + m) * 60 + s) * 1000 + wcstol(field + 1, nullptr, 10);
+        return ms >= 0 && ms <= INT_MAX ? static_cast<int>(ms) : -1;
+    };
+    start = timestamp(hh1, mm1, ss1, msStr1);
+    end = timestamp(hh2, mm2, ss2, msStr2);
+    return start >= 0 && end >= 0;
+}
+
 static bool OpenSubRipper(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
-    CStringW buff;
-    while(file->ReadString(buff)) {
-        FastTrim(buff);
-        if (buff.IsEmpty()) {
+    CStringW line, text;
+    int start = 0, end = 0;
+    bool inCue = false;
+    bool atBoundary = true;
+    int numberStart = -1;
+    while (file->ReadString(line)) {
+        FastTrim(line);
+        if (line.IsEmpty()) {
+            if (inCue) text += L'\n';
+            atBoundary = true;
             continue;
         }
-
-        WCHAR sep;
-        int num = 0; // This one isn't really used just assigned a new value
-        int hh1, mm1, ss1, ms1, hh2, mm2, ss2, ms2;
-        WCHAR msStr1[5] = {0}, msStr2[5] = {0};
-        int c = swscanf_s(buff, L"%d%c%d%c%d%4[^-] --> %d%c%d%c%d%4s\n",
-                          &hh1, &sep, 1, &mm1, &sep, 1, &ss1, msStr1, (unsigned int)_countof(msStr1),
-                          &hh2, &sep, 1, &mm2, &sep, 1, &ss2, msStr2, (unsigned int)_countof(msStr2));
-
-        if (c == 1) { // numbering
-            num = hh1;
-        } else if (c >= 11) { // time info
-            // Parse ms if present
-            if (2 != swscanf_s(msStr1, L"%c%d", &sep, 1, &ms1)) {
-                ms1 = 0;
+        if (atBoundary) {
+            int nextStart, nextEnd;
+            if (ParseSubRipTiming(line, nextStart, nextEnd)) {
+                if (numberStart >= 0) text.Truncate(numberStart);
+                if (inCue) ret.Add(SubRipper2SSA(text, CharSet), file->IsUnicode(), start, end);
+                text.Empty();
+                numberStart = -1;
+                start = nextStart;
+                end = nextEnd;
+                inCue = true;
+                atBoundary = false;
+                continue;
             }
-            if (2 != swscanf_s(msStr2, L"%c%d", &sep, 1, &ms2)) {
-                ms2 = 0;
+            // Keep consecutive numbers and blank lines as text until a timestamp
+            // confirms they are cue numbering. At EOF they can be caption text.
+            if (line.SpanIncluding(L"0123456789") == line) {
+                if (!inCue) continue;
+                if (numberStart < 0) numberStart = text.GetLength();
+            } else {
+                if (!inCue) return false;
+                numberStart = -1;
+                atBoundary = false;
             }
-
-            CStringW str, tmp;
-
-            bool fFoundEmpty = false;
-
-            while(true) {
-                bool fEOF = !file->ReadString(tmp);
-                if (fEOF && tmp.IsEmpty()) break;
-
-                FastTrim(tmp);
-                if (tmp.IsEmpty()) {
-                    fFoundEmpty = true;
-                }
-
-                int num2;
-                WCHAR wc;
-                if (swscanf_s(tmp, L"%d%c", &num2, &wc, 1) == 1 && fFoundEmpty) {
-                    num = num2;
-                    break;
-                }
-
-                str += tmp + '\n';
-
-                if(fEOF) break;
-            }
-
-            ret.Add(
-                SubRipper2SSA(str, CharSet),
-                file->IsUnicode(),
-                (((hh1 * 60 + mm1) * 60) + ss1) * 1000 + ms1,
-                (((hh2 * 60 + mm2) * 60) + ss2) * 1000 + ms2);
-        } else if (c != EOF) { // might be another format
-            return false;
         }
+        text += line + L'\n';
     }
-
+    if (inCue) ret.Add(SubRipper2SSA(text, CharSet), file->IsUnicode(), start, end);
     return !ret.IsEmpty();
 }
 
@@ -1611,11 +1622,8 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
     ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
 
     CStringW buff;
-    while(true)
+    while (file->ReadString(buff))
     {
-    	bool fEOF = !file->ReadString(buff);
-    	if(fEOF && buff.IsEmpty()) break;
-
         FastTrim(buff);
         if(buff.IsEmpty() || buff.GetAt(0) == ';') continue;
 
@@ -1650,16 +1658,14 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
                 marginRect.right = NextInt(&__buff);
                 marginRect.top = marginRect.bottom = NextInt(&__buff);
                 if(version >= 6)marginRect.bottom = NextInt(&__buff);
-                Effect = TryNextStr(&__buff);
-
-                CStringW buff2 = __buff;
-                int len = min(Effect.GetLength(), buff2.GetLength());
-                if(Effect.Left(len) == buff2.Left(len)) Effect.Empty();
+                // Some scripts omit the effect field. With no separator left,
+                // the remaining string is the caption itself.
+                if (wcschr(__buff, L',')) Effect = TryNextStr(&__buff);
 
                 Style.TrimLeft(_T('*'));
                 if(!Style.CompareNoCase(_T("Default"))) Style = _T("Default");
 
-                ret.AddSTSEntryOnly(buff2,
+                ret.AddSTSEntryOnly(__buff,
                     file->IsUnicode(),
                     (((hh1*60 + mm1)*60) + ss1)*1000 + ms1_div10*10,
                     (((hh2*60 + mm2)*60) + ss2)*1000 + ms2_div10*10,
@@ -1676,7 +1682,7 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
         }
         else if(entry == L"style")
         {
-            if (skip_styles) { if (fEOF) break; continue; }
+            if (skip_styles) continue;
             STSStyle* style = DEBUG_NEW STSStyle;
             if(!style) return(false);
 
@@ -1867,7 +1873,6 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
                 ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_PC;
             }
         }
-        if(fEOF) break;
     }
 //    ret.Sort();
     return(fRet);

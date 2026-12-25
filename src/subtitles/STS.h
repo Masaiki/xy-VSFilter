@@ -373,3 +373,4 @@ extern int    CharSetLen;
 
 class CHtmlColorMap : public CAtlMap<CString, DWORD, CStringElementTraits<CString> > {public: CHtmlColorMap();};
 extern CHtmlColorMap g_colors;
+COLORREF ParseHtmlColor(CStringW value);

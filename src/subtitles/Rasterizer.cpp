@@ -1711,22 +1711,22 @@ SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, co
     }
     else
     {
-        int last_x = xo;
-        const DWORD *sw = switchpts;
-        while( last_x<w+xo )
-        {   
-            byte alpha = sw[0]>>24; 
-            while( sw[3]<w+xo && (sw[2]>>24)==alpha )
-            {
+        const int right = xo + w;
+        int left = xo;
+        for (const DWORD* sw = switchpts; left < right; sw += 2)
+        {
+            const BYTE alpha = sw[0] >> 24;
+            while (sw[3] < static_cast<DWORD>(right) && (sw[2] >> 24) == alpha)
                 sw += 2;
-            }
-            int new_x = sw[3] < w+xo ? sw[3] : w+xo;
-            overlay->FillAlphaMash(s_base, fBody, fBorder, 
-                last_x, yo, new_x-last_x, h, 
-                alpha_mask_data, alpha_mask_pitch,
-                alpha );   
-            last_x = new_x;
-            sw += 2;
+
+            const int end = sw[3] < static_cast<DWORD>(right) ? static_cast<int>(sw[3]) : right;
+            if (end <= left) continue;
+            // Color stops are overlay-relative. The mask already starts at the
+            // clipped left edge, so advance it by the visible span offset only.
+            const BYTE* mask = alpha_mask_data ? alpha_mask_data + (left - xo) : nullptr;
+            overlay->FillAlphaMash(s_base, fBody, fBorder, left, yo, end - left, h,
+                mask, alpha_mask_pitch, alpha);
+            left = end;
         }
     }
     result.reset( s_base, xy_free );

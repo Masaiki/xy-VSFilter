@@ -592,7 +592,8 @@ private:
         SharedPtrModStyleState& mod_style, bool fAnimate = false);
     SharedPtrConstAssTagList GetAssTags(const CStringW& str);
 
-    bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
+    bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, const STSStyle& org,
+                      std::vector<STSStyle>& fontStack);
 
     double CalcAnimation(double dst, double src, bool fAnimate);
     COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
