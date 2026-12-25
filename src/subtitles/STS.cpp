@@ -2182,7 +2182,6 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_text_renderer_mode   = TEXT_RENDERER_LEGACY_GDI;
     m_vsfilter_compatibility_mode = VSFILTER_COMPATIBILITY_XY;
     m_legacy_events_deferred = false;
-    m_deferred_charset     = DEFAULT_CHARSET;
     m_opening_from_memory  = false;
 }
 
@@ -2198,6 +2197,7 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
 
     m_name                         = sts.m_name;
     m_path                         = sts.m_path;
+    m_source_charset               = sts.m_source_charset;
     m_mod_resource_path            = sts.m_mod_resource_path;
     m_mod_image_cache              = sts.m_mod_image_cache;
     m_mode                         = sts.m_mode;
@@ -2302,7 +2302,9 @@ void CSimpleTextSubtitle::Empty()
     m_samiClasses.clear();
     m_samiStream = 0;
     m_legacy_events_deferred = false;
-    m_deferred_charset = DEFAULT_CHARSET;
+    m_defaultWrapStyle = 0;
+    m_collisions = 0;
+    m_fScaledBAS = false;
 }
 
 static bool SegmentCompStart(const STSSegment& segment, int start)
@@ -2975,7 +2977,7 @@ void CSimpleTextSubtitle::CreateSegments()
     LogSegments(m_segments);
 }
 
-bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
+bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, bool showErrors)
 {
     Empty();
     m_ass_context.UnloadASS();
@@ -3000,7 +3002,7 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
     // its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
         m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
-    return(Open(&f, CharSet, name, defer_events));
+    return(Open(&f, CharSet, name, defer_events, showErrors));
 }
 
 static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s = CString())
@@ -3013,10 +3015,10 @@ static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s 
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
-    return Open(f, CharSet, name, false);
+    return Open(f, CharSet, name, false, true);
 }
 
-bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events)
+bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events, bool showErrors)
 {
     Empty();
 
@@ -3037,7 +3039,8 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
                 size_t n = CountLines(f, pos, f->GetPosition(), lastLine);
                 CString msg;
                 msg.Format(_T("Unable to parse the subtitle file. Syntax error at line %Iu:\n\"%s\""), n + 1, lastLine);
-                AfxMessageBox(msg, MB_OK | MB_ICONERROR);
+                if (showErrors) AfxMessageBox(msg, MB_OK | MB_ICONERROR);
+                else XY_LOG_WARN(msg.GetString());
                 Empty();
                 break;
             }
@@ -3052,6 +3055,7 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
         m_mode = OpenFuncts[i].mode;
         m_encoding = f->GetEncoding();
         m_path = f->GetFilePath();
+        m_source_charset = CharSet;
         m_simple = i > 0;
 
         CWebTextFile f2(CTextFile::UTF8);
@@ -3061,7 +3065,6 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
         if (skip_events && m_entries.GetCount() == 0)
         {
             m_legacy_events_deferred = true;
-            m_deferred_charset = CharSet;
             OnChanged();
         }
         else
@@ -3115,7 +3118,7 @@ void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
     size_t size;
     const char* source = m_ass_context.FileSource(size);
     CTextFile f(CTextFile::UTF8);
-    if (!f.OpenMemory(source, size) || !OpenSubStationAlphaEx(&f, *this, m_deferred_charset, false, true)) {
+    if (!f.OpenMemory(source, size) || !OpenSubStationAlphaEx(&f, *this, m_source_charset, false, true)) {
         m_entries.RemoveAll();
         XY_LOG_ERROR("Failed to read deferred subtitle events");
         return;

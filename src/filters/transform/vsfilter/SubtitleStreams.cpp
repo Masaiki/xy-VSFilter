@@ -14,9 +14,9 @@ void SubtitleStreams::Clear()
     m_sources.clear();
 }
 
-void SubtitleStreams::AddExternal(ISubStream* stream)
+void SubtitleStreams::AddExternal(ISubStream* stream, const CString& path)
 {
-    m_sources.push_back({stream, false});
+    m_sources.push_back({stream, path});
 }
 
 void SubtitleStreams::AddEmbedded(ISubStream* stream)
@@ -24,7 +24,45 @@ void SubtitleStreams::AddEmbedded(ISubStream* stream)
     if (!stream) return;
     for (const auto& source : m_sources)
         if (source.stream == stream) return;
-    m_sources.push_back({stream, true});
+    m_sources.push_back({stream, CString()});
+}
+
+// SAMI display names omit the class when a file has only one language.
+// Match the class itself so adding or removing another language is harmless.
+static CStringW StreamLanguage(ISubStream* stream, int index)
+{
+    if (auto* text = dynamic_cast<CRenderedTextSubtitle*>(stream))
+        return text->SamiClass(index);
+    CComHeapPtr<WCHAR> name;
+    if (FAILED(stream->GetStreamInfo(index, &name, nullptr))) return CStringW();
+    return CStringW(name);
+}
+
+int SubtitleStreams::Replace(SubtitleStreams&& next, int previousLanguage)
+{
+    // Resolve the configured index even when subtitles are hidden. The old
+    // list nodes remain alive in next until the caller finishes rebinding.
+    int local = previousLanguage;
+    const Source* previous = FindLanguage(local);
+    m_current = nullptr;
+    m_sources.swap(next.m_sources);
+    if (!previous) return -1;
+
+    int offset = 0;
+    for (const auto& source : m_sources) {
+        const int count = source.stream->GetStreamCount();
+        if (source.stream == previous->stream && local < count) return offset + local;
+        if (!source.path.IsEmpty() && !source.path.CompareNoCase(previous->path)) {
+            const CStringW language = StreamLanguage(previous->stream, local);
+            // Prefer the original slot when several VobSub tracks share a name.
+            if (local < count && StreamLanguage(source.stream, local) == language) return offset + local;
+            for (int i = 0; i < count; ++i)
+                if (StreamLanguage(source.stream, i) == language) return offset + i;
+            return -1;
+        }
+        offset += count;
+    }
+    return -1;
 }
 
 void SubtitleStreams::Remove(ISubStream* stream)
@@ -67,7 +105,7 @@ HRESULT SubtitleStreams::IsEmbedded(int language, bool* embedded) const
 {
     if (!embedded) return S_FALSE;
     const auto* source = FindLanguage(language);
-    *embedded = source && source->embedded;
+    *embedded = source && source->path.IsEmpty();
     return source ? S_OK : E_INVALIDARG;
 }
 

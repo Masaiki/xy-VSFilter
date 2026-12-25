@@ -123,12 +123,7 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     m_pTextInput.Add(pin);
     ASSERT(SUCCEEDED(hr));
 
-    m_frd.ThreadStartedEvent.Create(0, FALSE, FALSE, 0);
-    m_frd.EndThreadEvent.Create(0, FALSE, FALSE, 0);
-    m_frd.RefreshEvent.Create(0, FALSE, FALSE, 0);
-    CAMThread::Create();
-
-    WaitForSingleObject(m_frd.ThreadStartedEvent, INFINITE);
+    if (!CAMThread::Create() && phr) *phr = E_FAIL;
 
     memset(&m_CurrentVIH2, 0, sizeof(VIDEOINFOHEADER2));
 
@@ -137,6 +132,9 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
 
 CDirectVobSubFilter::~CDirectVobSubFilter()
 {
+    // The worker may still need the subtitle lock to finish a reload.
+    m_watcher.Stop();
+    CAMThread::Close();
     CAutoLock cAutoLock(&m_csSubLock);
     if(m_simple_provider)
     {
@@ -148,11 +146,6 @@ CDirectVobSubFilter::~CDirectVobSubFilter()
 
     for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
         delete m_pTextInput[i];
-
-    XY_LOG_INFO("Closing ThreadProc");
-    m_frd.EndThreadEvent.Set();
-    XY_LOG_INFO("EndThreadEvent set");
-    CAMThread::Close();
 
     ::DeleteSystray(&m_hSystrayThread, &m_tbid);
     XY_LOG_INFO("Deconstructed");
@@ -199,18 +192,18 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 {
 	HRESULT hr;
 
-	REFERENCE_TIME rtStart, rtStop;
-	if(SUCCEEDED(pIn->GetTime(&rtStart, &rtStop)))
+	VideoSampleTime timing(pIn);
+	if (timing.HasStart())
 	{
 		double dRate = m_pInput->CurrentRate();
 
         const auto segmentStart = m_pInput->CurrentStartTime();
         {
             CAutoLock lock(&m_csSubLock);
-            m_tPrev = segmentStart + rtStart * (m_streams.IsExternal() ? dRate : 1);
+            m_tPrev = segmentStart + timing.start * (m_streams.IsExternal() ? dRate : 1);
         }
 
-		REFERENCE_TIME rtAvgTimePerFrame = rtStop - rtStart;
+		REFERENCE_TIME rtAvgTimePerFrame = timing.Duration();
 		if(CComQIPtr<ISubClock2> pSC2 = m_pSubClock)
 		{
 			REFERENCE_TIME rt;
@@ -218,7 +211,8 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 				 rtAvgTimePerFrame = rt;
 		}
 
-		m_fps = 10000000.0/rtAvgTimePerFrame / dRate;
+		if (rtAvgTimePerFrame > 0 && dRate > 0)
+			m_fps = 10000000.0 / rtAvgTimePerFrame / dRate;
 	}
 
 	//
@@ -250,7 +244,7 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
 	if(FAILED(hr = GetDeliveryBuffer(spd.w, spd.h, &pOut))
 	|| FAILED(hr = pOut->GetPointer(&pDataOut)))
 		return hr;
-	pOut->SetTime(&rtStart, &rtStop);
+	if (FAILED(hr = timing.CopyTo(pOut))) return hr;
 	pOut->SetMediaTime(NULL, NULL);
 	pOut->SetDiscontinuity(pIn->IsDiscontinuity() == S_OK);
 	pOut->SetSyncPoint(pIn->IsSyncPoint() == S_OK);
@@ -273,7 +267,7 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
     {
         CAutoLock cAutoLock(&m_csSubLock);
 
-        if(m_simple_provider)
+        if (m_simple_provider && (timing.HasStart() || m_pSubClock))
         {
             CComPtr<ISimpleSubPic> pSubPic;
             REFERENCE_TIME rt = CalcCurrentTime();
@@ -1390,7 +1384,7 @@ void CDirectVobSubFilter2::ConnectPotPlayerSubtitlePins()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool CDirectVobSubFilter::Open()
+bool CDirectVobSubFilter::Open(bool reload)
 {
     XY_LOG_INFO("");
     HRESULT hr = NOERROR;
@@ -1399,11 +1393,9 @@ bool CDirectVobSubFilter::Open()
 
 	CAutoLock cAutolock(&m_csSubLock);
 
-    m_streams.Clear();
-
-	m_frd.files.RemoveAll();
-
-	CAtlArray<CString> paths;
+    SubtitleFileWatcher::Files files;
+    SubtitleStreams next;
+    CAtlArray<CString> paths;
 
 	for(int i = 0; i < 10; i++)
 	{
@@ -1418,24 +1410,23 @@ bool CDirectVobSubFilter::Open()
 
 	for(size_t i = 0; i < ret.GetCount(); i++)
 	{
-		if(m_frd.files.Find(ret[i].full_file_name))
-			continue;
+        const CString& path = ret[i].full_file_name;
+        if (files.count(path)) continue;
+        const auto stamp = SubtitleFileWatcher::LastWrite(path);
+        CComPtr<ISubStream> pSubStream;
 
-		CComPtr<ISubStream> pSubStream;
-
-        if(!pSubStream)
         {
-//            CAutoTiming t(TEXT("CRenderedTextSubtitle::Open"), 0);
             XY_AUTO_TIMING(TEXT("CRenderedTextSubtitle::Open"));
             CAutoPtr<CRenderedTextSubtitle> pRTS(new CRenderedTextSubtitle(&m_csSubLock));
             if (pRTS) ConfigureTextRenderer(*pRTS);
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
-            if(pRTS && pRTS->Open(ret[i].full_file_name, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
+            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), !reload) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
-                m_frd.files.AddTail(ret[i].full_file_name + _T(".style"));
+                const CString style = path + _T(".style");
+                files.emplace(style, SubtitleFileWatcher::LastWrite(style));
             }
         }
 
@@ -1443,10 +1434,11 @@ bool CDirectVobSubFilter::Open()
 		{
             CAutoTiming t(TEXT("CVobSubFile::Open"), 0);
 			CAutoPtr<CVobSubFile> pVSF(new CVobSubFile(&m_csSubLock));
-			if(pVSF && pVSF->Open(ret[i].full_file_name) && pVSF->GetStreamCount() > 0)
+			if(pVSF && pVSF->Open(path) && pVSF->GetStreamCount() > 0)
 			{
 				pSubStream = pVSF.Detach();
-				m_frd.files.AddTail(ret[i].full_file_name.Left(ret[i].full_file_name.GetLength()-4) + _T(".sub"));
+                const CString sub = path.Left(path.GetLength() - 4) + _T(".sub");
+                files.emplace(sub, SubtitleFileWatcher::LastWrite(sub));
 			}
 		}
 
@@ -1454,33 +1446,36 @@ bool CDirectVobSubFilter::Open()
 		{
             CAutoTiming t(TEXT("ssf::CRenderer::Open"), 0);
 			CAutoPtr<ssf::CRenderer> pSSF(new ssf::CRenderer(&m_csSubLock));
-			if(pSSF && pSSF->Open(ret[i].full_file_name) && pSSF->GetStreamCount() > 0)
+			if(pSSF && pSSF->Open(path) && pSSF->GetStreamCount() > 0)
 			{
 				pSubStream = pSSF.Detach();
 			}
 		}
 
-		if(pSubStream)
-		{
-            m_streams.AddExternal(pSubStream);
-			m_frd.files.AddTail(ret[i].full_file_name);
-		}
-	}
+        if (pSubStream) {
+            next.AddExternal(pSubStream, path);
+            files.emplace(path, stamp);
+        } else if (reload && m_watcher.IsWatched(path)) {
+            return false;
+        }
+    }
 
-	for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
+    if (reload && next.Sources().empty()) return false;
+    for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
 	{
 		if(m_pTextInput[i]->IsConnected())
         {
-            m_streams.AddEmbedded(m_pTextInput[i]->GetSubStream());
+            next.AddEmbedded(m_pTextInput[i]->GetSubStream());
         }
 	}
 
-    hr = put_SelectedLanguage(FindPreferedLanguage());
+    const int restored = m_streams.Replace(std::move(next), reload ? m_xy_int_opt[INT_SELECTED_LANGUAGE] : -1);
+    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferedLanguage());
     CHECK_N_LOG(hr, "Failed to set option");
     if(S_FALSE == hr)
         UpdateSubtitle(false); // make sure pSubPicProvider of our queue gets updated even if the stream number hasn't changed
 
-	m_frd.RefreshEvent.Set();
+    m_watcher.SetFiles(std::move(files));
 
 	return !m_streams.Sources().empty();
 }
@@ -1650,146 +1645,9 @@ void CDirectVobSubFilter::Post_EC_OLE_EVENT(CString str, DWORD_PTR nSubtitleId)
 
 ////////////////////////////////////////////////////////////////
 
-void CDirectVobSubFilter::SetupFRD(CStringArray& paths, CAtlArray<HANDLE>& handles)
-{
-    XY_LOG_INFO(XY_LOG_VAR_2_STR(paths.GetCount())<<XY_LOG_VAR_2_STR(handles.GetCount()));
-    CAutoLock cAutolock(&m_csSubLock);
-
-	for(size_t i = 2; i < handles.GetCount(); i++)
-	{
-		FindCloseChangeNotification(handles[i]);
-	}
-
-	paths.RemoveAll();
-	handles.RemoveAll();
-
-	handles.Add(m_frd.EndThreadEvent);
-	handles.Add(m_frd.RefreshEvent);
-
-	m_frd.mtime.SetCount(m_frd.files.GetCount());
-
-	POSITION pos = m_frd.files.GetHeadPosition();
-	for(int i = 0; pos; i++)
-	{
-		CString fn = m_frd.files.GetNext(pos);
-
-		CFileStatus status;
-		if(CFileGetStatus(fn, status))
-			m_frd.mtime[i] = status.m_mtime;
-
-		fn.Replace('\\', '/');
-		fn = fn.Left(fn.ReverseFind('/')+1);
-
-		bool fFound = false;
-
-		for(int j = 0; !fFound && j < paths.GetCount(); j++)
-		{
-			if(paths[j] == fn) fFound = true;
-		}
-
-		if(!fFound)
-		{
-			paths.Add(fn);
-
-			HANDLE h = FindFirstChangeNotification(fn, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-			if(h != INVALID_HANDLE_VALUE) handles.Add(h);
-		}
-	}
-}
-
 DWORD CDirectVobSubFilter::ThreadProc()
 {
-    XY_LOG_INFO("ThreadProc start");
-	SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST/*THREAD_PRIORITY_BELOW_NORMAL*/);
-
-	CStringArray paths;
-	CAtlArray<HANDLE> handles;
-
-	SetupFRD(paths, handles);
-    m_frd.ThreadStartedEvent.Set();
-    XY_LOG_INFO("ThreadProc Loop start");
-	while(1)
-	{
-		DWORD idx = WaitForMultipleObjects(handles.GetCount(), handles.GetData(), FALSE, INFINITE);
-
-		if(idx == (WAIT_OBJECT_0 + 0)) // m_frd.hEndThreadEvent
-		{
-			break;
-		}
-		if(idx == (WAIT_OBJECT_0 + 1)) // m_frd.hRefreshEvent
-		{
-			SetupFRD(paths, handles);
-		}
-		else if(idx >= (WAIT_OBJECT_0 + 2) && idx < (WAIT_OBJECT_0 + handles.GetCount()))
-		{
-			bool fLocked = true;
-			IsSubtitleReloaderLocked(&fLocked);
-			if(fLocked) continue;
-
-			if(FindNextChangeNotification(handles[idx - WAIT_OBJECT_0]) == FALSE)
-				break;
-
-			int j = 0;
-
-			POSITION pos = m_frd.files.GetHeadPosition();
-			for(int i = 0; pos && j == 0; i++)
-			{
-				CString fn = m_frd.files.GetNext(pos);
-
-				CFileStatus status;
-				if(CFileGetStatus(fn, status) && m_frd.mtime[i] != status.m_mtime)
-				{
-					for(j = 0; j < 10; j++)
-					{
-						if(FILE* f = _tfopen(fn, _T("rb+")))
-						{
-							fclose(f);
-							j = 0;
-							break;
-						}
-						else
-						{
-							Sleep(100);
-							j++;
-						}
-					}
-				}
-			}
-
-			if(j > 0)
-			{
-				SetupFRD(paths, handles);
-			}
-			else
-			{
-				Sleep(500);
-
-				POSITION pos = m_frd.files.GetHeadPosition();
-				for(int i = 0; pos; i++)
-				{
-					CFileStatus status;
-					if(CFileGetStatus(m_frd.files.GetNext(pos), status)
-						&& m_frd.mtime[i] != status.m_mtime)
-					{
-						Open();
-						SetupFRD(paths, handles);
-						break;
-					}
-				}
-			}
-		}
-		else
-		{
-			break;
-		}
-	}
-    XY_LOG_INFO("ThreadProc Loop exit");
-	for(size_t i = 2; i < handles.GetCount(); i++)
-	{
-		FindCloseChangeNotification(handles[i]);
-	}
-    XY_LOG_INFO("ThreadProc exit");
-	return 0;
+    return m_watcher.Run(m_csSubLock, *this, [this] { return Open(true); });
 }
 
 void CDirectVobSubFilter::GetInputColorspaces( ColorSpaceId *preferredOrder, UINT *count )

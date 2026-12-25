@@ -65,6 +65,7 @@
     <ClCompile Include="auto_load_helper.cpp" />
     <ClCompile Include="DirectVobSub.cpp" />
     <ClCompile Include="SubtitleStreams.cpp" />
+    <ClCompile Include="SubtitleFileWatcher.cpp" />
     <ClCompile Include="DirectVobSubPropPage.cpp" />
     <ClCompile Include="once_logger.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -90,6 +91,7 @@
     <ClInclude Include="CAutoTiming.h" />
     <ClInclude Include="DirectVobSub.h" />
     <ClInclude Include="SubtitleStreams.h" />
+    <ClInclude Include="SubtitleFileWatcher.h" />
     <ClInclude Include="DirectVobSubPropPage.h" />
     <ClInclude Include="IDirectVobSub.h" />
     <ClInclude Include="IDirectVobSubXy.h" />

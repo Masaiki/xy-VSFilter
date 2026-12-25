@@ -125,7 +125,7 @@ void GetSubFileNames(CString fn, CAtlArray<CString>& paths, CString load_ext_lis
             l = path.GetLength();
             if(l > 0 && path[l-1] != '/') path += '/';
 
-            if(path.Find(':') == -1 && path.Find(_T("\\\\")) != 0) path = orgpath + path;
+            if(path.Find(':') == -1 && path.Find(_T("//")) != 0) path = orgpath + path;
 
             path.Replace(_T("/./"), _T("/"));
             path.Replace('/', '\\');

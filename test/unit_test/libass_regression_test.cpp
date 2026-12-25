@@ -14,6 +14,7 @@
 
 #pragma comment(lib, "Bcrypt.lib")
 
+#include "../../src/filters/transform/vsfilter/vfr.h"
 #include "xy_bitmap.h"
 #include "XySubRenderFrameWrapper.h"
 
@@ -850,6 +851,106 @@ namespace
         EXPECT_TRUE(written) << "Cannot write a temporary subtitle";
         return loaded;
     }
+}
+
+class SubtitleFileTest : public testing::Test
+{
+protected:
+    wchar_t path[MAX_PATH] = {};
+    void SetUp() override
+    {
+        wchar_t folder[MAX_PATH];
+        ASSERT_TRUE(GetTempPathW(MAX_PATH, folder));
+        ASSERT_TRUE(GetTempFileNameW(folder, L"xyt", 0, path));
+    }
+    void TearDown() override { DeleteFileW(path); }
+
+    void Write(const std::string& text)
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << text;
+        file.close();
+        ASSERT_TRUE(file.good());
+    }
+};
+
+TEST_F(SubtitleFileTest, FrameBoundariesAndDefaultRateGaps)
+{
+    int64_t ticks;
+    ASSERT_TRUE(FrameTimestamp(41, 25, nullptr, ticks));
+    EXPECT_EQ(16400000, ticks);
+    Write("# timecode format v1\nAssume 20\n0,49,25\n\n# gap\n52,53,10\n");
+    auto times = GetVFRTranslator(path);
+    ASSERT_TRUE(times);
+    ASSERT_TRUE(FrameTimestamp(25, 20, times.get(), ticks));
+    EXPECT_EQ(10000000, ticks);
+    EXPECT_DOUBLE_EQ(2.05, times->TimeStampFromFrameNumber(51));
+    EXPECT_DOUBLE_EQ(2.1, times->TimeStampFromFrameNumber(52));
+    EXPECT_DOUBLE_EQ(2.3, times->TimeStampFromFrameNumber(54));
+
+    Write("# timestamp format v2\n0\n1640 \n");
+    times = GetVFRTranslator(path);
+    ASSERT_TRUE(times);
+    ASSERT_TRUE(FrameTimestamp(1, 0, times.get(), ticks));
+    EXPECT_EQ(16400000, ticks);
+}
+
+TEST_F(SubtitleFileTest, TimecodesAllowDelimitedComments)
+{
+    Write("# timecode format v1 # generated\nAssume 25 # default\n0,1,50\t# fast\n");
+    auto times = GetVFRTranslator(path);
+    ASSERT_TRUE(times);
+    EXPECT_DOUBLE_EQ(0.08, times->TimeStampFromFrameNumber(3));
+
+    Write("# timestamp format v2\t# milliseconds\n0 # start\n  # skip\n40.5\t# frame 1\n");
+    times = GetVFRTranslator(path);
+    ASSERT_TRUE(times);
+    EXPECT_DOUBLE_EQ(0.0405, times->TimeStampFromFrameNumber(1));
+}
+
+TEST_F(SubtitleFileTest, RejectsMalformedTimecodes)
+{
+    for (const char* data : {"1\nAssume 25\n0,100,abc", "1\nAssume 25junk",
+                             "1\nAssume 25\n0,100,30junk", "2\n0\n1000abc",
+                             "2\n0\n40#junk", "2\n0\n40 junk # note", "20\n0\n40",
+                             "2 extra\n0\n40", "2\n0\n40\n20 # backwards"}) {
+        Write(std::string("# timecode format v") + data + "\n");
+        EXPECT_FALSE(GetVFRTranslator(path)) << data;
+    }
+}
+
+TEST_F(SubtitleFileTest, ReloadKeepsMicroDvdCharset)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    // The second byte of this Shift-JIS character is also the line separator.
+    Write("{0}{50}a\x81\x7c" "b|c\n");
+    ASSERT_TRUE(file.Open(path, SHIFTJIS_CHARSET));
+    ASSERT_FALSE(file.IsEmpty());
+    const CStringW original = file.GetStrWA(0, true);
+    ASSERT_NE(-1, original.Find(L"|b\\Nc"));
+    ASSERT_EQ(S_OK, file.Reload());
+    ASSERT_FALSE(file.IsEmpty());
+    EXPECT_STREQ(original.GetString(), file.GetStrWA(0, true).GetString());
+}
+
+TEST_F(SubtitleFileTest, ReloadRestoresScriptDefaults)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    const std::string script = std::string(kEncodingScriptHeader) + "test\n";
+    std::string custom = script;
+    custom.insert(custom.find("[Events]"), "WrapStyle: 2\nCollisions: Reverse\nScaledBorderAndShadow: yes\n");
+    Write(custom);
+    ASSERT_TRUE(file.Open(path, SHIFTJIS_CHARSET));
+    ASSERT_EQ(2, file.m_defaultWrapStyle);
+    ASSERT_EQ(1, file.m_collisions);
+    ASSERT_TRUE(file.m_fScaledBAS);
+    Write(script);
+    ASSERT_EQ(S_OK, file.Reload());
+    EXPECT_EQ(0, file.m_defaultWrapStyle);
+    EXPECT_EQ(0, file.m_collisions);
+    EXPECT_FALSE(file.m_fScaledBAS);
 }
 
 TEST(LibassFileEncodingTest, DecodesBomMarkedUnicode)

@@ -24,6 +24,7 @@
 #include <atlsync.h>
 #include "DirectVobSub.h"
 #include "SubtitleStreams.h"
+#include "SubtitleFileWatcher.h"
 #include "../BaseVideoFilter/BaseVideoFilter.h"
 #include "../../../subtitles/VobSubFile.h"
 #include "../../../subtitles/RTS.h"
@@ -150,7 +151,7 @@ protected:
 	// don't set the "hide subtitles" stream until we are finished with loading
 	bool m_fLoading;
 
-	bool Open();
+	bool Open(bool reload = false);
 
 	int FindPreferedLanguage(bool fHideToo = true);
 	void UpdatePreferedLanguages(CString lang);
@@ -169,16 +170,8 @@ protected:
 	void Post_EC_OLE_EVENT(CString str, DWORD_PTR nSubtitleId = -1);
 
 private:
-	class CFileReloaderData
-	{
-	public:
-		ATL::CEvent ThreadStartedEvent, EndThreadEvent, RefreshEvent;
-		CAtlList<CString> files;
-		CAtlArray<CTime> mtime;
-	} m_frd;
-
-	void SetupFRD(CStringArray& paths, CAtlArray<HANDLE>& handles);
-	DWORD ThreadProc();
+	SubtitleFileWatcher m_watcher;
+	DWORD ThreadProc() override;
 private:
 	HANDLE m_hSystrayThread;
 	SystrayIconData m_tbid;

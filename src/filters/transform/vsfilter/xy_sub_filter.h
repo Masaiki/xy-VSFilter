@@ -3,6 +3,7 @@
 #include <atlsync.h>
 #include "DirectVobSub.h"
 #include "SubtitleStreams.h"
+#include "SubtitleFileWatcher.h"
 #include "SubRenderIntf.h"
 #include "SubRenderOptionsImpl.h"
 
@@ -83,7 +84,7 @@ public:
 private:
     void SetYuvMatrix();
     void SetRgbOutputLevel();
-    bool Open();
+    bool Open(bool reload = false);
 
     void UpdateSubtitle();
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
@@ -116,16 +117,8 @@ private:
     CStringW DumpConsumerInfo();
     
 private:
-    class CFileReloaderData
-    {
-    public:
-        ATL::CEvent ThreadStartedEvent, EndThreadEvent, RefreshEvent;
-        CAtlList<CString> files;
-        CAtlArray<CTime> mtime;
-    } m_frd;
-
-    void SetupFRD(CStringArray& paths, CAtlArray<HANDLE>& handles);
-    DWORD ThreadProc();
+    SubtitleFileWatcher m_watcher;
+    DWORD ThreadProc() override;
 private:
     SubtitleStreams m_streams;
 

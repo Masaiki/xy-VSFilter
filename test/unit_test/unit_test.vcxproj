@@ -74,6 +74,7 @@
     <ClCompile Include="libass_bitmap_test.cpp" />
     <ClCompile Include="libass_regression_test.cpp" />
     <ClCompile Include="overall_test.cpp" />
+    <ClCompile Include="..\..\src\filters\transform\vsfilter\vfr.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="subpic_alphablend_test_data.h" />

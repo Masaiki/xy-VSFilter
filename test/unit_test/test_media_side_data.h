@@ -8,6 +8,37 @@
 
 namespace {
 
+TEST(VideoSampleTimeTest, PreservesMissingStartAndStopTimes)
+{
+    HRESULT hr = S_OK;
+    CBaseVideoInputAllocator allocator(&hr);
+    CMediaSample input(NAME("source"), &allocator, &hr);
+    CMediaSample output(NAME("destination"), &allocator, &hr);
+    ASSERT_EQ(S_OK, hr);
+    REFERENCE_TIME start = 2000000, stop = 2400000, actualStart, actualStop;
+    ASSERT_EQ(S_OK, input.SetTime(&start, &stop));
+    VideoSampleTime complete(&input);
+    EXPECT_EQ(400000, complete.Duration());
+    ASSERT_EQ(S_OK, complete.CopyTo(&output));
+    ASSERT_EQ(S_OK, output.GetTime(&actualStart, &actualStop));
+    EXPECT_EQ(start, actualStart);
+    EXPECT_EQ(stop, actualStop);
+
+    ASSERT_EQ(S_OK, input.SetTime(&start, nullptr));
+    VideoSampleTime partial(&input);
+    EXPECT_TRUE(partial.HasStart());
+    EXPECT_EQ(0, partial.Duration());
+    ASSERT_EQ(S_OK, partial.CopyTo(&output));
+    EXPECT_EQ(VFW_S_NO_STOP_TIME, output.GetTime(&actualStart, &actualStop));
+    EXPECT_EQ(start, actualStart);
+
+    ASSERT_EQ(S_OK, input.SetTime(nullptr, nullptr));
+    VideoSampleTime untimed(&input);
+    EXPECT_FALSE(untimed.HasStart());
+    ASSERT_EQ(S_OK, untimed.CopyTo(&output));
+    EXPECT_EQ(VFW_E_SAMPLE_TIME_NOT_SET, output.GetTime(&actualStart, &actualStop));
+}
+
 TEST(MediaSideDataTest, InputAllocatorExposesAndClearsMediaSideData)
 {
     HRESULT result = S_OK;

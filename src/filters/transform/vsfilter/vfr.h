@@ -28,6 +28,7 @@
 #define VFR_H
 
 #include <memory>
+#include <cstdint>
 
 class VFRTranslator {
 public:
@@ -35,6 +36,8 @@ public:
 	virtual double TimeStampFromFrameNumber(int n) = 0;
 };
 
+bool SecondsToTicks(double seconds, int64_t& ticks);
+bool FrameTimestamp(int frame, double fps, VFRTranslator* vfr, int64_t& ticks);
 std::unique_ptr<VFRTranslator> GetVFRTranslator(const wchar_t* path);
 
 #endif

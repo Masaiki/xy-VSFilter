@@ -2,6 +2,7 @@
 #include "csri.h"
 #include <VapourSynth4.h>
 #ifdef _WIN64
+#include <windows.h>
 #include <vd2/plugin/vdvideofilt.h>
 #endif
 #include <gtest/gtest.h>
@@ -135,6 +136,25 @@ TEST(OverallTest, EnumeratesNamedRenderersAndOpensFiles)
     EXPECT_EQ(nullptr, csri_renderer_byname("unknown", nullptr));
 }
 
+TEST(OverallTest, CsriRendersAtExactStartTime)
+{
+    const char script[] = "1\n00:00:01,640 --> 00:00:02,000\nBoundary\n\n";
+    auto* instance = csri_open_mem(csri_renderer_default(), script, sizeof(script) - 1, nullptr);
+    ASSERT_NE(nullptr, instance);
+    const csri_fmt fmt = {CSRI_F_BGR_, 640, 360};
+    EXPECT_EQ(0, csri_request_fmt(instance, &fmt));
+    vector<unsigned char> pixels(fmt.width * fmt.height * 4);
+    csri_frame frame = {};
+    frame.pixfmt = fmt.pixfmt;
+    frame.planes[0] = pixels.data();
+    frame.strides[0] = fmt.width * 4;
+    csri_render(instance, &frame, 1.639);
+    EXPECT_TRUE(all_of(pixels.begin(), pixels.end(), [](unsigned char c) { return !c; }));
+    csri_render(instance, &frame, 1.64);
+    EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](unsigned char c) { return c != 0; }));
+    csri_close(instance);
+}
+
 TEST(OverallTest, SelectsCsriBackendsForMemorySubtitles)
 {
     static const char script[] = R"ass([Script Info]
@@ -213,6 +233,60 @@ extern "C" __declspec(dllimport) int __cdecl VirtualdubFilterModuleInit2(
 extern "C" __declspec(dllimport) void __cdecl VirtualdubFilterModuleDeinit(
     VDXFilterModule*, const VDXFilterFunctions*);
 
+static void CheckVirtualDubReload(VDXFilterActivation& fa, VDXFilterFunctions& host,
+                                  VDXScriptVoidFunctionPtr configure, vector<uint32>& pixels)
+{
+    char folder[MAX_PATH], file[MAX_PATH];
+    ASSERT_TRUE(GetTempPathA(MAX_PATH, folder));
+    ASSERT_TRUE(GetTempFileNameA(folder, "xys", 0, file));
+    struct Cleanup {
+        const char* path;
+        ~Cleanup() { DeleteFileA(path); }
+    } cleanup{file};
+
+    auto write = [&](const char* text, DWORD fraction) {
+        HANDLE handle = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        DWORD written;
+        // Keep all revisions within the same second, including a backwards edit.
+        ULARGE_INTEGER time;
+        time.QuadPart = 133000000000000000ULL + fraction;
+        FILETIME stamp = {time.LowPart, time.HighPart};
+        bool ok = WriteFile(handle, text, DWORD(strlen(text)), &written, nullptr) &&
+                  written == strlen(text) && SetFileTime(handle, nullptr, nullptr, &stamp);
+        CloseHandle(handle);
+        return ok;
+    };
+    auto visible = [&]() {
+        fill(pixels.begin(), pixels.end(), 0);
+        EXPECT_EQ(0, fa.filter->runProc(&fa, &host));
+        return any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; });
+    };
+    const char* active = "1\n00:00:01,000 --> 00:00:02,000\nActive\n\n";
+    ASSERT_TRUE(write(active, 1000000));
+    char* path = file;
+    VDXScriptValue args[] = {&path, 1};
+    configure(nullptr, &fa, args, 2);
+    ASSERT_TRUE(visible());
+    ASSERT_TRUE(write("invalid subtitles\n", 2000000));
+    Sleep(1250); // Allow a full watcher interval before checking the old frame.
+    fa.pfsi->lSourceFrameMS = 1600; // Force a fresh lookup after the failed reload.
+    EXPECT_TRUE(visible());
+
+    auto waitFor = [&](bool expected) {
+        const auto deadline = GetTickCount64() + 5000;
+        do {
+            if (visible() == expected) return true;
+            Sleep(25);
+        } while (GetTickCount64() < deadline);
+        return false;
+    };
+    ASSERT_TRUE(write("1\n00:00:03,000 --> 00:00:04,000\nLater\n\n", 2000000));
+    ASSERT_TRUE(waitFor(false));
+    ASSERT_TRUE(write(active, 1000000));
+    EXPECT_TRUE(waitFor(true));
+}
+
 TEST(OverallTest, VirtualDubScriptRendersTextThroughPluginProvider)
 {
     static vector<VDXFilterDefinition*> definitions;
@@ -269,6 +343,7 @@ TEST(OverallTest, VirtualDubScriptRendersTextThroughPluginProvider)
         configure(nullptr, &fa, args, 2);
         EXPECT_EQ(0, def->runProc(&fa, &host));
         EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](uint32 pixel) { return pixel != 0; }));
+        if (!strcmp(name, "TextSub")) CheckVirtualDubReload(fa, host, configure, pixels);
         def->deinitProc(&fa, &host);
     }
     VirtualdubFilterModuleDeinit(nullptr, &host);

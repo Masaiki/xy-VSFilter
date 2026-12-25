@@ -672,6 +672,7 @@ public:
     STDMETHODIMP GetClassID(CLSID* pClassID);
 
     // ISubStream
+    CStringW SamiClass(int index) const { return m_samiClasses.empty() ? CStringW() : m_samiClasses.at(index); }
     STDMETHODIMP_(int) GetStreamCount();
     STDMETHODIMP GetStreamInfo(int i, WCHAR** ppName, LCID* pLCID);
     STDMETHODIMP_(int) GetStream();

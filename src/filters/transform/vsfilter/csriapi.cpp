@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "csri_wrapper.h"
 #include "TextSubRenderer.h"
+#include "vfr.h"
 #include <memory>
 
 namespace
@@ -127,7 +128,8 @@ CSRIAPI void csri_render(csri_inst* inst, csri_frame* frame, double time)
     spd.pitch = static_cast<int>(frame->strides[0]);
 
     CRect bbox;
-    instance->text.Render(spd, static_cast<REFERENCE_TIME>(time * 10000000), 25.0, bbox);
+    REFERENCE_TIME rt;
+    if (SecondsToTicks(time, rt)) instance->text.Render(spd, rt, 25.0, bbox);
 }
 
 CSRIAPI void* csri_query_ext(csri_rend*, csri_ext_id)
