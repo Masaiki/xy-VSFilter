@@ -114,6 +114,33 @@ TEST(FontFallbackTest, PreservesOutlineWhenSelectedFontHasGlyph)
     EXPECT_GT(uniscribe_path.mPathPoints, 0);
 }
 
+TEST(FontFallbackTest, ModScalesRawWidthWithoutLosingHalfStep)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    STSStyle style;
+    style.fontName = L"Arial";
+    style.fontSize = 96;
+    FwCMyFont font(style);
+    CDC dc;
+    ASSERT_TRUE(dc.CreateCompatibleDC(nullptr));
+    HFONT old = SelectFont(dc.GetSafeHdc(), font.get());
+    const int glyphWidth = dc.GetTextExtent(L"A", 1).cx;
+    SelectFont(dc.GetSafeHdc(), old);
+
+    // Control the measured advance independently of the installed Arial version.
+    style.fontSpacing = 3120 - glyphWidth;
+    auto width = [&](double percent, bool mod) {
+        style.fontScaleX = percent;
+        CText text(FwSTSStyle(style), L"A", 0, 0, 0, 1, 1, TEXT_RENDERER_LEGACY_GDI, {}, 1, 1, mod);
+        return text.m_width;
+    };
+    EXPECT_EQ(390, width(100, false));
+    EXPECT_EQ(449, width(115, true));
+    EXPECT_EQ(780, width(200, true));
+    EXPECT_EQ(390, width(100, false));
+}
+
 TEST(FontFallbackTest, SeparatesCachesByRendererMode)
 {
     CCritSec lock;

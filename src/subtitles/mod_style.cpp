@@ -214,9 +214,10 @@ DWORD ReverseColor(DWORD color)
 BYTE InterpolateByte(BYTE bottom_left, BYTE bottom_right, BYTE top_left, BYTE top_right,
     double x, double y)
 {
+    // Match the reference DLL's evaluation order. Rounding the first
+    // horizontal interpolation separately matters before truncation to a byte.
     const double value =
-        bottom_left * (1.0 - x) * y
-        + bottom_right * x * y
+        (bottom_left * (1.0 - x) + bottom_right * x) * y
         + top_left * (1.0 - y) * (1.0 - x)
         + top_right * x * (1.0 - y);
     return static_cast<BYTE>(static_cast<int>(value) & 0xff);
@@ -644,12 +645,8 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
                 gradient_x, gradient_y);
             color |= static_cast<DWORD>(value) << shift;
         }
-        const double alpha_value =
-            paint.gradient_alpha[0] * (1.0 - gradient_x) * gradient_y
-            + paint.gradient_alpha[1] * gradient_x * gradient_y
-            + paint.gradient_alpha[2] * (1.0 - gradient_y) * (1.0 - gradient_x)
-            + paint.gradient_alpha[3] * gradient_x * (1.0 - gradient_y);
-        const BYTE alpha = static_cast<BYTE>(static_cast<int>(alpha_value) & 0xff);
+        const BYTE alpha = InterpolateByte(paint.gradient_alpha[0], paint.gradient_alpha[1],
+            paint.gradient_alpha[2], paint.gradient_alpha[3], gradient_x, gradient_y);
         const BYTE opacity = static_cast<BYTE>(
             (((0xff - alpha) * (0xff - paint.gradient_fade_alpha)) & 0xff00) >> 8);
         color |= static_cast<DWORD>(opacity) << 24;

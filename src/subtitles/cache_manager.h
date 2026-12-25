@@ -195,7 +195,8 @@ public:
 class ScanLineDataCacheKey
 {
 public:
-    ScanLineDataCacheKey(const SharedPtrConstPathData& path_data):m_path_data(path_data){}
+    ScanLineDataCacheKey(const SharedPtrConstPathData& path_data, bool mod_compatibility_mode)
+        : m_path_data(path_data), m_mod_compatibility_mode(mod_compatibility_mode) {}
     bool operator==(const ScanLineDataCacheKey& key)const;
 
     ULONG UpdateHashValue();
@@ -206,6 +207,7 @@ public:
 public:
     ULONG m_hash_value;
     SharedPtrConstPathData m_path_data;
+    bool m_mod_compatibility_mode;
 };
 
 class OverlayNoOffsetKey:public ScanLineDataCacheKey
@@ -213,10 +215,9 @@ class OverlayNoOffsetKey:public ScanLineDataCacheKey
 public:
     OverlayNoOffsetKey(const SharedPtrConstPathData& path_data, int xsub, int ysub, int border_x, int border_y,
                        bool mod_compatibility_mode)
-        : ScanLineDataCacheKey(path_data)
+        : ScanLineDataCacheKey(path_data, mod_compatibility_mode)
         , m_border( border_x+(border_y<<16) )
-        , m_rasterize_sub( xsub+(ysub<<16) )
-        , m_mod_compatibility_mode(mod_compatibility_mode) {}
+        , m_rasterize_sub( xsub+(ysub<<16) ) {}
     bool operator==(const OverlayNoOffsetKey& key)const;
 
     ULONG UpdateHashValue();
@@ -229,7 +230,6 @@ public:
 
     int m_border;
     int m_rasterize_sub;
-    bool m_mod_compatibility_mode;
 };
 
 class ClipperAlphaMaskCacheKey

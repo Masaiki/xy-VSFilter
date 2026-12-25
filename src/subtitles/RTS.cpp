@@ -346,7 +346,7 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
             ScanLineData *tmp = DEBUG_NEW ScanLineData();
             scan_line_data.reset(tmp);
             ScanLineData::Scratch scratch;
-            if(!tmp->ScanConvert(*path_data2, size, scratch))
+            if(!tmp->ScanConvert(*path_data2, size, scratch, m_mod_compatibility_mode))
             {
                 return false;
             }
@@ -950,9 +950,14 @@ CText::CText( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
         text_info = text_info_cache->GetAt(pos);
         text_info_cache->UpdateCache( pos );
     }
-    this->m_ascent  = text_info->m_ascent;
-    this->m_descent = text_info->m_descent;
-    this->m_width   = text_info->m_width;
+    // Cache unscaled GDI measurements. MOD multiplies before dividing, as
+    // for polygons. At 115% a width of 3120 otherwise rounds one eighth low.
+    const auto scale = [mod_compatibility_mode](int extent, double percent) {
+        return mod_compatibility_mode ? extent * percent / 100.0 : percent / 100.0 * extent;
+    };
+    m_ascent = static_cast<int>(scale(text_info->m_ascent, style.get().fontScaleY));
+    m_descent = static_cast<int>(scale(text_info->m_descent, style.get().fontScaleY));
+    m_width = static_cast<int>(scale(text_info->m_width, style.get().fontScaleX) + 4) >> 3;
 }
 
 CText::CText( const CText& src )
@@ -1084,8 +1089,8 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
         oriented_font.reset(DEBUG_NEW CMyFont(style.get(), font_orientation));
         selected_font = oriented_font.get();
     }
-    output->m_ascent = (int)(style.get().fontScaleY/100*selected_font->m_ascent);
-    output->m_descent = (int)(style.get().fontScaleY/100*selected_font->m_descent);
+    output->m_ascent = selected_font->m_ascent;
+    output->m_descent = selected_font->m_descent;
 
     HFONT hOldFont = SelectFont(g_hDC, *selected_font);
     const double orientation_radians = font_orientation * M_PI / 180.0;
@@ -1113,7 +1118,6 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
             extent.cx * fabs(cos(orientation_radians))
             + extent.cy * fabs(sin(orientation_radians)));
     }
-    output->m_width = (int)(style.get().fontScaleX/100*output->m_width + 4) >> 3;
     SelectFont(g_hDC, hOldFont);
 }
 
@@ -1752,8 +1756,6 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             COLORREF primary   = revcolor(w->m_style.get().colors[0]) | ((0xff-aprimary  )<<24);
             COLORREF secondary = revcolor(w->m_style.get().colors[1]) | ((0xff-asecondary)<<24);
             DWORD sw[6] = {primary, 0, secondary};
-            int mod_primary_layer = 0;
-            int mod_secondary_layer = 1;
             // karaoke
             double t;
             if(w->m_ktype == 0 || w->m_ktype == 2)
@@ -1777,23 +1779,27 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                 }
                 else t = 1.0;
             }
-            if(t >= 1)
-            {
+            if (t >= 1) {
                 sw[1] = 0xffffffff;
+            } else if (w->m_mod_compatibility_mode) {
+                // VSFilterMod uses the painted width (including blur), then
+                // counts the divider pixel as part of the primary color.
+                const auto& overlay = body_pm->Paint();
+                const auto& style = w->m_style.get();
+                const int padding = Rasterizer::ModBlurPadding(style.fBlur, style.fGaussianBlur);
+                const double width = overlay->mVsFilterModGradientWidth * 8.0 + padding;
+                sw[3] = 1 + (static_cast<int>(style.outlineWidthX * w->m_target_scale_x + t * width) >> 3);
+            } else {
+                sw[3] = (int)((w->m_style.get().outlineWidthX + t*w->m_width)*w->m_target_scale_x) >> 3;
             }
-            sw[3] = (int)( (w->m_style.get().outlineWidthX + t*w->m_width)*w->m_target_scale_x ) >> 3;
             sw[4] = sw[2];
             sw[5] = 0x00ffffff;
             sw[0] = config.TransColor(sw[0]);
             sw[2] = config.TransColor(sw[2]);
             sw[4] = config.TransColor(sw[4]);
-            const DWORD mod_solid[2] = {sw[0], sw[2]};
-            const SharedPtrConstModPaintSource mod_paint =
-                w->m_mod_style
-                    && HasVariableModPaint(*w->m_mod_style,
-                        mod_primary_layer, mod_secondary_layer)
-                ? CreateModPaintSource(*w->m_mod_style,
-                    mod_primary_layer, mod_secondary_layer, mod_solid, alpha, config)
+            const DWORD solid[2] = {sw[0], sw[2]};
+            const auto mod_paint = w->m_mod_style
+                ? CreateModPaintSource(*w->m_mod_style, 0, 1, solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             outputItem.body = DrawItem::CreateDrawItem(body_pm, clipRect, clipper,
                     bodyPos.x, bodyPos.y, sw,
@@ -2933,7 +2939,7 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                     arg.value = 0; // Nested tags or a vector path.
                 else if ((cmd_type == CMD_t && count == 4 && k < 2) ||
                          ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count == 2) ||
-                         ((cmd_type == CMD_fscx || cmd_type == CMD_fscy) && mod) ||
+                         ((cmd_type == CMD_fscx || cmd_type == CMD_fscy || cmd_type == CMD_be) && mod) ||
                          (cmd_type == CMD_move && k >= 4) || (cmd_type == CMD_moves3 && k >= 6) ||
                          ((cmd_type == CMD_mover || cmd_type == CMD_moves4) && k >= 8))
                     arg.value = wcstol(text, NULL, 10);
@@ -3004,10 +3010,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         layer.image.reset();
                         layer.image_id.Empty();
                     } else if (layer.mode == MOD_PAINT_GRADIENT) {
-                        for (int corner = 0; corner < 4; ++corner) {
-                            DWORD& color = layer.colors[corner];
+                        // Corners stay in ASS BGR until CreateModPaintSource converts them.
+                        for (DWORD& color : layer.colors)
                             color = !p.IsEmpty() ? AnimateColor(c, color, true) : org.colors[i];
-                        }
                     }
                 }
                 break;
@@ -3075,43 +3080,25 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_2vc:
         case CMD_3vc:
         case CMD_4vc:
-            {
-                const int i =
-                      cmd_type == CMD_1vc ? 0
-                    : cmd_type == CMD_2vc ? 1
-                    : cmd_type == CMD_3vc ? 2 : 3;
-                if (params.GetCount() >= 4) {
-                    ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                    ModPaintLayerState& layer = mod.paint[i];
-                    layer.BeginGradient(style.colors[i], style.alpha[i]);
-                    for (int corner = 0; corner < 4; ++corner) {
-                        const DWORD color = static_cast<int>(params[corner].value) & 0xffffff;
-                        DWORD& current = layer.colors[corner];
-                        current = AnimateColor(color, current, fAnimate);
-                    }
-                }
-                break;
-            }
         case CMD_1va:
         case CMD_2va:
         case CMD_3va:
         case CMD_4va:
             {
-                const int i =
-                      cmd_type == CMD_1va ? 0
-                    : cmd_type == CMD_2va ? 1
-                    : cmd_type == CMD_3va ? 2 : 3;
-                if (params.GetCount() >= 4) {
-                    ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                    ModPaintLayerState& layer = mod.paint[i];
-                    layer.BeginGradient(style.colors[i], style.alpha[i]);
-                    for (int corner = 0; corner < 4; ++corner) {
-                        const int alpha = static_cast<int>(params[corner].value) & 0xff;
+                if (params.GetCount() < 4) break;
+                const bool isAlpha = cmd_type >= CMD_1va;
+                const int i = cmd_type - (isAlpha ? CMD_1va : CMD_1vc);
+                ModStyleState& mod = EnsureWritableModStyleState(mod_style);
+                ModPaintLayerState& layer = mod.paint[i];
+                layer.BeginGradient(style.colors[i], style.alpha[i]);
+                if (isAlpha && i < 2) mod.body_gradient_alpha = true;
+                for (int corner = 0; corner < 4; ++corner) {
+                    const int value = static_cast<int>(params[corner].value);
+                    if (isAlpha) {
                         layer.alpha[corner] = static_cast<BYTE>(
-                            CalcAnimation(alpha, layer.alpha[corner], fAnimate));
-                    }
-                    if (i <= 1) {
-                        mod.body_gradient_alpha = true;
+                            CalcAnimation(value & 0xff, layer.alpha[corner], fAnimate));
+                    } else {
+                        layer.colors[corner] = AnimateColor(value & 0xffffff, layer.colors[corner], fAnimate);
                     }
                 }
                 break;
@@ -3174,10 +3161,11 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_be:
             {
-                double d = CalcAnimation(value, style.fBlur, fAnimate);
-                style.fBlur = !p.IsEmpty()
-                              ? d
-                              : org.fBlur;
+                // MOD parses the target as an integer, then rounds each
+                // interpolation before the next transform reads the style.
+                const double blur = CalcAnimation(value, style.fBlur, fAnimate);
+                style.fBlur = p.IsEmpty() ? org.fBlur :
+                    IsVsFilterModMode() ? static_cast<int>(blur + 0.5) : blur;
                 break;
             }
         case CMD_b:
@@ -3427,9 +3415,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         mod.jitter.seed = static_cast<int>(params[5].value);
                     }
                     mod.feature_mask |= MOD_FEATURE_JITTER;
-                    // Jitter reads the full timestamp, even for runs before a style reset.
-                    sub->m_transformUntil = m_time;
-                    sub->m_fAnimated = true;
+                    // Even if a later style reset clears jitter, earlier words
+                    // still need their placement recomputed for each frame.
+                    sub->m_hasJitter = true;
                     sub->m_fAnimated2 = true;
                 }
                 break;
@@ -3565,10 +3553,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                             static_cast<int>(sub->m_scaley * params[3].value));
                     }
                     if (params.GetCount() == 6) {
-                        effect.clip_t[0] = static_cast<int>(
-                            sub->m_scalex * params[4].value);
-                        effect.clip_t[1] = static_cast<int>(
-                            sub->m_scaley * params[5].value);
+                        effect.clip_t[0] = static_cast<int>(params[4].value);
+                        effect.clip_t[1] = static_cast<int>(params[5].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -3620,10 +3606,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         static_cast<int>(sub->m_scalex * params[2].value * MAX_SUB_PIXEL),
                         static_cast<int>(sub->m_scaley * params[3].value * MAX_SUB_PIXEL));
                     if (params.GetCount() == 6) {
-                        effect.org_t[0] = static_cast<int>(
-                            sub->m_scalex * params[4].value * MAX_SUB_PIXEL);
-                        effect.org_t[1] = static_cast<int>(
-                            sub->m_scaley * params[5].value * MAX_SUB_PIXEL);
+                        effect.org_t[0] = static_cast<int>(params[4].value);
+                        effect.org_t[1] = static_cast<int>(params[5].value);
                     }
                     sub->m_fAnimated = true;
                     sub->m_fAnimated2 = true;
@@ -4239,7 +4223,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
             cached = m_animatedEntries.emplace(entry, std::move(parsed)).first;
         // Explicit positioning bypasses collision allocation. Move/fade are
         // applied later even when the measured layout is retained.
-        if (cached != m_animatedEntries.end() && (uniformText ||
+        if (!sub->m_hasJitter && cached != m_animatedEntries.end() && (uniformText ||
             (!sub->m_mod_effects && sub->m_effects[EF_MOVE] && m_time < sub->m_transformUntil &&
              !sub->m_effects[EF_SCROLL] && !sub->m_effects[EF_BANNER]))) {
             sub->m_fAnimated = false;
@@ -4498,6 +4482,25 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
     }
 }
 
+static CPoint InterpolateModPosition(const CPoint points[2], const int times[2], int time, int duration)
+{
+    int start = times[0], end = times[1];
+    if (end < start) std::swap(start, end);
+    if (end <= 0) {
+        start = 0;
+        end = duration;
+    }
+    if (time <= start || start == end) return points[0];
+    if (time >= end) return points[1];
+
+    const double progress = (double(time) - start) / (double(end) - start);
+    // Weighting equal coordinates can round just below the integer and lose a unit on truncation.
+    auto interpolate = [progress](int from, int to) {
+        return from == to ? from : static_cast<int>((1.0 - progress) * from + progress * to);
+    };
+    return CPoint(interpolate(points[0].x, points[1].x), interpolate(points[0].y, points[1].y));
+}
+
 HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubtitle2List *outputSub2List )
 {
     TRACE_RENDERER_REQUEST("Begin search subtitle segment");
@@ -4549,7 +4552,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
             if (until < m_delay)
                 m_active.until = (std::min)(m_active.until, t + (until - m_time));
         };
-        if (s->m_mod_effects || s->m_karaoke || s->m_effects[EF_BANNER] || s->m_effects[EF_SCROLL])
+        if (s->m_mod_effects || s->m_hasJitter || s->m_karaoke || s->m_effects[EF_BANNER] || s->m_effects[EF_SCROLL])
             m_active.until = t;
         else if (auto* anim = s->m_polygonAnimation.get())
             limitReuse(StableUntil(m_time, anim->start, anim->end ? anim->end : m_delay));
@@ -4563,7 +4566,6 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         int alpha = 0x00;
         CPoint org2;
         CPoint mod_clip_offset(0, 0);
-        bool has_mod_clip_offset = false;
         for(int k = 0; k < EF_NUMBEROFEFFECTS; k++)
         {
             if(!s->m_effects[k]) continue;
@@ -4706,7 +4708,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                     break;
                 case MOD_MOVE_QUADRATIC:
                     {
-                        if (m_time <= t1 || effect.move_points[0] == effect.move_points[1]) {
+                        if (m_time <= t1) {
                             point = effect.move_points[0];
                         } else if (t1 < m_time && m_time < t2) {
                             const double progress =
@@ -4727,7 +4729,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                     break;
                 case MOD_MOVE_CUBIC:
                     {
-                        if (m_time <= t1 || effect.move_points[0] == effect.move_points[1]) {
+                        if (m_time <= t1) {
                             point = effect.move_points[0];
                         } else if (t1 < m_time && m_time < t2) {
                             const double progress =
@@ -4765,52 +4767,13 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 fPosOverride = true;
             }
             if (effect.feature_mask & MOD_EFFECT_MOVING_ORG) {
-                int t1 = effect.org_t[0];
-                int t2 = effect.org_t[1];
-                if (t2 < t1) std::swap(t1, t2);
-                if (t1 <= 0 && t2 <= 0) {
-                    t1 = 0;
-                    t2 = m_delay;
-                }
-                if (m_time <= t1 || t1 == t2) {
-                    org2 = effect.org_points[0];
-                } else if (t1 < m_time && m_time < t2) {
-                    const double progress =
-                        static_cast<double>(m_time - t1) / (t2 - t1);
-                    org2.x = static_cast<int>(
-                        (1.0 - progress) * effect.org_points[0].x
-                        + progress * effect.org_points[1].x);
-                    org2.y = static_cast<int>(
-                        (1.0 - progress) * effect.org_points[0].y
-                        + progress * effect.org_points[1].y);
-                } else {
-                    org2 = effect.org_points[1];
-                }
+                org2 = InterpolateModPosition(effect.org_points, effect.org_t, m_time, m_delay);
                 fOrgOverride = true;
             }
             if (effect.feature_mask & MOD_EFFECT_MOVING_CLIP) {
-                int t1 = effect.clip_t[0];
-                int t2 = effect.clip_t[1];
-                if (t2 < t1) std::swap(t1, t2);
-                if (t1 <= 0 && t2 <= 0) {
-                    t1 = 0;
-                    t2 = m_delay;
-                }
-                if (m_time <= t1 || t1 == t2) {
-                    mod_clip_offset = effect.clip_points[0];
-                } else if (t1 < m_time && m_time < t2) {
-                    const double progress =
-                        static_cast<double>(m_time - t1) / (t2 - t1);
-                    mod_clip_offset.x = static_cast<int>(
-                        (1.0 - progress) * effect.clip_points[0].x
-                        + progress * effect.clip_points[1].x);
-                    mod_clip_offset.y = static_cast<int>(
-                        (1.0 - progress) * effect.clip_points[0].y
-                        + progress * effect.clip_points[1].y);
-                } else {
-                    mod_clip_offset = effect.clip_points[1];
-                }
-                has_mod_clip_offset = true;
+                mod_clip_offset = InterpolateModPosition(effect.clip_points, effect.clip_t, m_time, m_delay);
+                mod_clip_offset.x = static_cast<int>(mod_clip_offset.x * s->m_target_scale_x);
+                mod_clip_offset.y = static_cast<int>(mod_clip_offset.y * s->m_target_scale_y);
             }
         }
         if(!fPosOverride && !fOrgOverride && !s->m_fAnimated)
@@ -4831,9 +4794,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         clipRect_coor2.right  = clipRect.right  * m_target_scale_x;
         clipRect_coor2.top    = clipRect.top    * m_target_scale_y;
         clipRect_coor2.bottom = clipRect.bottom * m_target_scale_y;
-        CSubtitle2& sub2 = outputSub2List->GetAt(outputSub2List->AddTail(
-            CSubtitle2(s, clipRect_coor2, org, org2, p2, alpha, m_time, rt,
-                mod_clip_offset, has_mod_clip_offset) ));
+        outputSub2List->AddTail(CSubtitle2(s, clipRect_coor2, org, org2, p2, alpha, m_time, rt, mod_clip_offset));
     }
 
     return m_active.order.empty() ? S_FALSE : S_OK;
@@ -4917,7 +4878,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
     CPoint offset;
     CSize size;
     path.AlignLeftTop(&offset, &size);
-    if (!batch.lines->ScanConvert(path, size, batch.scratch)) return {};
+    if (!batch.lines->ScanConvert(path, size, batch.scratch, m_mod_compatibility_mode)) return {};
     ScanLineData2 outline(offset, batch.lines);
     if (style.outlineWidthX + style.outlineWidthY > 0)
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
@@ -5329,12 +5290,7 @@ void CRenderedTextSubtitle::RenderOneSubtitle( const SIZECoor2& output_size,
             (video_org.y + output_size.cy + margin_rect.bottom)>>3);
     }
 
-    CPoint clipper_offset(0, 0);
-    if (sub2.has_clip_offset) {
-        clipper_offset.x = static_cast<int>(sub2.clip_offset.x * s->m_target_scale_x);
-        clipper_offset.y = static_cast<int>(sub2.clip_offset.y * s->m_target_scale_y);
-    }
-    auto clipper = std::make_shared<CClipperPaintMachine>(s->m_pClipper, clipper_offset);
+    auto clipper = std::make_shared<CClipperPaintMachine>(s->m_pClipper, sub2.clip_offset);
 
     CRect iclipRect[4];
     iclipRect[0] = CRect(0             , 0              , output_size.cx>>3, clipRect.top     );

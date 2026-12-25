@@ -1,6 +1,7 @@
 # VSFilterMod compatibility
 
-Use this mode for ASS scripts written for [VSFilterMod](https://github.com/Masaiki/VSFilterMod).
+Use this mode for ASS scripts written for the
+[Masaiki/VSFilterMod fork](https://github.com/Masaiki/VSFilterMod).
 Both filters include it. You can try it without installing another DLL.
 
 ## Enable MOD mode
@@ -15,6 +16,19 @@ to restore the classic interpretation of ASS tags.
 Automatic detection would be ambiguous. For example, MOD interprets `\rnd20`
 as random displacement. In xy mode, the same text starts with the standard
 `\r` style reset followed by the style name `nd20`.
+
+MOD mode follows the [corrected behavior](vsfiltermod-reference.md) of the
+Masaiki fork.
+If a script compensated for the fork's behavior, check these settings.
+
+- Use ASS BGR colors for solid overrides and transitions out of gradients.
+- Specify moving `\org` and `\movevc` times in milliseconds at any resolution.
+- Use the same Y coordinates for vector and rectangular clips. A zero
+  `\movevc` offset leaves the mask unchanged.
+- Repeated initial control points in `\moves3` and `\moves4` give a slow
+  start. Use `\pos` for a stationary subtitle.
+
+Rotated jitter now gives the same position on a seek as during playback.
 
 ## Try an effect
 
@@ -74,7 +88,7 @@ If the image is missing, check its dimensions. Neither side may exceed
 | Position with depth | `\pos(x,y,z)` adds a Z coordinate to the usual two-dimensional position. |
 | Moving rotation origin | `\org(x1,y1,x2,y2)` moves the origin between two points. The six-argument form adds start and end times. |
 
-Some scripts can render differently from the original VSFilterMod. If you
+Some scripts can render differently from Masaiki/VSFilterMod. If you
 [report a difference](https://github.com/Masaiki/xy-VSFilter/issues), include
 a short ASS sample, any required image resources, a timestamp and screenshots
 of the expected and actual results.
