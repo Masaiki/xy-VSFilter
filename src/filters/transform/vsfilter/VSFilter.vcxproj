@@ -77,9 +77,7 @@
     <ClCompile Include="SubRenderOptionsImpl.cpp" />
     <ClCompile Include="Systray.cpp" />
     <ClCompile Include="TextInputPin.cpp" />
-    <ClCompile Include="vfr.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
+    <ClCompile Include="vfr.cpp" />
     <ClCompile Include="VSFilter.cpp" />
     <ClCompile Include="XyOptionsImpl.cpp" />
     <ClCompile Include="xy_logger.cpp">
