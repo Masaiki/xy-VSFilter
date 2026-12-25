@@ -30,8 +30,8 @@ A phase fails on a nonzero exit code, a timeout, missing/empty XML results, or
 reported assertion failures. Reports and build logs go to `.ci-results` (override
 with `-ResultsDirectory`). GitHub Actions runs Debug and Release on
 Win32 and x64. Each job uploads XML reports, plus full diagnostics on failure.
-On the disposable Release runners only, CI also builds the consumer, registers
-each DLL, checks all five entries in the DirectShow Filters category and verifies
+On the disposable Release runners only, CI also registers
+both DLLs, checks all four entries in the DirectShow Filters category and verifies
 that unregistration removes them. The local regression script leaves the registry alone.
 CI requires complete Git history and the `3.0.0.4` baseline tag so the DLL numeric
 version is not silently reset. XML is first written under a temporary ASCII-named
