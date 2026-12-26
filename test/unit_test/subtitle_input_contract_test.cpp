@@ -530,6 +530,45 @@ namespace
         }
     }
 
+    TEST_F(SubtitleInputContractTest, XsubCacheIntervalsFollowAllPictureChanges)
+    {
+        CXSUBSubtitle sub(&subtitleLock_, L"xsub", 0, {8, 6});
+        auto a = MakeXsubPacket({1, 1, 1, 1}, 2, 2, 0, 0);
+        auto b = MakeXsubPacket({2, 2, 2, 2}, 2, 2, 4, 0);
+        memcpy(a.data(), "[00:00:10.000-00:00:20.000]", 27);
+        memcpy(b.data(), "[00:00:15.000-00:00:18.000]", 27);
+        // Splitters may deliver the nested picture first.
+        ASSERT_EQ(S_OK, sub.ParseSample(b.data(), static_cast<long>(b.size())));
+        ASSERT_EQ(S_OK, sub.ParseSample(a.data(), static_cast<long>(a.size())));
+
+        DWORD pixels[48] = {};
+        SubPicDesc spd = {};
+        spd.type = MSP_RGBA;
+        spd.w = 8;
+        spd.h = 6;
+        spd.pitch = 32;
+        spd.bits = reinterpret_cast<BYTE*>(pixels);
+        const REFERENCE_TIME second = 10000000;
+        const struct { int now, start, stop, right; } cases[] = {
+            {11, 10, 15, 2}, {16, 15, 18, 6}, {19, 18, 20, 2}
+        };
+        POSITION pos = sub.GetStartPosition(0, 25);
+        for (const auto& c : cases) {
+            ASSERT_NE(nullptr, pos);
+            EXPECT_EQ(pos, sub.GetStartPosition(c.now * second, 25));
+            EXPECT_EQ(c.start * second, sub.GetStart(pos, 25));
+            EXPECT_EQ(c.stop * second, sub.GetStop(pos, 25));
+            RECT box = {};
+            ASSERT_EQ(S_OK, sub.Render(spd, c.now * second, 25, box));
+            EXPECT_EQ(c.right, box.right);
+            pos = sub.GetNext(pos);
+        }
+        EXPECT_EQ(nullptr, pos);
+        EXPECT_EQ(nullptr, sub.GetStartPosition(21 * second, 25));
+        // A delay adjustment can move the requested time back without a seek.
+        EXPECT_NE(nullptr, sub.GetStartPosition(17 * second, 25));
+    }
+
     TEST_F(SubtitleInputContractTest, XsubPlaybackReleasesExpiredPicturesAndKeepsFutureOnes)
     {
         CXSUBSubtitle sub(&subtitleLock_, L"xsub", 0, {8, 6});
@@ -576,8 +615,33 @@ namespace
         ASSERT_EQ(S_OK, subtitle.Render(spd, 15000000, 25.0, box));
         EXPECT_EQ(0x00ff0000u, target[0]);
         EXPECT_EQ(0x0000ff00u, target[2]);
+        packet.resize(54); // The actual odd field and padding are missing.
         packet[39] = 4;
         EXPECT_EQ(E_INVALIDARG, subtitle.ParseSample(packet.data(), static_cast<long>(packet.size())));
+    }
+
+    TEST_F(SubtitleInputContractTest, XsubRecoversPackedRowsWithUnreliableHeaderFields)
+    {
+        for (int offset : {1, 3, 4, 99}) {
+            CXSUBSubtitle sub(&subtitleLock_, L"xsub", 0, {2, 4});
+            auto packet = MakeXsubPacket({1, 1, 2, 2, 1, 1, 3, 3}, 2, 4, 0, 0);
+            packet[35] = packet[37] = 0;
+            packet[39] = static_cast<BYTE>(offset);
+            if (offset == 4) packet.insert(packet.end(), {0x90, 0x00}); // Fails after one odd row.
+            ASSERT_EQ(S_OK, sub.ParseSample(packet.data(), static_cast<long>(packet.size())));
+            DWORD pixels[8] = {};
+            SubPicDesc spd = {};
+            spd.type = MSP_RGBA;
+            spd.w = 2;
+            spd.h = 4;
+            spd.pitch = 8;
+            spd.bits = reinterpret_cast<BYTE*>(pixels);
+            RECT box = {};
+            ASSERT_EQ(S_OK, sub.Render(spd, 15000000, 25, box));
+            EXPECT_EQ(0x00ff0000u, pixels[0]);
+            EXPECT_EQ(0x0000ff00u, pixels[2]);
+            EXPECT_EQ(0x000000ffu, pixels[6]);
+        }
     }
 
     TEST_F(SubtitleInputContractTest, XsubDecodesPaletteAlphaAndInterlacedRows)

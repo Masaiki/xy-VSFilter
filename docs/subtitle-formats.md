@@ -21,6 +21,12 @@ A UTF-8 track can supply the `WEBVTT` header in codec private data or in a first
 
 A single cue uses the sample interval when available. A fragment with multiple cues, or a timed cue without a sample interval, uses the timestamps in the text. Plain cue text requires sample timing. WebM blocks can include an ID line and a settings line before the text. The parser applies alignment and hides those fields. Empty fields still separate the header from dialogue, so text starting with `Note` remains visible. Without a settings line or an empty field separator, the first line remains visible even if it contains only digits.
 
+### XSUB playback
+
+Overlapping pictures are composited until each picture ends. A new start or stop invalidates the cached composition. Playback retains up to 60 seconds of expired pictures for subtitle delay adjustments. Seeking starts a new segment.
+
+A valid second-field offset can skip padding. If the offset is missing, out of bounds or the field fails to decode there, the decoder tries consecutive fields. The origin and dimensions determine the rectangle even when the redundant bottom-right coordinates disagree.
+
 ### DVD subpicture timing
 
 The SPU stop command takes priority over the sample end time. With neither a stop command nor a usable sample end, the picture stays visible until the next picture, a clear command or a segment change. A one-tick sample duration counts as a placeholder for raw DVD only. VobSub retains its zero-duration clear behavior.

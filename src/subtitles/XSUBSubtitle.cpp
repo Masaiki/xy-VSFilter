@@ -46,6 +46,7 @@ public:
     }
 
     void Align() { m_position = (m_position + 7) & ~size_t(7); }
+    size_t BytesRead() const { return m_position / 8; }
 
 private:
     const BYTE* m_data;
@@ -112,11 +113,6 @@ CXSUBSubtitle::CXSUBSubtitle(CCritSec* pLock, const CString& name, LCID lcid, SI
 {
 }
 
-CXSUBSubtitle::~CXSUBSubtitle()
-{
-    Reset();
-}
-
 STDMETHODIMP CXSUBSubtitle::NonDelegatingQueryInterface(REFIID riid, void** ppv)
 {
     CheckPointer(ppv, E_POINTER);
@@ -124,36 +120,55 @@ STDMETHODIMP CXSUBSubtitle::NonDelegatingQueryInterface(REFIID riid, void** ppv)
     return QI(IPersist) QI(ISubStream) QI(ISubPicProvider) __super::NonDelegatingQueryInterface(riid, ppv);
 }
 
+// Both renderers cache a frame for the reported interval. A picture starting
+// or ending changes the composition even when another picture remains active.
+POSITION CXSUBSubtitle::FindInterval(REFERENCE_TIME rt)
+{
+    POSITION last = nullptr;
+    bool active = false;
+    POSITION pos = m_changes.GetHeadPosition();
+    while (pos && m_changes.GetAt(pos).time <= rt) {
+        last = pos;
+        const auto& change = m_changes.GetNext(pos);
+        if (change.picture->stop > rt) active = true;
+    }
+    return active ? last : pos;
+}
+
 STDMETHODIMP_(POSITION) CXSUBSubtitle::GetStartPosition(REFERENCE_TIME rt, double)
 {
     CAutoLock lock(&m_csCritSec);
-    // A seek starts a new segment. Drop expired pictures as playback advances,
-    // even during gaps when the wrapper never calls Render.
-    while (!m_entries.IsEmpty() && m_entries.GetHead()->stop <= rt) {
-        delete m_entries.RemoveHead();
+    // Increasing subtitle delay can move the clock back without a new segment.
+    constexpr REFERENCE_TIME history = 60 * 10000000i64;
+    if (rt >= history) {
+        POSITION pos = m_changes.GetHeadPosition();
+        while (pos && m_changes.GetAt(pos).time <= rt - history) {
+            POSITION old = pos;
+            if (m_changes.GetNext(pos).picture->stop <= rt - history) m_changes.RemoveAt(old);
+        }
     }
-    return m_entries.GetHeadPosition();
+    return FindInterval(rt);
 }
 
 STDMETHODIMP_(POSITION) CXSUBSubtitle::GetNext(POSITION pos)
 {
     CAutoLock lock(&m_csCritSec);
-    if (pos) m_entries.GetNext(pos);
-    return pos;
+    return pos ? FindInterval(GetStop(pos, 0)) : nullptr;
 }
 
 STDMETHODIMP_(REFERENCE_TIME) CXSUBSubtitle::GetStart(POSITION pos, double)
 {
     CAutoLock lock(&m_csCritSec);
-    Entry* entry = pos ? m_entries.GetAt(pos) : NULL;
-    return entry ? entry->start : _I64_MIN;
+    return pos ? m_changes.GetAt(pos).time : _I64_MIN;
 }
 
 STDMETHODIMP_(REFERENCE_TIME) CXSUBSubtitle::GetStop(POSITION pos, double)
 {
     CAutoLock lock(&m_csCritSec);
-    Entry* entry = pos ? m_entries.GetAt(pos) : NULL;
-    return entry ? entry->stop : _I64_MIN;
+    if (!pos) return _I64_MIN;
+    const REFERENCE_TIME start = m_changes.GetAt(pos).time;
+    while (pos && m_changes.GetAt(pos).time == start) m_changes.GetNext(pos);
+    return pos ? m_changes.GetAt(pos).time : _I64_MIN;
 }
 
 STDMETHODIMP_(bool) CXSUBSubtitle::IsAnimated(POSITION)
@@ -169,10 +184,11 @@ STDMETHODIMP CXSUBSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double, R
 
     SetRectEmpty(&bbox);
     bool rendered = false;
-    POSITION pos = m_entries.GetHeadPosition();
+    POSITION pos = m_changes.GetHeadPosition();
     while (pos) {
-        Entry* entry = m_entries.GetNext(pos);
-        if (rt < entry->start) break;
+        const auto& change = m_changes.GetNext(pos);
+        if (rt < change.time) break;
+        const auto& entry = change.picture;
         if (rt >= entry->stop) continue;
 
         // Map shared edges, not individual run widths. Adjacent runs meet even
@@ -248,26 +264,25 @@ HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length)
     if (!data) return E_POINTER;
     if (length < static_cast<long>(XSUB_HEADER_SIZE) || data[0] != '[' || data[13] != '-' || data[26] != ']') return E_INVALIDARG;
 
-    CAutoPtr<Entry> entry(new Entry);
-    if (!ParsePacketTime(data + 1, entry->start) || !ParsePacketTime(data + 14, entry->stop)
-            || entry->stop <= entry->start) return E_INVALIDARG;
+    REFERENCE_TIME start, stop;
+    if (!ParsePacketTime(data + 1, start) || !ParsePacketTime(data + 14, stop) || stop <= start)
+        return E_INVALIDARG;
+
+    auto entry = std::make_shared<Entry>();
+    entry->stop = stop;
 
     entry->width = ReadLE16(data + 27);
     entry->height = ReadLE16(data + 29);
     entry->x = ReadLE16(data + 31);
     entry->y = ReadLE16(data + 33);
-    const int right = ReadLE16(data + 35);
-    const int bottom = ReadLE16(data + 37);
+    // Some encoders write inconsistent bottom-right coordinates. The origin
+    // and dimensions already specify the rectangle and bound the RLE decode.
     const size_t evenBytes = ReadLE16(data + 39);
-    // Some packets leave the offset unspecified and pack both fields consecutively.
-    const bool sequential = evenBytes == 0 || evenBytes == 0xffff;
     const size_t payloadLength = static_cast<size_t>(length) - XSUB_HEADER_SIZE;
     if (m_size.cx <= 0 || m_size.cy <= 0 || entry->width <= 0 || entry->height <= 0
             || entry->width > m_size.cx - entry->x || entry->height > m_size.cy - entry->y
-            || right != entry->x + entry->width - 1 || bottom != entry->y + entry->height - 1
-            || payloadLength < static_cast<size_t>(entry->height) || payloadLength > SIZE_MAX / 8
-            || (!sequential && (evenBytes > payloadLength || evenBytes < (entry->height + 1u) / 2
-                || payloadLength - evenBytes < entry->height / 2u))) return E_INVALIDARG;
+            || payloadLength < static_cast<size_t>(entry->height) || payloadLength > SIZE_MAX / 8)
+        return E_INVALIDARG;
 
     DWORD palette[4] = {0xff000000, 0x00000000, 0x00000000, 0x00000000};
     for (int i = 1; i < 4; ++i) {
@@ -281,26 +296,33 @@ HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length)
     const int evenRows = (entry->height + 1) / 2;
     const int oddRows = entry->height / 2;
     const BYTE* payload = data + XSUB_HEADER_SIZE;
-    BitReader bits(payload, sequential ? payloadLength : evenBytes);
+    BitReader bits(payload, payloadLength);
     if (!DecodeField(bits, 0, evenRows, entry->width, emit)) return E_INVALIDARG;
-    if (!sequential) bits = BitReader(payload + evenBytes, payloadLength - evenBytes);
-    if (!DecodeField(bits, 1, oddRows, entry->width, emit)) return E_INVALIDARG;
 
-    POSITION pos = m_entries.GetTailPosition();
-    while (pos && m_entries.GetAt(pos)->start > entry->start) m_entries.GetPrev(pos);
-    if (pos) m_entries.InsertAfter(pos, entry.Detach());
-    else m_entries.AddHead(entry.Detach());
+    // A declared offset can skip padding, but some muxers leave a bogus value.
+    // Keep the byte-aligned reader as the fallback for tightly packed fields.
+    bool oddDecoded = false;
+    if (evenBytes > bits.BytesRead() && evenBytes != 0xffff && evenBytes < payloadLength) {
+        const size_t evenRuns = entry->runs.size();
+        BitReader odd(payload + evenBytes, payloadLength - evenBytes);
+        oddDecoded = DecodeField(odd, 1, oddRows, entry->width, emit);
+        if (!oddDecoded) entry->runs.resize(evenRuns);
+    }
+    if (!oddDecoded && !DecodeField(bits, 1, oddRows, entry->width, emit)) return E_INVALIDARG;
+
+    for (const auto time : {start, stop}) {
+        POSITION pos = m_changes.GetTailPosition();
+        while (pos && m_changes.GetAt(pos).time > time) m_changes.GetPrev(pos);
+        const Change change = {time, entry};
+        if (pos) m_changes.InsertAfter(pos, change);
+        else m_changes.AddHead(change);
+    }
     return S_OK;
 }
 
 HRESULT CXSUBSubtitle::NewSegment(REFERENCE_TIME, REFERENCE_TIME, double)
 {
-    Reset();
-    return S_OK;
-}
-
-void CXSUBSubtitle::Reset()
-{
     CAutoLock lock(&m_csCritSec);
-    while (!m_entries.IsEmpty()) delete m_entries.RemoveHead();
+    m_changes.RemoveAll();
+    return S_OK;
 }

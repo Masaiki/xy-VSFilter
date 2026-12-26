@@ -8,6 +8,7 @@
 
 #include "../subpic/SubPicProviderImpl.h"
 
+#include <memory>
 #include <vector>
 
 class __declspec(uuid("86551353-62BE-4513-B14D-B5882A73823E"))
@@ -15,7 +16,6 @@ class __declspec(uuid("86551353-62BE-4513-B14D-B5882A73823E"))
 {
 public:
     CXSUBSubtitle(CCritSec* pLock, const CString& name, LCID lcid, SIZE size);
-    virtual ~CXSUBSubtitle();
 
     DECLARE_IUNKNOWN
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
@@ -38,7 +38,6 @@ public:
 
     HRESULT ParseSample(const BYTE* data, long length);
     HRESULT NewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate);
-    void Reset();
 
 private:
     // Keep runs until rendering. A segment can contain thousands of sparse bitmaps.
@@ -50,7 +49,6 @@ private:
 
     struct Entry
     {
-        REFERENCE_TIME start = 0;
         REFERENCE_TIME stop = 0;
         int x = 0;
         int y = 0;
@@ -59,9 +57,17 @@ private:
         std::vector<Run> runs;
     };
 
+    // The start and stop markers share the same decoded runs.
+    struct Change
+    {
+        REFERENCE_TIME time;
+        std::shared_ptr<const Entry> picture;
+    };
+    POSITION FindInterval(REFERENCE_TIME rt);
+
     CString m_name;
     LCID m_lcid;
     SIZE m_size;
-    CAtlList<Entry*> m_entries;
+    CAtlList<Change> m_changes;
     CCritSec m_csCritSec;
 };
