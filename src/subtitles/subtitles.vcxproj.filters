@@ -48,6 +48,9 @@
     <ClCompile Include="SubtitleInputPin.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SubtitleTextFormats.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="USFSubtitles.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -58,6 +61,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="VobSubImage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="XSUBSubtitle.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="xy_malloc.cpp">
@@ -152,6 +158,9 @@
     <ClInclude Include="SubtitleInputPin.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SubtitleTextFormats.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TextFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -165,6 +174,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="VobSubImage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="XSUBSubtitle.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="flyweight_base_types.h">

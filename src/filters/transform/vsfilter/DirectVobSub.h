@@ -33,6 +33,8 @@ class CSubtitleInputPin;
 class CRenderedTextSubtitle;
 class CVobSubSettings;
 
+CString LoadSubtitleExtensions(bool compatible = true);
+
 class DirectVobSubImpl : public IDirectVobSub2, public XyOptionsImpl, public IFilterVersion
 {
 public:

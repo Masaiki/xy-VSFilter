@@ -73,8 +73,7 @@ XySubFilterAutoLoader::XySubFilterAutoLoader( LPUNKNOWN punk, HRESULT* phr
     m_load_external = !!theApp.GetProfileInt(   ResStr(IDS_R_GENERAL), ResStr(IDS_RG_EXTERNALLOAD ), 1);
     m_load_web      = !!theApp.GetProfileInt(   ResStr(IDS_R_GENERAL), ResStr(IDS_RG_WEBLOAD      ), 0);
     m_load_embedded = !!theApp.GetProfileInt(   ResStr(IDS_R_GENERAL), ResStr(IDS_RG_EMBEDDEDLOAD ), 1);
-    m_load_exts  =   theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST),
-        _T("ass;ssa;srt;idx;sup;txt;usf;xss;ssf;smi;psb;rt;sub"));
+    m_load_exts  =   LoadSubtitleExtensions();
 
     m_loaded = false;
 
@@ -178,7 +177,7 @@ bool XySubFilterAutoLoader::ShouldWeAutoLoad(IFilterGraph* pGraph)
         {
             BeginEnumMediaTypes(pPin, pEM, pmt)
             {
-                if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle)
+                if (IsSubtitleMediaType(*pmt))
                 {
                     XY_LOG_TRACE("Found subtitle pin on filter "<<CStringFromGUID(GetCLSID(pBF)).GetString());
                     have_subtitle_pin = true;
@@ -244,7 +243,7 @@ HRESULT XySubFilterAutoLoader::CheckInput( const CMediaType * mt )
     {
         m_loaded = true;
 #if ENABLE_XY_LOG_TRACE_GRAPH
-        if (mt->majortype==MEDIATYPE_Video)
+        if (mt->majortype==MEDIATYPE_Video && !IsSubtitleMediaType(*mt))
         {
             XY_LOG_TRACE("Connecting Video Pin");
         }
@@ -252,7 +251,7 @@ HRESULT XySubFilterAutoLoader::CheckInput( const CMediaType * mt )
         {
             XY_LOG_TRACE("Connecting Audio Pin");
         }
-        else if (mt->majortype==MEDIATYPE_Subtitle || mt->majortype==MEDIATYPE_Text)
+        else if (IsSubtitleMediaType(*mt))
         {
             XY_LOG_TRACE("Connecting Subtitle Pin");
         }
@@ -263,8 +262,7 @@ HRESULT XySubFilterAutoLoader::CheckInput( const CMediaType * mt )
 #endif
         if (m_load_level==CDirectVobSub::LOADLEVEL_ALWAYS
             || mt->majortype==MEDIATYPE_Audio
-            || mt->majortype==MEDIATYPE_Subtitle
-            || mt->majortype==MEDIATYPE_Text)//maybe it is better to check if video renderer exists
+            || IsSubtitleMediaType(*mt))//maybe it is better to check if video renderer exists
         {
             bool found_consumer = false;
             bool found_vsfilter = false;
@@ -325,7 +323,7 @@ HRESULT XySubFilterAutoLoader::CheckInput( const CMediaType * mt )
                     XY_LOG_ERROR("Failed to AddFilter. "<<XY_LOG_VAR_2_STR(xy_sub_filter)<<XY_LOG_VAR_2_STR(hr));
                     return E_FAIL;
                 }
-                if (mt->majortype==MEDIATYPE_Subtitle || mt->majortype==MEDIATYPE_Text)
+                if (IsSubtitleMediaType(*mt))
                 {
                     hr = CComQIPtr<IGraphConfig>(m_pGraph)->AddFilterToCache(filter);
                     if (FAILED(hr))

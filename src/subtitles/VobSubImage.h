@@ -46,13 +46,15 @@ private:
     RGBQUAD* lpTemp2;
 
     size_t nOffset[2];
-    bool fCustomPal;
-    int tridx;
+    bool hasContrast;
+    RGBQUAD colors[4];
     RGBQUAD* orgpal /*[16]*/, * cuspal /*[4]*/;
 
     bool Alloc(int w, int h);
     void Free();
 
+    bool ValidLayout(size_t dataSize) const;
+    bool ProcessRle(const BYTE* data, size_t dataSize, bool validateOnly);
     void DrawPixels(CPoint p, int length, size_t colorId);
     void TrimSubImage();
 
@@ -76,12 +78,12 @@ public:
 
     void Invalidate() { iLang = iIdx = -1; }
 
-    bool GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t = INT_MAX);
+    bool GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t = INT_MAX, bool strictDvd = false);
     bool Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int t,
                 bool fCustomPal,
                 int tridx,
                 RGBQUAD* orgpal /*[16]*/, RGBQUAD* cuspal /*[4]*/,
-                bool fTrim);
+                bool fTrim, bool dvdFallback = false);
 
 private:
     CAutoPtrList<COutline>* GetOutlineList(CPoint& topleft);

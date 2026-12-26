@@ -81,11 +81,13 @@
     <ClCompile Include="STS.cpp" />
     <ClCompile Include="subpixel_position_controler.cpp" />
     <ClCompile Include="SubtitleInputPin.cpp" />
+    <ClCompile Include="SubtitleTextFormats.cpp" />
     <ClCompile Include="TextFile.cpp" />
     <ClCompile Include="USFSubtitles.cpp" />
     <ClCompile Include="VobSubFile.cpp" />
     <ClCompile Include="VobSubFileRipper.cpp" />
     <ClCompile Include="VobSubImage.cpp" />
+    <ClCompile Include="XSUBSubtitle.cpp" />
     <ClCompile Include="xy_clipper_paint_machine.cpp" />
     <ClCompile Include="xy_bitmap.cpp" />
     <ClCompile Include="xy_filter.cpp" />
@@ -126,6 +128,7 @@
     <ClInclude Include="STS.h" />
     <ClInclude Include="subpixel_position_controler.h" />
     <ClInclude Include="SubtitleInputPin.h" />
+    <ClInclude Include="SubtitleTextFormats.h" />
     <ClInclude Include="SubtitleRenderBackend.h" />
     <ClInclude Include="TextRendererMode.h" />
     <ClInclude Include="VsFilterCompatibility.h" />
@@ -134,6 +137,7 @@
     <ClInclude Include="VobSubFile.h" />
     <ClInclude Include="VobSubFileRipper.h" />
     <ClInclude Include="VobSubImage.h" />
+    <ClInclude Include="XSUBSubtitle.h" />
     <ClInclude Include="xy_circular_array_queue.h" />
     <ClInclude Include="xy_clipper_paint_machine.h" />
     <ClInclude Include="xy_bitmap.h" />

@@ -3,6 +3,7 @@
 #include "SubtitleInputPin2.h"
 #include "../../../subtitles/hdmv_subtitle_provider.h"
 #include "moreuuids.h"
+
 //
 // CHdmvInputPinHepler
 //
@@ -72,24 +73,10 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) SubtitleInputPin2::CreateHelper( const C
     if (IsHdmvSub(&mt)) 
     {
         XY_LOG_INFO("Create CHdmvInputPinHepler2");
-        SUBTITLEINFO* psi = (SUBTITLEINFO*)mt.pbFormat;
-        DWORD			dwOffset	= 0;
-        CString			name;
-        LCID			lcid = 0;
-
-        if (psi != NULL) {
-            dwOffset = psi->dwOffset;
-
-            name = ISO6392ToLanguage(psi->IsoLang);
-            lcid = ISO6392ToLcid(psi->IsoLang);
-
-            if(wcslen(psi->TrackName) > 0) {
-                name += (!name.IsEmpty() ? _T(", ") : _T("")) + CString(psi->TrackName);
-            }
-            if(name.IsEmpty()) {
-                name = _T("Unknown");
-            }
-        }
+        CString name;
+        LCID lcid;
+        DWORD offset;
+        if (!ReadSubtitleInfo(mt, name, lcid, offset)) return nullptr;
 
         HdmvSubtitleProvider *hdmv_sub = DEBUG_NEW HdmvSubtitleProvider(m_pSubLock,
             (mt.subtype == MEDIASUBTYPE_DVB_SUBTITLES) ? ST_DVB : ST_HDMV, name, lcid);

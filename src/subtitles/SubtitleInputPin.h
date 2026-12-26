@@ -73,7 +73,8 @@ protected:
     virtual void InvalidateSubtitle(REFERENCE_TIME rtStart, ISubStream* pSubStream) = 0;
 
     STDMETHOD_(CSubtitleInputPinHelper*, CreateHelper) ( const CMediaType& mt, IPin* pReceivePin );
-    bool IsHdmvSub(const CMediaType* pmt);
+    static bool IsHdmvSub(const CMediaType* pmt);
+    static bool ReadSubtitleInfo(const CMediaType& mt, CString& name, LCID& lcid, DWORD& offset);
 public:
     CSubtitleInputPin(CBaseFilter* pFilter, CCritSec* pLock, CCritSec* pSubLock, HRESULT* phr);
 

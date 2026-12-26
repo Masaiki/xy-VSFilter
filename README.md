@@ -19,7 +19,8 @@ and include the classic VSFilter renderer with optional **VSFilterMod** support.
   [enlarge dialogue without scaling signs](docs/configuration.md#enlarge-dialogue-without-scaling-signs).
 - Play scripts with VSFilterMod gradients, PNG fills and animated transforms
   using the built-in classic renderer.
-- Load ASS, SSA, SRT, PGS, VobSub, DVB and other subtitle formats.
+- Load ASS, SSA, SRT, WebVTT, LRC, TTML, PGS, VobSub, DVB, XSUB and DVD subpictures.
+  See [subtitle formats](docs/subtitle-formats.md) for file and embedded stream support.
 - Keep [high-bit-depth video](docs/configuration.md#keep-high-bit-depth-video-in-directvobsub)
   in DirectVobSub when the decoder and video renderer support the same format.
 - Use the **Logs** tab to see which fonts libass selected during playback.

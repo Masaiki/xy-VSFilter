@@ -29,8 +29,7 @@ CVobSubImage::CVobSubImage()
     : org(CSize(0, 0))
     , lpTemp1(nullptr)
     , lpTemp2(nullptr)
-    , fCustomPal(false)
-    , tridx(0)
+    , hasContrast(false)
     , orgpal(nullptr)
     , cuspal(nullptr)
     , iLang(-1)
@@ -97,18 +96,35 @@ bool CVobSubImage::Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int 
                           bool fCustomPal,
                           int tridx,
                           RGBQUAD* orgpal /*[16]*/, RGBQUAD* cuspal /*[4]*/,
-                          bool fTrim)
+                          bool fTrim, bool dvdFallback)
 {
     Invalidate();
     if (!GetPacketInfo(lpData, packetSize, dataSize, t) || !Alloc(rect.Width(), rect.Height())) {
         return false;
     }
 
-    this->fCustomPal = fCustomPal;
     this->orgpal = orgpal;
-    this->tridx = tridx;
     this->cuspal = cuspal;
+    for (int i = 0; i < 4; ++i) {
+        colors[i] = fCustomPal ? cuspal[i] : orgpal[pal[i].pal];
+        // A missing IFO only loses RGB. Explicit IDX custom colors, unlike
+        // the DVD fallback, also override the packet's contrast values.
+        if (!fCustomPal || (dvdFallback && hasContrast)) {
+            colors[i].rgbReserved = pal[i].tr * 17;
+        }
+    }
 
+    if (!ProcessRle(lpData, dataSize, false)) return false;
+
+    if (fTrim) {
+        TrimSubImage();
+    }
+
+    return true;
+}
+
+bool CVobSubImage::ProcessRle(const BYTE* lpData, size_t dataSize, bool validateOnly)
+{
     size_t nibble[] = { nOffset[0] * 2, nOffset[1] * 2 };
     const size_t end[] = { nOffset[1] * 2, dataSize * 2 };
     for (int row = 0; row < rect.Height(); row++) {
@@ -131,23 +147,28 @@ bool CVobSubImage::Decode(BYTE* lpData, size_t packetSize, size_t dataSize, int 
                 }
             }
             int length = code >> 2;
+            if (validateOnly && length > rect.right - column) return false;
             if (!length || length > rect.right - column) {
                 length = rect.right - column;
             }
-            DrawPixels(CPoint(column, rect.top + row), length, code & 3);
+            if (!validateOnly) DrawPixels(CPoint(column, rect.top + row), length, code & 3);
             column += length;
         }
+        // Padding after the last pixel of a row or field carries no image data.
         offset += offset & 1;
     }
-
-    if (fTrim) {
-        TrimSubImage();
-    }
-
     return true;
 }
 
-bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t /*= INT_MAX*/)
+bool CVobSubImage::ValidLayout(size_t dataSize) const
+{
+    return !rect.IsRectEmpty() && nOffset[0] >= 4 && nOffset[0] < nOffset[1]
+        && nOffset[1] <= dataSize && (rect.Height() == 1 || nOffset[1] < dataSize);
+}
+
+// Raw DVD packets need complete framing and RLE validation before queuing.
+// Keep the existing tolerant decoding of container-provided VobSub packets.
+bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t dataSize, int t, bool strictDvd)
 {
     if (dataSize < 4 || dataSize >= packetSize) {
         return false;
@@ -159,6 +180,8 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
     displayOffset = 0;
     stopOffset = -1;
     bool started = false;
+    bool displaying = false;
+    bool validated = false;
     WORD pal = 0, tr = 0;
     WORD nPal = 0, nTr = 0;
 
@@ -190,6 +213,7 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
             switch (command) {
                 case 0x00: // forced start displaying
                 case 0x01: // start displaying
+                    displaying = true;
                     if (!started) {
                         displayOffset = tCurrent;
                         fForced = command == 0x00;
@@ -197,6 +221,7 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     }
                     break;
                 case 0x02: // stop displaying
+                    displaying = false;
                     stopOffset = tCurrent;
                     break;
                 case 0x03:
@@ -210,6 +235,7 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     nTr++;
                     break;
                 case 0x05:
+                    validated = false;
                     rect = CRect((lpData[i] << 4) + (lpData[i + 1] >> 4),
                                  (lpData[i + 3] << 4) + (lpData[i + 4] >> 4),
                                  ((lpData[i + 1] & 0x0f) << 8) + lpData[i + 2] + 1,
@@ -217,16 +243,35 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     i += 6;
                     break;
                 case 0x06:
+                    validated = false;
                     nOffset[0] = (lpData[i] << 8) + lpData[i + 1];
                     i += 2;
                     nOffset[1] = (lpData[i] << 8) + lpData[i + 1];
                     i += 2;
                     break;
-                case 0xff:
+                case 0x07: { // CHG_COLCON includes the size word in its parameter length.
+                    const size_t remaining = end - i;
+                    const size_t length = remaining >= 2 ? (lpData[i] << 8) | lpData[i + 1] : 0;
+                    // Leave room for the terminator. VobSub can keep the layout
+                    // decoded so far and resume at the next control block.
+                    if (length < 2 || length >= remaining) {
+                        if (strictDvd) return false;
+                        finished = true;
+                        break;
+                    }
+                    // Keep the global palette until regional color changes are supported.
+                    i += length;
+                    break;
+                }
                 default:
+                    if (strictDvd && command != 0xff) return false;
                     finished = true;
                     break;
             }
+        }
+        if (strictDvd && displaying && !validated) {
+            if (!ValidLayout(dataSize) || !ProcessRle(lpData, dataSize, true)) return false;
+            validated = true;
         }
         if (next == block) {
             break;
@@ -234,10 +279,13 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
         block = next;
     }
 
-    if (rect.IsRectEmpty() || nOffset[0] < 4 || nOffset[0] >= nOffset[1]
-            || nOffset[1] > dataSize || (rect.Height() > 1 && nOffset[1] == dataSize)) {
-        return false;
+    if (strictDvd && dataSize == 4 && !started && stopOffset >= 0) {
+        // A standalone STOP closes the previous picture without supplying a bitmap.
+        displayOffset = stopOffset;
+        return true;
     }
+    if (!ValidLayout(dataSize) || (strictDvd && !validated)) return false;
+    hasContrast = nTr != 0;
     for (size_t i = 0; i < 4; i++) {
         this->pal[i].pal = (pal >> (i << 2)) & 0xf;
         this->pal[i].tr = (tr >> (i << 2)) & 0xf;
@@ -266,15 +314,7 @@ void CVobSubImage::DrawPixels(CPoint p, int length, size_t colorId)
 
     RGBQUAD* ptr = &lpPixels[rect.Width() * (p.y - rect.top) + (p.x - rect.left)];
 
-    RGBQUAD c;
-
-    if (!fCustomPal) {
-        c = orgpal[pal[colorId].pal];
-        c.rgbReserved = (pal[colorId].tr << 4) | pal[colorId].tr;
-    } else {
-        c = cuspal[colorId];
-    }
-
+    const RGBQUAD c = colors[colorId];
     while (length-- > 0) {
         *ptr++ = c;
     }

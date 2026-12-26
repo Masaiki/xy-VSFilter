@@ -29,6 +29,14 @@
 
 using namespace DirectVobSubXyOptions;
 
+CString LoadSubtitleExtensions(bool compatible)
+{
+    const CString defaults = MigrateSubtitleLoadExtList(CString(), true);
+    if (!compatible) return defaults;
+    const CString value = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), defaults);
+    return MigrateSubtitleLoadExtList(value, false);
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 DirectVobSubImpl::DirectVobSubImpl(const Option *options, CCritSec * pLock)
@@ -834,7 +842,7 @@ bool DirectVobSubImpl::IsSubtitleOutputPin(IPin* pPin)
     bool is_subtitle = false;
     BeginEnumMediaTypes(pPin, pEM, pmt)
     {
-        if (pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle) {
+        if (IsSubtitleMediaType(*pmt)) {
             is_subtitle = true;
             break;
         }
@@ -1377,9 +1385,7 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_ZoomRect.left = m_ZoomRect.top = 0;
     m_ZoomRect.right = m_ZoomRect.bottom = 1;
 
-    //fix me: CStringw = CString
-    m_xy_str_opt[STRING_LOAD_EXT_LIST] = 
-        GetCompatibleProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), _T("ass;ssa;srt;idx;sup;txt;usf;xss;ssf;smi;psb;rt;sub"));
+    m_xy_str_opt[STRING_LOAD_EXT_LIST] = LoadSubtitleExtensions(is_compatible());
 
     CString str_pgs_yuv_setting = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), _T("GUESS.GUESS"));
     if (str_pgs_yuv_setting.Left(2).CompareNoCase(_T("TV"))==0)
@@ -1741,9 +1747,7 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
     m_ZoomRect.left = m_ZoomRect.top = 0;
     m_ZoomRect.right = m_ZoomRect.bottom = 1;
 
-    //fix me: CStringw = CString
-    m_xy_str_opt[STRING_LOAD_EXT_LIST] = 
-        GetCompatibleProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), _T("ass;ssa;srt;idx;sup;txt;usf;xss;ssf;smi;psb;rt;sub"));
+    m_xy_str_opt[STRING_LOAD_EXT_LIST] = LoadSubtitleExtensions(is_compatible());
 
     CString str_pgs_yuv_setting = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), _T("GUESS.GUESS"));
     if (str_pgs_yuv_setting.Left(2).CompareNoCase(_T("TV"))==0)
