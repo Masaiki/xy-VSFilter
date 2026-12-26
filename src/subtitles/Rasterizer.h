@@ -261,15 +261,6 @@ public:
         int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder, 
         CRect *outputDirtyRect);
 
-    // Keep the native 6-bit coverage used by VSFilterMod's gradient/image
-    // kernels.  CompositeAlphaMask intentionally expands coverage to 8-bit
-    // for the legacy packed-pixel path, which introduces an extra rounding
-    // step when several MOD layers overlap.
-    static SharedPtrByte CompositeModAlphaMask(const SharedPtrOverlay& overlay,
-        const CRect& clipRect, const GrayImage2* alpha_mask,
-        int xsub, int ysub, bool fBody, bool fBorder,
-        CRect *outputDirtyRect);
-
     static void Draw(XyBitmap* bitmap, 
         SharedPtrOverlay overlay, 
         const CRect& clipRect, 

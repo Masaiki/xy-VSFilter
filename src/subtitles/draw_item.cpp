@@ -89,28 +89,24 @@ CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const 
 CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     const CRectCoor2& clip_rect)
 {
-    CRect result;
     SharedPtrGrayImage2 alpha_mask;
     draw_item.clipper->Paint(&alpha_mask);
 
-    ASSERT(draw_item.overlay_paint_machine);
     const auto& overlay = draw_item.overlay_paint_machine->Paint();
-
-    const SharedPtrByte& coverage = Rasterizer::CompositeModAlphaMask(
-        overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
-        draw_item.xsub, draw_item.ysub,
-        draw_item.fBody, draw_item.fBorder, &result);
-    if (!coverage || result.IsRectEmpty() || !bitmap) {
-        return result;
-    }
+    if (!overlay || (!draw_item.fBody && !draw_item.fBorder) || (draw_item.fBorder && !overlay->mBorder))
+        return CRect(0, 0, 0, 0);
 
     const int overlay_x = (draw_item.xsub + overlay->mOffsetX + 4) >> 3;
     const int overlay_y = (draw_item.ysub + overlay->mOffsetY + 4) >> 3;
+    CRect result = draw_item.clip_rect & clip_rect;
+    result &= CRect(overlay_x, overlay_y, overlay_x + overlay->mOverlayWidth, overlay_y + overlay->mOverlayHeight);
+    if (alpha_mask) result &= CRect(alpha_mask->left_top, alpha_mask->size);
+    if (result.IsRectEmpty() || !bitmap) return result;
     const int xo = result.left - overlay_x;
     const int yo = result.top - overlay_y;
     const int width = result.Width();
     const int height = result.Height();
-    const BYTE* source = coverage.get() + overlay->mOverlayPitch * yo + xo;
+    const BYTE* coverage = draw_item.fBorder ? overlay->mBorder.get() : overlay->mBody.get();
     const bool single_layer = draw_item.switchpts[1] == 0xffffffff;
     const int switch_x = static_cast<int>(draw_item.switchpts[3]);
     const int subpixel_x = draw_item.xsub & 7;
@@ -142,13 +138,25 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     for (int row = 0; row < height; ++row) {
         const int offset = (result.top - bitmap->y + row) * bitmap->pitch;
         const int paint_y = height - row - 1 + mod_y_offset;
+        const int src = (yo + row) * overlay->mOverlayPitch + xo;
+        const BYTE* mask = alpha_mask && alpha_mask->data
+            ? alpha_mask->data.get() + (result.top + row - alpha_mask->left_top.y) * alpha_mask->pitch
+                + (result.left - alpha_mask->left_top.x)
+            : nullptr;
         for (int column = 0; column < width; ++column) {
+            int shape = coverage[src + column];
+            if (!draw_item.fBody) shape -= overlay->mBody.get()[src + column];
+            if (shape <= 0) continue;
+
             const int paint_x = result.left - mod_overlay_x + column;
             const int layer = single_layer || paint_x < switch_x ? 0 : 1;
             const DWORD color = draw_item.mod_paint_source->GetColor(
                 layer, paint_x, paint_y, mod_gradient_width, mod_gradient_height,
                 subpixel_x, subpixel_y, image_clip_diff);
-            const BYTE alpha = static_cast<BYTE>((source[column] * (color >> 24) + 32) >> 6);
+            // Both coverages are in [0, 64]. Round once after applying paint
+            // opacity, without allocating an intermediate mask per band.
+            const int clip = mask ? mask[column] : 64;
+            const BYTE alpha = static_cast<BYTE>((shape * clip * (color >> 24) + 2048) >> 12);
             if (planar) {
                 const int pos = offset + left + column;
                 SubtitleBlend::PlanarPixel(bitmap->plans[0] + pos, bitmap->plans[1] + pos,
@@ -159,7 +167,6 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
                 else SubtitleBlend::PackedPixel(dst, color, alpha);
             }
         }
-        source += overlay->mOverlayPitch;
     }
     return result;
 }
@@ -395,40 +402,18 @@ CComPtr<XySubRenderFrame> CompositeDrawItem::Draw(CompositeDrawItemListList& com
     return frame;
 }
 
-void CompositeDrawItem::DrawDirect(SubPicDesc& target,
+void CompositeDrawItem::DrawDirect(XyBitmap& target,
     CompositeDrawItemListList& compDrawItemListList)
 {
-    if (!target.bits || target.bpp != 32 || target.w <= 0 || target.h <= 0) {
-        return;
-    }
-
     CAtlArray<GroupedDrawItems> grouped_draw_items;
     BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, false);
-
-    // Draw into the caller's RGB32 surface.  The normal frame path first
-    // renders onto an opaque-black premultiplied bitmap and then performs a
-    // second rounded blend in AlphaBltPack; VSFilterMod's CSRI path blends
-    // directly into the supplied BGR surface.  Keeping the destination here
-    // makes the MOD path use the same per-pixel operation and avoids losing
-    // low-alpha tails in the second blend.
-    XyBitmap direct;
-    direct.type = XyBitmap::MOD_RGB32;
-    direct.x = 0;
-    direct.y = 0;
-    direct.w = target.w;
-    direct.h = target.h;
-    direct.pitch = target.pitch;
-    direct.bpp = target.bpp;
-    direct.bits = target.bits;
-    direct.plans[0] = target.bits;
-
-    for (unsigned i = 0; i < grouped_draw_items.GetCount(); ++i) {
-        grouped_draw_items[i].DrawDirect(&direct);
-    }
-
-    // XyBitmap owns its allocation by default; this wrapper points into the
-    // caller-owned CSRI frame and must not release it in its destructor.
-    direct.bits = NULL;
+    // Each group owns a disjoint region of the host frame. Resolve lazy
+    // masks before any of the workers read a shared draw item.
+    for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i)
+        grouped_draw_items[i].PrepareMasks();
+    RunDrawTasks(grouped_draw_items.GetCount(), [&](size_t i) {
+        grouped_draw_items[i].Draw(&target);
+    });
 }
 
 namespace
@@ -543,8 +528,9 @@ namespace
 
         static bool Render(GroupedDrawItems& group, XyBitmap* target)
         {
-            if (group.draw_item_list.GetCount() < 256 || target->h < 32) return false;
-            const unsigned count = (std::min<unsigned>)(DrawWorkerLimit(), target->h / 16);
+            const int height = group.clip_rect.Height();
+            if (group.draw_item_list.GetCount() < 256 || height < 32) return false;
+            const unsigned count = (std::min<unsigned>)(DrawWorkerLimit(), height / 16);
             if (count < 2) return false;
 
             std::vector<Band> bands(count);
@@ -554,7 +540,7 @@ namespace
                 band.rect = group.clip_rect;
                 band.rect.top = top;
                 if (i + 1 < count)
-                    band.rect.bottom = (target->y + target->h * (i + 1) / count) & ~1;
+                    band.rect.bottom = (group.clip_rect.top + height * (i + 1) / count) & ~1;
                 top = band.rect.bottom;
             }
             POSITION pos = group.draw_item_list.GetHeadPosition();
@@ -587,17 +573,16 @@ void GroupedDrawItems::PrepareMasks()
     }
 }
 
+void GroupedDrawItems::Draw(XyBitmap* bitmap)
+{
+    if (DrawBands::Render(*this, bitmap)) return;
+    for (POSITION pos = draw_item_list.GetHeadPosition(); pos; )
+        DrawItem::Draw(bitmap, *draw_item_list.GetNext(pos), clip_rect);
+}
+
 void GroupedDrawItems::Render(XyBitmap* tmp, XyColorSpace color_space)
 {
-    if (!DrawBands::Render(*this, tmp))
-    {
-        POSITION pos = draw_item_list.GetHeadPosition();
-        while(pos)
-        {
-            DrawItem& item = *draw_item_list.GetNext(pos);
-            DrawItem::Draw(tmp, item, clip_rect);
-        }
-    }
+    Draw(tmp);
     tmp->FinishInvertedAlpha(color_space);
 #ifdef XY_DBG_SHOW_BITMAP_BOX_IN_COLOR
     if (color_space==XY_CS_ARGB_F||color_space==XY_CS_ARGB)//not support plannar format yet
@@ -624,18 +609,6 @@ void GroupedDrawItems::Render(XyBitmap* tmp, XyColorSpace color_space)
 
     }
 #endif
-}
-
-void GroupedDrawItems::DrawDirect(XyBitmap* bitmap)
-{
-    if (!bitmap) {
-        return;
-    }
-    POSITION pos = draw_item_list.GetHeadPosition();
-    while (pos) {
-        DrawItem& item = *draw_item_list.GetNext(pos);
-        DrawItem::Draw(bitmap, item, clip_rect);
-    }
 }
 
 size_t GroupedDrawItems::GetBitmapId(const XySubRenderFrameConfig& config)

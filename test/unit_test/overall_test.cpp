@@ -279,6 +279,59 @@ TEST(OverallTest, ModSplineRoundsControlPointsAndEndpointsLikeReference)
     check("m 0.859375 8.484375 s 1.703125 0.15625 7.828125 4.5625 7.296875 10 c", 46, 44, 199, 201);
 }
 
+TEST(OverallTest, ModClippedGradientRoundsCoverageOnce)
+{
+    // Both the path and the vector clip partially cover the same edge pixels.
+    const auto pixels = RenderDrawing("\\pos(100,100)\\clip(m 95 95 l 235 170 105 175)"
+        "\\1vc(FF,FF,FF,FF)\\1a&H60&", "m 0 0 l 150 60 0 90", 1, {}, "vsfilter_textsub_mod");
+    EXPECT_EQ(187, pixels[(106 * 640 + 115) * 4 + 2]);
+    EXPECT_EQ(129, pixels[(107 * 640 + 119) * 4 + 2]);
+}
+
+TEST(OverallTest, ModDenseDrawingPreservesLayerOrderAndDirectBlending)
+{
+    auto* renderer = csri_renderer_byname((string("vsfilter_textsub_mod") + suffix).c_str(), nullptr);
+    ASSERT_NE(nullptr, renderer);
+    string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    auto add = [&](const string& tags) {
+        script += "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an7\\p1\\bord0\\shad0" +
+            tags + "}m 0 0 l 12 0 12 12 0 12\n";
+    };
+    for (int i = 0; i < 511; ++i) {
+        if (i == 255) add("\\pos(120,110)\\1vc(FF,FF00,FF0000,FFFFFF)");
+        add("\\pos(" + to_string(30 + i % 32 * 8) + "," + to_string(50 + i / 32 * 8) + ")"
+            "\\alpha&H80&\\blur0.33" + (i % 2 ? "\\1c&HFF&" : "\\1c&HFF00&"));
+    }
+    auto render = [&] { return RenderSample(csri_open_mem(renderer, script.data(), script.size(), nullptr)); };
+    const auto ordinary = render();
+    // Cross the 512-polygon threshold without adding visible pixels.
+    add("\\pos(700,400)");
+    EXPECT_EQ(ordinary, render());
+}
+
+TEST(OverallTest, ModDirectBandsMatchSerialGradientsAtOffsetPositions)
+{
+    auto* renderer = csri_renderer_byname((string("vsfilter_textsub_mod") + suffix).c_str(), nullptr);
+    ASSERT_NE(nullptr, renderer);
+    auto render = [&](int padding) {
+        string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        for (const char* pos : {"\\pos(20,30)", "\\pos(410,175)"}) {
+            auto add = [&](const string& paint) {
+                script += "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an7\\p1\\bord0\\shad0" +
+                    string(pos) + paint + "}m 0 0 l 80 0 80 97 0 97\n";
+            };
+            for (int i = 0; i < padding; ++i) add("\\alpha&HFF&");
+            add("\\1vc(FF,FF00,FF0000,FFFFFF)");
+            add("\\1c&HFF00&\\alpha&H80&");
+        }
+        return RenderSample(csri_open_mem(renderer, script.data(), script.size(), nullptr));
+    };
+    // Reach 256 items per region without changing the two visible layers.
+    EXPECT_EQ(render(0), render(254));
+}
+
 TEST(OverallTest, ModSmallBlurPreservesGradientPaddingAndEdgeCoverage)
 {
     const string pos = "\\pos(100,100)";
@@ -326,6 +379,8 @@ TEST(OverallTest, ModOriginAndClipUseMillisecondsAtBothScales)
         auto render = [scale](const string& tags, double time) {
             return RenderDrawing(tags, "m 0 0 l 120 0 120 40 0 40", time, {}, "vsfilter_textsub_mod", scale);
         };
+        const string depth = "\\pos(60,80,4)\\org(60,80,70,90,0,1000)\\t(0,1000,\\frz90)";
+        EXPECT_EQ(render("\\pos(60,80)\\z4\\org(65,85)\\frz45", 0.5), render(depth, 0.5));
         const string rotated = "\\pos(100,100)\\frz45";
         const string clip = "\\pos(0,0)\\clip(m 10 10 l 20 10 20 20 10 20)";
         for (int ms : {200, 600, 1000}) {

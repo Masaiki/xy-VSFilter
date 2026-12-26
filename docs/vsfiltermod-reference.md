@@ -4,8 +4,8 @@
 
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
-The pixel comparison uses the fork's x64 Release (MOD) build at
-[`b65ef90`](https://github.com/Masaiki/VSFilterMod/commit/b65ef9008591d96e43e271440ac0b12070d743ee).
+The reference is the fork's x64 Release (MOD) build at
+[`d7e24cb`](https://github.com/Masaiki/VSFilterMod/commit/d7e24cb60534fc757f5089395b828bdb82347c0f).
 Check the Git revision in the About dialog because different builds can
 share a DLL version number.
 
@@ -15,6 +15,11 @@ Compared with [`c19277a`](https://github.com/Masaiki/VSFilterMod/commit/c19277af
 the sweep in `\kf` and `\K` follows the transformed path. Blur, outlines and
 clipping leave the sweep speed unchanged. Inline `\fscx` and `\fscy` now
 preserve fractional percentages, including animation targets.
+
+Two checks require the fixes after `b65ef90`. `\pos(60,80,4)` must match
+`\pos(60,80)\z4`. For image fills, `\1a&H40&\1img(texture.png,0,0)`
+must match the reverse tag order, including during a fade. Build `b65ef90`
+can misplace the first example and discard the alpha in the second.
 
 Scripts that compensated for the behavior at
 [`990ae2b`](https://github.com/Masaiki/VSFilterMod/commit/990ae2b7a8213a22b2e0d59952d84d0a3358d605)
@@ -55,6 +60,28 @@ as does the six-argument form of `\org`.
 - **Direct BGR32.** With a white fill over gray (128,128,128), `\1a&H80&`
   yields (192,192,192). Direct MOD draws use weights of `256 - opacity`
   and `opacity + 1` followed by a right shift of eight bits.
+- **Dense drawings.** With 512 or more simple polygons, workers draw
+  separate horizontal bands in script order. Direct BGR32 draws blend
+  into the original video pixels, including when mixed with text. MOD
+  bitmap output keeps separate regions for mixed scenes. Adding an
+  offscreen polygon to cross the threshold must leave visible pixels unchanged.
+  Curved motion and geometry-only MOD tags can use the same path. Direct
+  BGR32 also prepares upcoming dense segments while subtitles are visible.
+- **Layered gradients.** Direct BGR32 workers can draw separate regions
+  and split tall regions with at least 256 items into horizontal bands.
+  Each band uses the original gradient coordinates and layer order.
+- **Motion and frame reuse.** On bitmap output, a cached frame can last
+  only until the next change in position, rotation origin, clip or paint.
+  Jitter uses absolute playback time. A bitmap can be reused until the
+  earliest jitter change across all words. Sub-millisecond periods bypass
+  frame reuse. Direct BGR32 always blends into the current video frame.
+- **Text and drawings.** Lookahead and cold draws use the same glyph
+  orientation for spaced text with `\frs`. A final rotation or color transform
+  on a simple drawing can reuse its endpoints with depth, distortion,
+  random displacement or a moving rotation origin.
+- **Clipped gradients and images.** Multiply the shape coverage, clip
+  coverage and paint opacity before rounding. Rounding the two masks first
+  changes pixels where the path and clip both partially cover an edge.
 - **Text scale.** For a measured width of 3120, a 115% scale gives 449
   eighth-pixels. The cache retains the unscaled measurements so each
   compatibility mode applies its own rounding order.
@@ -79,7 +106,7 @@ MFC/ATL and a Windows SDK installed.
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach b65ef9008591d96e43e271440ac0b12070d743ee
+git switch --detach d7e24cb60534fc757f5089395b828bdb82347c0f
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 

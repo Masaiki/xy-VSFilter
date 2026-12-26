@@ -76,7 +76,7 @@ public:
 
     static CComPtr<XySubRenderFrame> Draw(CompositeDrawItemListList& compDrawItemListList,
         const XySubRenderFrameConfig& config, bool allowAddition);
-    static void DrawDirect(SubPicDesc& target, CompositeDrawItemListList& compDrawItemListList);
+    static void DrawDirect(XyBitmap& target, CompositeDrawItemListList& compDrawItemListList);
 };
 
 struct GroupedDrawItems
@@ -88,7 +88,7 @@ public:
     size_t GetBitmapId(const XySubRenderFrameConfig& config);
     void PrepareMasks();
     void Render(XyBitmap* bitmap, XyColorSpace color_space);
-    void DrawDirect(XyBitmap* bitmap);
+    void Draw(XyBitmap* bitmap);
 };
 
 #endif // __DRAW_ITEM_21D18040_C396_4CA5_BFCE_5616A63F2C56_H__
