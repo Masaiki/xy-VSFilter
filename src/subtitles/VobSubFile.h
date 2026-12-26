@@ -173,6 +173,7 @@ public:
 class __declspec(uuid("D7FBFB45-2D13-494F-9B3D-FFC9557D5C45"))
     CVobSubStream : public CVobSubSettings, public ISubStream, public CSubPicProviderImpl
 {
+    bool m_rawDvd = false;
     CString m_name;
 
     CCritSec m_csSubPics;
@@ -189,7 +190,8 @@ public:
 
     void Open(CString name, BYTE* pData, int len);
 
-    void Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData, int len);
+    void OpenDvd(const CString& name, CSize size);
+    bool Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData, int len);
     void RemoveAll();
 
     DECLARE_IUNKNOWN

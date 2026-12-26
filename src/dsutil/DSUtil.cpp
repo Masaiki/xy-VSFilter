@@ -1112,6 +1112,20 @@ bool ExtractDim(const AM_MEDIA_TYPE* pmt, int& w, int& h, int& arx, int& ary)
 	return(true);
 }
 
+bool IsSubtitleMediaType(const AM_MEDIA_TYPE& mt)
+{
+    return mt.majortype == MEDIATYPE_Text || mt.majortype == MEDIATYPE_Subtitle
+        || (mt.majortype == MEDIATYPE_Video
+            && (mt.subtype == MEDIASUBTYPE_XSUB || mt.subtype == MEDIASUBTYPE_DVD_SUBPICTURE));
+}
+
+CString MigrateSubtitleLoadExtList(const CString& value, bool missing)
+{
+    static const CString oldDefault = _T("ass;ssa;srt;idx;sup;txt;usf;xss;ssf;smi;psb;rt;sub");
+    if (missing || value == oldDefault) return oldDefault + _T(";vtt;lrc;ttml");
+    return value;
+}
+
 bool MakeMPEG2MediaType(CMediaType& mt, BYTE* seqhdr, DWORD len, int w, int h)
 {
 	if(len < 4 || *(DWORD*)seqhdr != 0xb3010000) return false;

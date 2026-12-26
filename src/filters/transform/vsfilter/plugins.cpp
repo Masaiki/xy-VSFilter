@@ -408,7 +408,7 @@ public:
             int ConfigProc(FilterActivation* fa, const FilterFunctions* ff, HWND hwnd) {
                 AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
-                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt||");
+                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
                 CFileDialog fd(TRUE, NULL, GetFileName(), OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ENABLETEMPLATE | OFN_ENABLEHOOK,
                                formats, CWnd::FromHandle(hwnd), sizeof(OPENFILENAME));
                 UINT_PTR CALLBACK OpenHookProc(HWND hDlg, UINT uiMsg, WPARAM wParam, LPARAM lParam);
@@ -648,7 +648,7 @@ public:
 
                 /* off encoding changing */
 #ifndef _DEBUG
-                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt||");
+                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
                 CFileDialog fd(TRUE, NULL, GetFileName(), OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ENABLETEMPLATE | OFN_ENABLEHOOK,
                                formats, CWnd::FromHandle((HWND)hwnd), sizeof(OPENFILENAME));
                 UINT_PTR CALLBACK OpenHookProc(HWND hDlg, UINT uiMsg, WPARAM wParam, LPARAM lParam);
@@ -658,7 +658,7 @@ public:
                 fd.m_pOFN->lpfnHook = (LPOFNHOOKPROC)OpenHookProc;
                 fd.m_pOFN->lCustData = GetCharSet();
 #else
-                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt||");
+                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
                 CFileDialog fd(TRUE, NULL, GetFileName(), OFN_ENABLESIZING | OFN_HIDEREADONLY,
                                formats, CWnd::FromHandle((HWND)hwnd), sizeof(OPENFILENAME));
                 fd.m_pOFN->lCustData = GetCharSet();

@@ -2330,22 +2330,37 @@ void CVobSubStream::Open(CString name, BYTE* pData, int len)
     }
 }
 
-void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData, int len)
+void CVobSubStream::OpenDvd(const CString& name, CSize size)
 {
-    if (len <= 4 || ((pData[0] << 8) | pData[1]) != len) {
-        return;
-    }
+    CAutoLock lock(&m_csSubPics);
+    m_name = name;
+    m_size = size;
+    m_rawDvd = true;
+    const RGBQUAD fallback[] = {{}, {0xe0, 0xe0, 0xe0}, {0x80, 0x80, 0x80}, {0x20, 0x20, 0x20}};
+    SetCustomPal(fallback, 1);
+    m_fCustomPal = true;
+}
+
+bool CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData, int len)
+{
+    if (len <= 4 || ((pData[0] << 8) | pData[1]) != len) return false;
 
     CVobSubImage vsi;
-    if (!vsi.GetPacketInfo(pData, len, (pData[2] << 8) | pData[3])) {
-        return;
-    }
+    if (!vsi.GetPacketInfo(pData, len, (pData[2] << 8) | pData[3], INT_MAX, m_rawDvd)) return false;
 
     CAutoPtr<SubPic> p(DEBUG_NEW SubPic());
     p->packetTime = tStart;
     p->tStart = tStart + 10000i64 * vsi.displayOffset;
-    p->tStop = vsi.stopOffset >= 0 ? (tStart + 10000i64 * vsi.stopOffset) : tStop;
-    if (p->tStop < p->tStart) return;
+    if (vsi.stopOffset >= 0) {
+        p->tStop = tStart + 10000i64 * vsi.stopOffset;
+    } else if (m_rawDvd && (tStop <= tStart || tStop == tStart + 1)) {
+        // A missing stop or a one-tick splitter placeholder lasts until the next
+        // picture or clear. Leave headroom for queues averaging start and stop.
+        p->tStop = _I64_MAX / 2;
+    } else {
+        p->tStop = tStop;
+    }
+    if (p->tStop < p->tStart) return false;
     p->fAnimated = vsi.fAnimated;
     p->pData.SetCount(len);
     memcpy(p->pData.GetData(), pData, p->pData.GetCount());
@@ -2368,6 +2383,7 @@ void CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
     if (p->tStop > p->tStart) {
         m_subpics.AddTail(p);
     }
+    return true;
 }
 
 void CVobSubStream::RemoveAll()
@@ -2443,9 +2459,10 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
         if (sp->tStart <= rt && rt < sp->tStop) {
             if (m_img.iIdx != (size_t)pos || (sp->fAnimated && sp->packetTime + m_img.tCurrent * 10000i64 <= rt)) {
                 BYTE* pData = sp->pData.GetData();
+                const auto elapsed = (rt - sp->packetTime) / 10000i64;
                 if (!m_img.Decode(
-                    pData, sp->pData.GetCount(), (pData[2] << 8) | pData[3], int((rt - sp->packetTime) / 10000i64),
-                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true)) {
+                    pData, sp->pData.GetCount(), (pData[2] << 8) | pData[3], int(min(elapsed, INT_MAX)),
+                    m_fCustomPal, m_tridx, m_orgpal, m_cuspal, true, m_rawDvd)) {
                     return E_FAIL;
                 }
                 m_img.iIdx = (size_t)pos;

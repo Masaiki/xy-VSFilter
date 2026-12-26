@@ -1273,7 +1273,7 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
         {
             BeginEnumMediaTypes(pPin, pEM, pmt)
             {
-                if(pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle)
+                if(IsSubtitleMediaType(*pmt))
                 {
                     fRet = true;
                     break;

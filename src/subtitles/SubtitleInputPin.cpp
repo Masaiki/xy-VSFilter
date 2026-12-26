@@ -25,9 +25,14 @@
 #include "RTS.h"
 #include "RenderedHdmvSubtitle.h"
 #include "SubtitleInputPin.h"
+#include "SubtitleTextFormats.h"
+#include "XSUBSubtitle.h"
 
 #include <initguid.h>
 #include "..\..\include\moreuuids.h"
+
+#include <algorithm>
+#include <vector>
 
 // our first format id
 #define __GAB1__ "GAB1"
@@ -82,6 +87,7 @@ public:
 private:
     CRenderedTextSubtitle * m_pRTS;
     const CMediaType& m_mt;
+    bool m_sampleDrivenWebVTT;
 };
 
 //
@@ -105,13 +111,12 @@ private:
 class CVobsubInputPinHepler: public CSubtitleInputPinHelperImpl
 {
 public:
-    CVobsubInputPinHepler(CVobSubStream* pVSS, const CMediaType& mt);
+    explicit CVobsubInputPinHepler(CVobSubStream* pVSS);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
     STDMETHODIMP Receive(IMediaSample* pSample);
 private:
     CVobSubStream* m_pVSS;
-    const CMediaType& m_mt;
 };
 
 //
@@ -130,22 +135,73 @@ private:
     const CMediaType& m_mt;
 };
 
+class CXSUBInputPinHepler: public CSubtitleInputPinHelperImpl
+{
+public:
+    explicit CXSUBInputPinHepler(CXSUBSubtitle* pXSUBSubtitle);
 
-//
-// CTextSubtitleInputPinHepler
-//
+    STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
+    STDMETHODIMP Receive(IMediaSample* pSample);
+private:
+    CXSUBSubtitle* m_pXSUBSubtitle;
+};
+
+bool CSubtitleInputPin::ReadSubtitleInfo(const CMediaType& mt, CString& name, LCID& lcid, DWORD& offset)
+{
+    offset = 0;
+    lcid = 0;
+    if (!mt.Format() || mt.FormatLength() < sizeof(SUBTITLEINFO))
+        return mt.formattype != FORMAT_SubtitleInfo;
+    const auto* info = reinterpret_cast<const SUBTITLEINFO*>(mt.Format());
+    offset = info->dwOffset;
+    // Splitters may omit codec private data, including its offset.
+    if (!offset && mt.FormatLength() == sizeof(SUBTITLEINFO)) offset = sizeof(SUBTITLEINFO);
+    if (offset < sizeof(SUBTITLEINFO) || offset > mt.FormatLength() || mt.FormatLength() - offset > INT_MAX)
+        return false;
+
+    const CStringA language(info->IsoLang, 3);
+    name = ISO6392ToLanguage(language);
+    lcid = ISO6392ToLcid(language);
+    const WCHAR* begin = info->TrackName;
+    const WCHAR* end = begin + countof(info->TrackName);
+    CString trackName(begin, static_cast<int>(std::find(begin, end, L'\0') - begin));
+    trackName.Trim();
+    if (!trackName.IsEmpty()) {
+        if (!name.IsEmpty()) name += trackName[0] == L'(' || trackName[0] == L'[' ? L" " : L", ";
+        name += trackName;
+    }
+    if (name.IsEmpty()) name = _T("Unknown");
+    return true;
+}
+
+static CSize SubtitleVideoSize(const CMediaType& mt)
+{
+    const bool videoInfo = mt.formattype == FORMAT_VideoInfo || mt.formattype == FORMAT_MPEGVideo;
+    const bool videoInfo2 = mt.formattype == FORMAT_VideoInfo2 || mt.formattype == FORMAT_MPEG2_VIDEO
+        || mt.formattype == FORMAT_DiracVideoInfo;
+    BITMAPINFOHEADER bih;
+    if (mt.Format() && ((videoInfo && mt.FormatLength() >= sizeof(VIDEOINFOHEADER))
+            || (videoInfo2 && mt.FormatLength() >= sizeof(VIDEOINFOHEADER2)))
+            && ExtractBIH(&mt, &bih) && bih.biWidth > 0 && bih.biHeight && bih.biHeight != LONG_MIN) {
+        return CSize(bih.biWidth, std::abs(bih.biHeight));
+    }
+    return CSize(720, 576);
+}
 
 CTextSubtitleInputPinHepler::CTextSubtitleInputPinHepler( CRenderedTextSubtitle *pRTS
                                                          , const CMediaType& mt )
                                                          : CSubtitleInputPinHelperImpl(pRTS)
-                                                         , m_pRTS(pRTS), m_mt(mt) 
+                                                         , m_pRTS(pRTS), m_mt(mt)
+                                                         , m_sampleDrivenWebVTT(false)
 {
 
 }
 
 STDMETHODIMP CTextSubtitleInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate )
 {
-    m_pRTS->ResetEmbeddedEvents();
+    if (m_pRTS->m_textFormat != SubtitleTextFormat::WebVTT || m_sampleDrivenWebVTT) {
+        m_pRTS->ResetEmbeddedEvents();
+    }
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
@@ -198,7 +254,8 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
 {
     BYTE* pData = NULL;
     HRESULT hr = pSample->GetPointer(&pData);
-    if(FAILED(hr) || pData == NULL) return hr;
+    if (FAILED(hr)) return hr;
+    if (!pData) return E_POINTER;
 
     int len = pSample->GetActualDataLength();
 
@@ -213,6 +270,44 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
     }
 
     REFERENCE_TIME tStart, tStop;
+    if (m_mt.majortype == MEDIATYPE_Subtitle
+            && (m_mt.subtype == MEDIASUBTYPE_UTF8 || m_mt.subtype == MEDIASUBTYPE_WEBVTT)) {
+        if (len <= 0) return S_FALSE;
+        CStringW text = UTF8To16(CStringA(reinterpret_cast<const char*>(pData), len));
+        text.TrimLeft(L"\ufeff");
+        // Some splitters send the header in the first UTF-8 sample instead of CodecPrivate.
+        if (m_pRTS->m_textFormat != SubtitleTextFormat::WebVTT && m_pRTS->IsEmpty()
+                && SubtitleTextFormats::IsWebVTTHeader(text)
+                && (text.Find(L"\n\n") >= 0 || text.Find(L"\r\n\r\n") >= 0 || text.Find(L"\r\r") >= 0)) {
+            m_pRTS->m_textFormat = SubtitleTextFormat::WebVTT;
+            m_pRTS->m_simple = true;
+        }
+        if (m_pRTS->m_textFormat != SubtitleTextFormat::WebVTT) {
+            text.Trim();
+            if (text.IsEmpty()) return S_FALSE;
+            if (FAILED(pSample->GetTime(&tStart, &tStop))) return S_FALSE;
+            m_pRTS->Add(text, true, static_cast<int>((tStart + m_tStart) / 10000),
+                static_cast<int>((tStop + m_tStart) / 10000));
+            return S_OK;
+        }
+        const auto cues = SubtitleTextFormats::ParseWebVTTSample(text, m_pRTS->m_webVTTContext);
+        if (cues.empty()) return S_FALSE;
+        const bool sampleTime = cues.size() == 1 && pSample->GetTime(&tStart, &tStop) == S_OK && tStart < tStop;
+        if (!sampleTime && cues.front().start < 0) return S_FALSE;
+
+        // A preloaded document survives seeks until the first streamed cue replaces it.
+        if (!m_sampleDrivenWebVTT) {
+            m_pRTS->ResetEmbeddedEvents();
+            m_sampleDrivenWebVTT = true;
+        }
+        for (const auto& cue : cues) {
+            m_pRTS->Add(cue.text, true,
+                sampleTime ? static_cast<int>((tStart + m_tStart) / 10000) : cue.start,
+                sampleTime ? static_cast<int>((tStop + m_tStart) / 10000) : cue.end);
+        }
+        return S_OK;
+    }
+
     if (FAILED(pSample->GetTime(&tStart, &tStop))) return S_FALSE;
     tStart += m_tStart;
     tStop += m_tStart;
@@ -237,19 +332,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
     }
     else if(m_mt.majortype == MEDIATYPE_Subtitle)
     {
-        if(m_mt.subtype == MEDIASUBTYPE_UTF8)
-        {
-            CStringW str = UTF8To16(CStringA((LPCSTR)pData, len)).Trim();
-            if(!str.IsEmpty())
-            {
-                m_pRTS->Add(str, true, (int)(tStart / 10000), (int)(tStop / 10000));
-            }
-            else
-            {
-                XY_LOG_WARN("Empty data");
-            }
-        }
-        else if(m_mt.subtype == MEDIASUBTYPE_SSA || m_mt.subtype == MEDIASUBTYPE_ASS || m_mt.subtype == MEDIASUBTYPE_ASS2)
+        if(m_mt.subtype == MEDIASUBTYPE_SSA || m_mt.subtype == MEDIASUBTYPE_ASS || m_mt.subtype == MEDIASUBTYPE_ASS2)
         {
             m_pRTS->ReceiveAssPacket({CStringA(reinterpret_cast<const char*>(pData), len), tStart, tStop});
         }
@@ -263,6 +346,30 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
         XY_LOG_WARN("Unsupported media type "<<XyUuidToString(m_mt.majortype));
     }
     return S_OK;
+}
+
+//
+// CXSUBInputPinHepler
+//
+
+CXSUBInputPinHepler::CXSUBInputPinHepler(CXSUBSubtitle* pXSUBSubtitle)
+    : CSubtitleInputPinHelperImpl(pXSUBSubtitle)
+    , m_pXSUBSubtitle(pXSUBSubtitle)
+{
+}
+
+STDMETHODIMP CXSUBInputPinHepler::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate)
+{
+    return m_pXSUBSubtitle->NewSegment(tStart, tStop, dRate);
+}
+
+STDMETHODIMP CXSUBInputPinHepler::Receive(IMediaSample* pSample)
+{
+    BYTE* pData = NULL;
+    HRESULT hr = pSample->GetPointer(&pData);
+    if (FAILED(hr)) return hr;
+
+    return m_pXSUBSubtitle->ParseSample(pData, pSample->GetActualDataLength());
 }
 
 //
@@ -321,9 +428,9 @@ STDMETHODIMP CSSFInputPinHepler::Receive( IMediaSample* pSample )
 // CVobsubInputPinHepler
 //
 
-CVobsubInputPinHepler::CVobsubInputPinHepler( CVobSubStream* pVSS, const CMediaType& mt )
+CVobsubInputPinHepler::CVobsubInputPinHepler(CVobSubStream* pVSS)
     : CSubtitleInputPinHelperImpl(pVSS)
-    , m_pVSS(pVSS), m_mt(mt)
+    , m_pVSS(pVSS)
 {
 
 }
@@ -336,25 +443,18 @@ STDMETHODIMP CVobsubInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE
 
 STDMETHODIMP CVobsubInputPinHepler::Receive( IMediaSample* pSample )
 {
-    REFERENCE_TIME tStart, tStop;
-    pSample->GetTime(&tStart, &tStop);
-    tStart += m_tStart; 
-    tStop += m_tStart;
+    REFERENCE_TIME start, stop;
+    HRESULT hr = pSample->GetTime(&start, &stop);
+    if (FAILED(hr)) return hr;
+    if (hr == VFW_S_NO_STOP_TIME) stop = start;
 
-    BYTE* pData = NULL;
-    HRESULT hr = pSample->GetPointer(&pData);
-    if(FAILED(hr) || pData == NULL) return hr;
+    BYTE* data = nullptr;
+    hr = pSample->GetPointer(&data);
+    if (FAILED(hr)) return hr;
+    if (!data) return E_POINTER;
 
-    int len = pSample->GetActualDataLength();
-
-    if(m_mt.majortype == MEDIATYPE_Subtitle)
-    {
-        if(m_mt.subtype == MEDIASUBTYPE_VOBSUB)
-        {
-            m_pVSS->Add(tStart, tStop, pData, len);
-        }
-    }
-    return S_OK;
+    return m_pVSS->Add(start + m_tStart, stop + m_tStart, data, pSample->GetActualDataLength())
+        ? S_OK : S_FALSE;
 }
 
 //
@@ -400,10 +500,11 @@ HRESULT CSubtitleInputPin::CheckMediaType(const CMediaType* pmt)
 {
     XY_LOG_DEBUG(XY_LOG_VAR_2_STR(pmt));
     return pmt->majortype == MEDIATYPE_Text && (pmt->subtype == MEDIASUBTYPE_NULL || pmt->subtype == FOURCCMap((DWORD)0))
-        || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_UTF8
+        || pmt->majortype == MEDIATYPE_Subtitle && (pmt->subtype == MEDIASUBTYPE_UTF8 || pmt->subtype == MEDIASUBTYPE_WEBVTT)
         || pmt->majortype == MEDIATYPE_Subtitle && (pmt->subtype == MEDIASUBTYPE_SSA || pmt->subtype == MEDIASUBTYPE_ASS || pmt->subtype == MEDIASUBTYPE_ASS2)
         || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_SSF
         || pmt->majortype == MEDIATYPE_Subtitle && (pmt->subtype == MEDIASUBTYPE_VOBSUB)
+        || (pmt->majortype == MEDIATYPE_Video && IsSubtitleMediaType(*pmt))
         || IsHdmvSub(pmt)
         ? S_OK 
         : E_FAIL;
@@ -443,38 +544,16 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
     }
     else if(mt.majortype == MEDIATYPE_Subtitle)
     {
-        SUBTITLEINFO* psi      = mt.pbFormat && mt.cbFormat >= sizeof(SUBTITLEINFO)
-            ? (SUBTITLEINFO*)mt.pbFormat : NULL;
-        DWORD         dwOffset = 0;
-        CString       name;
-        LCID          lcid     = 0;
-
-        if (psi != NULL) {
-            dwOffset = psi->dwOffset;
-
-            name = ISO6392ToLanguage(psi->IsoLang);
-            lcid = ISO6392ToLcid(psi->IsoLang);
-
-            CString trackName(psi->TrackName);
-            trackName.Trim();
-            if (!trackName.IsEmpty()) {
-                if (!name.IsEmpty()) {
-                    if (trackName[0] != _T('(') && trackName[0] != _T('[')) {
-                        name += _T(",");
-                    }
-                    name += _T(" ");
-                }
-                name += trackName;
-            }
-            if (name.IsEmpty()) {
-                name = _T("Unknown");
-            }
-        }
+        CString name;
+        LCID lcid;
+        DWORD dwOffset;
+        if (!ReadSubtitleInfo(mt, name, lcid, dwOffset)) return nullptr;
 
         name.Replace(_T(""), _T(""));//CAUTION: VS may show name.Replace(_T(""),_T("")), however there is a character in the first _T("")
         name.Replace(_T(""), _T(""));//CAUTION: VS may show name.Replace(_T(""),_T("")), however there is a character in the first _T("")
 
-        if(mt.subtype == MEDIASUBTYPE_UTF8 
+        if(mt.subtype == MEDIASUBTYPE_UTF8
+            || mt.subtype == MEDIASUBTYPE_WEBVTT
             /*|| m_mt.subtype == MEDIASUBTYPE_USF*/
             || mt.subtype == MEDIASUBTYPE_SSA 
             || mt.subtype == MEDIASUBTYPE_ASS 
@@ -490,14 +569,9 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
             pRTS->m_lcid = lcid;
             pRTS->m_dstScreenSize = CSize(384, 288);
 
-            const DWORD codecPrivateOffset = dwOffset;
-            const bool hasSubtitleHeader = mt.Format()
-                && codecPrivateOffset >= sizeof(SUBTITLEINFO)
-                && codecPrivateOffset < mt.FormatLength()
-                && mt.FormatLength() - codecPrivateOffset <= INT_MAX;
-
-            BYTE* header = hasSubtitleHeader ? mt.Format() + codecPrivateOffset : nullptr;
-            const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - codecPrivateOffset) : 0;
+            const bool hasSubtitleHeader = dwOffset && dwOffset < mt.FormatLength();
+            BYTE* header = hasSubtitleHeader ? mt.Format() + dwOffset : nullptr;
+            const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - dwOffset) : 0;
             if (hasSubtitleHeader) {
                 // Only the legacy reader needs a BOM to prevent fallback to ANSI.
                 static constexpr BYTE bom[] = {0xef, 0xbb, 0xbf};
@@ -512,7 +586,10 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 }
             }
 
-            if (mt.subtype != MEDIASUBTYPE_UTF8) {
+            if (mt.subtype == MEDIASUBTYPE_WEBVTT) {
+                pRTS->m_textFormat = SubtitleTextFormat::WebVTT;
+                pRTS->m_simple = true;
+            } else if (mt.subtype != MEDIASUBTYPE_UTF8) {
                 pRTS->OpenEmbeddedAss(reinterpret_cast<char*>(header), length, mt.subtype == MEDIASUBTYPE_ASS2,
                     pReceivePin, GetGraphFromFilter(m_pFilter));
                 if (!hasSubtitleHeader) {
@@ -523,6 +600,7 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
         }
         else if(mt.subtype == MEDIASUBTYPE_SSF)
         {
+            if (!dwOffset || dwOffset >= mt.cbFormat) return nullptr;
             XY_LOG_INFO("Create CSSFInputPinHepler");
             ssf::CRenderer* pSSF = DEBUG_NEW ssf::CRenderer(m_pSubLock);
             pSSF->Open(ssf::MemoryInputStream(mt.pbFormat + dwOffset, mt.cbFormat - dwOffset, false, false), name);
@@ -535,7 +613,7 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 return nullptr;
             CVobSubStream* pVSS = DEBUG_NEW CVobSubStream(m_pSubLock);
             pVSS->Open(name, mt.pbFormat ? mt.pbFormat + dwOffset : nullptr, mt.cbFormat - dwOffset);
-            ret = DEBUG_NEW CVobsubInputPinHepler(pVSS, m_mt);
+            ret = DEBUG_NEW CVobsubInputPinHepler(pVSS);
         }
         else if (IsHdmvSub(&mt)) 
         {
@@ -545,6 +623,27 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
             ret = DEBUG_NEW CHdmvInputPinHepler(hdmv_sub, m_mt);
         }
     }
+    else if(mt.majortype == MEDIATYPE_Video)
+    {
+        CString name = CString(GetPinName(pReceivePin));
+        const CSize size = SubtitleVideoSize(mt);
+        if(mt.subtype == MEDIASUBTYPE_DVD_SUBPICTURE)
+        {
+            XY_LOG_INFO("Create CVobsubInputPinHepler");
+            CVobSubStream* pVSS = DEBUG_NEW CVobSubStream(m_pSubLock);
+            if (!pVSS) return NULL;
+            pVSS->OpenDvd(name, size);
+            ret = DEBUG_NEW CVobsubInputPinHepler(pVSS);
+        }
+        else if(mt.subtype == MEDIASUBTYPE_XSUB)
+        {
+            XY_LOG_INFO("Create CXSUBInputPinHepler");
+            CXSUBSubtitle* pXSUB = DEBUG_NEW CXSUBSubtitle(m_pSubLock, name, 0, size);
+            if (!pXSUB) return NULL;
+            ret = DEBUG_NEW CXSUBInputPinHepler(pXSUB);
+        }
+    }
+
     return ret;
 }
 
@@ -610,10 +709,14 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
     }
 
     REFERENCE_TIME tStart, tStop;
-    if (SUCCEEDED(pSample->GetTime(&tStart, &tStop))) {
+    if (m_mt.subtype == MEDIASUBTYPE_XSUB) {
+        // XSUB carries absolute times even when the splitter omits sample times.
+        tStart = -1;
+    } else if (SUCCEEDED(pSample->GetTime(&tStart, &tStop))) {
         tStart += m_tStart;
-    } else if (IsHdmvSub(&m_mt) || m_mt.majortype == MEDIATYPE_Text) {
-        // Bitmap continuations and self-timed GAB payloads need no sample time.
+    } else if (IsHdmvSub(&m_mt) || m_mt.majortype == MEDIATYPE_Text
+            || m_mt.subtype == MEDIASUBTYPE_WEBVTT || m_mt.subtype == MEDIASUBTYPE_UTF8) {
+        // Bitmap continuations, GAB and WebVTT blocks can carry their own timing.
         tStart = -1;
     } else {
         return S_OK;
@@ -623,9 +726,10 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
     if (m_helper)
     {
         hr = m_helper->Receive(pSample);
-        if (hr == S_FALSE && m_mt.majortype == MEDIATYPE_Text) return S_OK;
-        TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(tStart));
-        InvalidateSubtitle(tStart, m_helper->GetSubStream());
+        if (hr == S_OK) {
+            TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(tStart));
+            InvalidateSubtitle(tStart, m_helper->GetSubStream());
+        }
     }
 
     return S_OK;

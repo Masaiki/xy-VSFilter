@@ -63,6 +63,9 @@
     <ClCompile Include="VobSubImage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="XSUBSubtitle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="xy_malloc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -171,6 +174,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="VobSubImage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="XSUBSubtitle.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="flyweight_base_types.h">

@@ -6,6 +6,7 @@
 #include "SubtitleInputPin2.h"
 #include "../../../subtitles/xy_bitmap.h"
 #include "../../../subtitles/hdmv_subtitle_provider.h"
+#include "../../../subtitles/XSUBSubtitle.h"
 #include "../../../SubPic/SimpleSubPicProviderImpl.h"
 #include "../../../subpic/SimpleSubPicWrapper.h"
 #include "../../../subpic/color_conv_table.h"
@@ -389,7 +390,7 @@ STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
                 {
                     BeginEnumMediaTypes(pPin, pEM, pmt)
                     {
-                        if(pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle)
+                        if(IsSubtitleMediaType(*pmt))
                         {
                             found_sub_pin = true;
                             break;
@@ -1677,6 +1678,11 @@ void XySubFilter::UpdateSubtitle()
             m_xy_bool_opt[BOOL_IS_BITMAP] = true;
             m_xy_bool_opt[BOOL_IS_MOVABLE] = true;
         }
+        else if(clsid == __uuidof(CXSUBSubtitle))
+        {
+            m_xy_bool_opt[BOOL_IS_BITMAP] = true;
+            m_xy_bool_opt[BOOL_IS_MOVABLE] = true;
+        }
         else if(clsid == __uuidof(CRenderedTextSubtitle))
         {
             CRenderedTextSubtitle* pRTS = dynamic_cast<CRenderedTextSubtitle*>(pSubStream);
@@ -2261,7 +2267,7 @@ HRESULT XySubFilter::GetRidOfVSFilter()
                     bool is_video_pin = false;
                     BeginEnumMediaTypes(pPinTo, pEM, pmt)
                     {
-                        if (pmt->majortype == MEDIATYPE_Video)
+                        if (pmt->majortype == MEDIATYPE_Video && !IsSubtitleMediaType(*pmt))
                         {
                             is_video_pin = true;
                             break;
@@ -2347,7 +2353,7 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
             return;
         }
         // The pin may offer subtitle types but carry something else.
-        if (originalType.majortype != MEDIATYPE_Text && originalType.majortype != MEDIATYPE_Subtitle) {
+        if (!IsSubtitleMediaType(originalType)) {
             return;
         }
         if (input->QueryAccept(&originalType) != S_OK) {

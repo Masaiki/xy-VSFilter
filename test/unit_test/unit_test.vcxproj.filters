@@ -27,6 +27,9 @@
     <ClCompile Include="subtitle_format_contract_test.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="subtitle_input_contract_test.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
