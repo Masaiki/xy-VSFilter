@@ -23,6 +23,7 @@
 #include "DirectVobSub.h"
 #include "VSFilter.h"
 #include "moreuuids.h"
+#include "../../../subtitles/GFN.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 #include "../../../subtitles/TextRendererMode.h"
 #include "../../../subtitles/VsFilterCompatibility.h"
@@ -945,10 +946,8 @@ HRESULT DirectVobSubImpl::DoSetField( unsigned field, void const *value )
     case STRING_FILE_NAME:
         {
             CAutoLock cAutoLock(m_propsLock);
-            CStringW tmp = *(CStringW*)value;
-            tmp = tmp.Left(tmp.ReverseFind(L'.')+1);
-            CStringW file_name = m_xy_str_opt[STRING_FILE_NAME].Left(m_xy_str_opt[STRING_FILE_NAME].ReverseFind(L'.')+1);
-            if(!file_name.CompareNoCase(tmp))
+            const auto& path = *static_cast<const CStringW*>(value);
+            if (!SubtitleSearchBase(path).CompareNoCase(SubtitleSearchBase(m_xy_str_opt[STRING_FILE_NAME])))
                 return S_FALSE;
             return XyOptionsImpl::DoSetField(field, value);
         }
