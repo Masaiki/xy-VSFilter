@@ -712,10 +712,53 @@ TEST(VsFilterModTest, GeometryOnlyPolygonsReuseMotionAndAnimateOnRewind)
         auto* sub = lines.GetHead().s;
         EXPECT_FALSE(lines.GetHead().temporary);
         ASSERT_TRUE(sub->m_polygonAnimation);
-        EXPECT_TRUE(sub->m_fAnimated2);
+        EXPECT_TRUE(sub->m_animatedOutput);
         const auto& current = sub->m_polygonAnimation->current;
         EXPECT_DOUBLE_EQ(90.0 * ms / 1000, current.fontAngleZ);
         EXPECT_EQ(255 * ms / 1000, current.colors[0] & 255);
+    }
+}
+
+TEST(VsFilterModTest, PolygonTransformTracksStableIntervalsOnRewindAndFpsChanges)
+{
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        renderer.SetVsFilterCompatibilityMode(mode);
+        const CSize size(320, 180);
+        const CRect rect(0, 0, size.cx, size.cy);
+        renderer.m_dstScreenSize = size;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\an7\\pos(80,80)\\bord0\\shad0\\p1\\1c&H000000&"
+                     L"\\t(300,700,\\1c&HFFFFFF&)}m 0 0 l 60 0 30 40", true, 1000, 2000);
+        renderer.Sort();
+        auto draw = [&](int ms, double fps = 25) {
+            CComPtr<IXySubRenderFrame> frame;
+            EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, ms * 10000LL, fps));
+            return frame;
+        };
+
+        // Rewinding into the transform must discard the stable interval after it.
+        auto last = draw(1700);
+        ASSERT_TRUE(last);
+        EXPECT_EQ(last.p, draw(1999).p);
+        const auto middle = SingleBitmapPixels(draw(1500));
+        ASSERT_FALSE(middle.empty());
+        EXPECT_NE(middle, SingleBitmapPixels(draw(1600)));
+        auto first = draw(1100);
+        ASSERT_TRUE(first);
+        EXPECT_EQ(first.p, draw(1299).p);
+        EXPECT_NE(first.p, draw(1300).p);
+        EXPECT_EQ(middle, SingleBitmapPixels(draw(1500)));
+
+        // The implicit end at frame 50 moves from 2 seconds to 1 when FPS doubles.
+        renderer.SetStr(0, L"{\\an7\\pos(80,80)\\bord0\\shad0\\p1\\1c&H000000&"
+                           L"\\t(\\1c&HFFFFFF&)}m 0 0 l 60 0 30 40", true);
+        renderer.ConvertToFrameBased(25);
+        EXPECT_NE(middle, SingleBitmapPixels(draw(1250, 25)));
+        EXPECT_EQ(middle, SingleBitmapPixels(draw(750, 50)));
     }
 }
 

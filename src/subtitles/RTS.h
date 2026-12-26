@@ -318,20 +318,14 @@ public:
         STSStyle from, to, current;
         int start, end;
         double accel;
-
-        bool RotationChanged(const STSStyle& base) const
-        {
-            return current.fontAngleX != base.fontAngleX || current.fontAngleY != base.fontAngleY ||
-                current.fontAngleZ != base.fontAngleZ;
-        }
     };
     std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     // Relative to the event start. A transform may be dormant for most of an event.
     int                      m_transformUntil = INT_MAX;
     bool                     m_hasJitter = false;
     bool                     m_karaoke = false;
-    bool                     m_fAnimated;  // Layout needs time-dependent parsing.
-    bool                     m_fAnimated2; // Output can vary during the event.
+    bool                     m_dynamicLayout = false;  // Layout needs time-dependent parsing.
+    bool                     m_animatedOutput = false; // Output can change even with a cached layout.
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
     SharedPtrModEffectState  m_mod_effects;
@@ -361,6 +355,7 @@ public:
 
     void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
 
+    bool PolygonRotationChanged() const;
     bool HasFixedCoverage() const;
     SharedPtrOverlay PolygonCoverage(CPoint p, CPoint origin, const SubpixelPositionControler& control);
     void MakeLines(CSize size, CRect marginRect);
@@ -586,6 +581,7 @@ private:
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, const STSStyle& org,
                       std::vector<STSStyle>& fontStack);
 
+    int AnimationEnd() const { return m_animEnd ? m_animEnd : m_delay; }
     double CalcAnimation(double dst, double src, bool fAnimate);
     COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
