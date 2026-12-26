@@ -332,7 +332,8 @@ public:
     //@return: the ptr to the STSSegment found, return NULL if such STSSegment not exist
     STSSegment* SearchSubs2(int t, double fps, /*[out]*/ int* iSegment=NULL, int* nSegments=NULL);
 
-    const STSSegment* GetSegment(int iSegment) {return iSegment >= 0 && iSegment < (int)m_segments.GetCount() ? &m_segments[iSegment] : NULL;}
+    // Materializes deferred ASS events on indexed segment access.
+    const STSSegment* GetSegment(int iSegment);
 
     STSStyle* GetStyle(int i);
     bool      GetStyle(int i, STSStyle* const stss);
