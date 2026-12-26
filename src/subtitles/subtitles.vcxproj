@@ -81,6 +81,7 @@
     <ClCompile Include="STS.cpp" />
     <ClCompile Include="subpixel_position_controler.cpp" />
     <ClCompile Include="SubtitleInputPin.cpp" />
+    <ClCompile Include="SubtitleTextFormats.cpp" />
     <ClCompile Include="TextFile.cpp" />
     <ClCompile Include="USFSubtitles.cpp" />
     <ClCompile Include="VobSubFile.cpp" />
@@ -126,6 +127,7 @@
     <ClInclude Include="STS.h" />
     <ClInclude Include="subpixel_position_controler.h" />
     <ClInclude Include="SubtitleInputPin.h" />
+    <ClInclude Include="SubtitleTextFormats.h" />
     <ClInclude Include="SubtitleRenderBackend.h" />
     <ClInclude Include="TextRendererMode.h" />
     <ClInclude Include="VsFilterCompatibility.h" />

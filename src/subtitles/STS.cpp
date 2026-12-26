@@ -28,6 +28,7 @@
 #include <fstream>
 
 #include "CAutoTiming.h"
+#include "SubtitleTextFormats.h"
 
 #include <algorithm>
 #include <vector>
@@ -2129,37 +2130,30 @@ static bool OpenRealText(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 
 typedef bool (*STSOpenFunct)(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
 
-typedef struct {STSOpenFunct open; tmode mode;} OpenFunctStruct;
+struct OpenFunctStruct
+{
+    STSOpenFunct open;
+    tmode mode;
+    const TCHAR* name;
+    SubtitleTextFormat format = SubtitleTextFormat::Other;
+};
 
 static constexpr OpenFunctStruct OpenFuncts[] =
 {
-    OpenSubStationAlpha, TIME,
-    OpenSubRipper      , TIME,
-    OpenOldSubRipper   , TIME,
-    OpenSubViewer      , TIME,
-    OpenMicroDVD       , FRAME,
-    OpenSami           , TIME,
-    OpenVPlayer        , TIME,
-    OpenXombieSub      , TIME,
-    OpenUSF            , TIME,
-    OpenMPL2           , TIME,
-    OpenRealText       , TIME,
-};
-
-static constexpr int nOpenFuncts = countof(OpenFuncts);
-
-static constexpr TCHAR *func_name[] = {
-    TEXT("OpenSubStationAlpha"),
-    TEXT("OpenSubRipper"),
-    TEXT("OpenOldSubRipper"),
-    TEXT("OpenSubViewer"),
-    TEXT("OpenMicroDVD"),
-    TEXT("OpenSami"),
-    TEXT("OpenVPlayer"),
-    TEXT("OpenXombieSub"),
-    TEXT("OpenUSF"),
-    TEXT("OpenMPL2"),
-    TEXT("OpenRealText")
+    { OpenSubStationAlpha, TIME, TEXT("OpenSubStationAlpha"), SubtitleTextFormat::SubStationAlpha },
+    { SubtitleTextFormats::OpenWebVTT, TIME, TEXT("OpenWebVTT"), SubtitleTextFormat::WebVTT },
+    { SubtitleTextFormats::OpenTTML, TIME, TEXT("OpenTTML"), SubtitleTextFormat::TTML },
+    { OpenSubRipper, TIME, TEXT("OpenSubRipper") },
+    { OpenOldSubRipper, TIME, TEXT("OpenOldSubRipper") },
+    { OpenSubViewer, TIME, TEXT("OpenSubViewer") },
+    { OpenMicroDVD, FRAME, TEXT("OpenMicroDVD") },
+    { OpenSami, TIME, TEXT("OpenSami") },
+    { OpenVPlayer, TIME, TEXT("OpenVPlayer") },
+    { OpenXombieSub, TIME, TEXT("OpenXombieSub") },
+    { OpenUSF, TIME, TEXT("OpenUSF") },
+    { OpenMPL2, TIME, TEXT("OpenMPL2") },
+    { OpenRealText, TIME, TEXT("OpenRealText") },
+    { SubtitleTextFormats::OpenLRC, TIME, TEXT("OpenLRC"), SubtitleTextFormat::LRC },
 };
 
 //
@@ -2183,6 +2177,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_vsfilter_compatibility_mode = VSFILTER_COMPATIBILITY_XY;
     m_legacy_events_deferred = false;
     m_opening_from_memory  = false;
+    m_textFormat           = SubtitleTextFormat::Unknown;
 }
 
 CSimpleTextSubtitle::~CSimpleTextSubtitle()
@@ -2206,6 +2201,8 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_collisions                   = sts.m_collisions;
     m_fScaledBAS                   = sts.m_fScaledBAS;
     m_encoding                     = sts.m_encoding;
+    m_textFormat                   = sts.m_textFormat;
+    m_webVTTContext                = sts.m_webVTTContext;
     m_defaultStyle                 = sts.m_defaultStyle;
     m_fForcedDefaultStyle          = sts.m_fForcedDefaultStyle;
     m_render_backend               = NormalizeBackend(sts.m_render_backend);
@@ -2305,6 +2302,8 @@ void CSimpleTextSubtitle::Empty()
     m_defaultWrapStyle = 0;
     m_collisions = 0;
     m_fScaledBAS = false;
+    m_textFormat = SubtitleTextFormat::Unknown;
+    m_webVTTContext.cueStyles.clear();
 }
 
 static bool SegmentCompStart(const STSSegment& segment, int start)
@@ -3024,13 +3023,13 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
 
     ULONGLONG pos = f->GetPosition();
 
-    for(int i = 0; i < nOpenFuncts; i++)
+    for (const auto& parser : OpenFuncts)
     {
-        XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<func_name[i]<<" begin" );
-        const bool skip_events = defer_events && OpenFuncts[i].open == OpenSubStationAlpha;
+        XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<parser.name<<" begin" );
+        const bool skip_events = defer_events && parser.open == OpenSubStationAlpha;
         const bool opened = skip_events
             ? OpenSubStationAlphaEx(f, *this, CharSet, true, false)
-            : OpenFuncts[i].open(f, *this, CharSet);
+            : parser.open(f, *this, CharSet);
         if(!opened /*|| !GetCount()*/)
         {
             if(m_entries.GetCount() > 0)
@@ -3049,14 +3048,15 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
             Empty();
             continue;
         }
-        XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<func_name[i]<<" succeeded" );
+        XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<parser.name<<" succeeded" );
 
         m_name = name;
-        m_mode = OpenFuncts[i].mode;
+        m_mode = parser.mode;
         m_encoding = f->GetEncoding();
         m_path = f->GetFilePath();
         m_source_charset = CharSet;
-        m_simple = i > 0;
+        m_textFormat = parser.format;
+        m_simple = m_textFormat != SubtitleTextFormat::SubStationAlpha;
 
         CWebTextFile f2(CTextFile::UTF8);
         if(f2.Open(f->GetFilePath() + _T(".style")))

@@ -73,6 +73,7 @@
     </ClCompile>
     <ClCompile Include="libass_bitmap_test.cpp" />
     <ClCompile Include="libass_regression_test.cpp" />
+    <ClCompile Include="subtitle_format_contract_test.cpp" />
     <ClCompile Include="overall_test.cpp" />
     <ClCompile Include="..\..\src\filters\transform\vsfilter\vfr.cpp" />
   </ItemGroup>

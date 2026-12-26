@@ -36,6 +36,7 @@
 #include "TextRendererMode.h"
 #include "VsFilterCompatibility.h"
 #include "mod_style.h"
+#include "SubtitleTextFormats.h"
 
 typedef enum {TIME, FRAME} tmode; // the meaning of STSEntry::start/end
 
@@ -228,6 +229,8 @@ public:
     CString        m_path;
     CString        m_mod_resource_path;
     ModImageCache  m_mod_image_cache;
+    SubtitleTextFormat m_textFormat;
+    WebVTTContext  m_webVTTContext;
 
     CSize          m_dstScreenSize;
     int            m_defaultWrapStyle;
