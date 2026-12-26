@@ -1831,7 +1831,6 @@ CSubtitle::CSubtitle()
     memset(m_effects, 0, sizeof(Effect*)*EF_NUMBEROFEFFECTS);
     m_clipInverse = false;
     m_scalex = m_scaley = 1;
-    m_fAnimated2 = false;
 
     m_target_scale_x = m_target_scale_y = 1.0;
     m_hard_position_level = -1;
@@ -2999,9 +2998,6 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         static const CStringW empty;
         const CStringW& p = params.IsEmpty() ? empty : params[0].text;
         const double value = params.IsEmpty() ? 0 : params[0].value;
-        if (cmd_type == CMD_kt || cmd_type == CMD_k || cmd_type == CMD_K ||
-            cmd_type == CMD_kf || cmd_type == CMD_ko)
-            sub->m_karaoke = true;
         switch ( cmd_type )
         {
         case CMD_c:
@@ -3081,10 +3077,6 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                             params[1].value, layer.image_x_offset, fAnimate));
                         layer.image_y_offset = static_cast<int>(CalcAnimation(
                             params[2].value, layer.image_y_offset, fAnimate));
-                    }
-                    if (fAnimate && params.GetCount() >= 3) {
-                        sub->m_fAnimated = true;
-                        sub->m_fAnimated2 = true;
                     }
                 }
                 break;
@@ -3240,7 +3232,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_fade:
         case CMD_fad:
             {
-                sub->m_fAnimated2 = true;
+                sub->m_animatedOutput = true;
                 if(params.GetCount() == 7 && !sub->m_effects[EF_FADE])// {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])
                 {
                     if(Effect* e = DEBUG_NEW Effect)
@@ -3430,48 +3422,25 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     mod.feature_mask |= MOD_FEATURE_JITTER;
                     // A later style reset can leave jitter on earlier words.
                     sub->m_hasJitter = true;
-                    sub->m_fAnimated2 = true;
+                    sub->m_animatedOutput = true;
                 }
                 break;
             }
         case CMD_kt:
-            {
-                m_kstart = !p.IsEmpty()
-                           ? value*10
-                           : 0;
-                m_kend = m_kstart;
-                sub->m_fAnimated2 = true;
-                break;
-            }
         case CMD_kf:
         case CMD_K:
-            {
-                m_ktype = 1;
-                m_kstart = m_kend;
-                m_kend += !p.IsEmpty()
-                          ? value*10
-                          : 1000;
-                sub->m_fAnimated2 = true;
-                break;
-            }
         case CMD_ko:
-            {
-                m_ktype = 2;
-                m_kstart = m_kend;
-                m_kend += !p.IsEmpty()
-                          ? value*10
-                          : 1000;
-                sub->m_fAnimated2 = true;
-                break;
-            }
         case CMD_k:
             {
-                m_ktype = 0;
-                m_kstart = m_kend;
-                m_kend += !p.IsEmpty()
-                          ? value*10
-                          : 1000;
-                sub->m_fAnimated2 = true;
+                sub->m_karaoke = true;
+                sub->m_animatedOutput = true;
+                if (cmd_type == CMD_kt) {
+                    m_kstart = m_kend = p.IsEmpty() ? 0 : value * 10;
+                } else {
+                    m_ktype = cmd_type == CMD_k ? 0 : cmd_type == CMD_ko ? 2 : 1;
+                    m_kstart = m_kend;
+                    m_kend += p.IsEmpty() ? 1000 : value * 10;
+                }
                 break;
             }
         // Like \move, MOD curves change placement at draw time. Their control
@@ -3504,47 +3473,31 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         effect.move_t[0] = static_cast<int>(params[8].value);
                         effect.move_t[1] = static_cast<int>(params[9].value);
                     }
-                    sub->m_fAnimated2 = true;
+                    sub->m_animatedOutput = true;
                 }
                 break;
             }
         case CMD_moves3:
-            {
-                if ((params.GetCount() == 6 || params.GetCount() == 8)
-                        && !sub->HasMovement()) {
-                    ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
-                    effect.feature_mask |= MOD_EFFECT_MOVE;
-                    effect.move_type = MOD_MOVE_QUADRATIC;
-                    for (int point = 0; point < 3; ++point) {
-                        effect.move_points[point].SetPoint(
-                            static_cast<int>(sub->m_scalex * params[point * 2].value * MAX_SUB_PIXEL),
-                            static_cast<int>(sub->m_scaley * params[point * 2 + 1].value * MAX_SUB_PIXEL));
-                    }
-                    if (params.GetCount() == 8) {
-                        effect.move_t[0] = static_cast<int>(params[6].value);
-                        effect.move_t[1] = static_cast<int>(params[7].value);
-                    }
-                    sub->m_fAnimated2 = true;
-                }
-                break;
-            }
         case CMD_moves4:
             {
-                if ((params.GetCount() == 8 || params.GetCount() == 10)
-                        && !sub->HasMovement()) {
+                const bool cubic = cmd_type == CMD_moves4;
+                const size_t pointCount = cubic ? 4 : 3;
+                const size_t coordinateCount = pointCount * 2;
+                const bool hasTimes = params.GetCount() == coordinateCount + 2;
+                if ((params.GetCount() == coordinateCount || hasTimes) && !sub->HasMovement()) {
                     ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
                     effect.feature_mask |= MOD_EFFECT_MOVE;
-                    effect.move_type = MOD_MOVE_CUBIC;
-                    for (int point = 0; point < 4; ++point) {
+                    effect.move_type = cubic ? MOD_MOVE_CUBIC : MOD_MOVE_QUADRATIC;
+                    for (size_t point = 0; point < pointCount; ++point) {
                         effect.move_points[point].SetPoint(
                             static_cast<int>(sub->m_scalex * params[point * 2].value * MAX_SUB_PIXEL),
                             static_cast<int>(sub->m_scaley * params[point * 2 + 1].value * MAX_SUB_PIXEL));
                     }
-                    if (params.GetCount() == 10) {
-                        effect.move_t[0] = static_cast<int>(params[8].value);
-                        effect.move_t[1] = static_cast<int>(params[9].value);
+                    if (hasTimes) {
+                        effect.move_t[0] = static_cast<int>(params[coordinateCount].value);
+                        effect.move_t[1] = static_cast<int>(params[coordinateCount + 1].value);
                     }
-                    sub->m_fAnimated2 = true;
+                    sub->m_animatedOutput = true;
                 }
                 break;
             }
@@ -3567,8 +3520,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         effect.clip_t[0] = static_cast<int>(params[4].value);
                         effect.clip_t[1] = static_cast<int>(params[5].value);
                     }
-                    sub->m_fAnimated = true;
-                    sub->m_fAnimated2 = true;
+                    sub->m_dynamicLayout = true;
+                    sub->m_animatedOutput = true;
                 }
                 break;
             }
@@ -3589,7 +3542,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                                 e->t[i] = static_cast<int>(params[4+i].value);
                         }
                         sub->m_effects[EF_MOVE] = e;
-                        sub->m_fAnimated2 = true;
+                        sub->m_animatedOutput = true;
                     }
                 }
                 break;
@@ -3621,7 +3574,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         effect.org_t[1] = static_cast<int>(params[5].value);
                     }
                     // ParseScript interpolates the origin independently of the style.
-                    sub->m_fAnimated2 = true;
+                    sub->m_animatedOutput = true;
                 }
                 break;
             }
@@ -3745,11 +3698,11 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     if (params.GetCount() == 4) m_animAccel = params[2].value;
                 }
                 sub->m_transformUntil = (std::min)(sub->m_transformUntil,
-                    StableUntil(m_time, m_animStart, m_animEnd ? m_animEnd : m_delay));
+                    StableUntil(m_time, m_animStart, AnimationEnd()));
                 // A final rotation/color transform does not change line metrics.
                 // Compile its endpoints once. Chained or relative overrides still
                 // need the full parser, as do later changes to the base style.
-                if (!fAnimate && !sub->m_fAnimated && sub->m_words.IsEmpty() &&
+                if (!fAnimate && !sub->m_dynamicLayout && sub->m_words.IsEmpty() &&
                     sub->HasMovement() && !pos && !assTag.embeded.IsEmpty() &&
                     HasSimplePolygonPaint(mod_style.get()))
                 {
@@ -3778,8 +3731,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     }
                 }
                 ParseSSATag(sub, assTag.embeded, style, org, mod_style, true);
-                sub->m_fAnimated = true;
-                sub->m_fAnimated2 = true;
+                sub->m_dynamicLayout = true;
+                sub->m_animatedOutput = true;
                 break;
             }
         case CMD_u:
@@ -3972,8 +3925,8 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
 
 double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimate)
 {
-    int s = m_animStart ? m_animStart : 0;
-    int e = m_animEnd ? m_animEnd : m_delay;
+    const int s = m_animStart;
+    const int e = AnimationEnd();
     if(fabs(dst-src) >= 0.0001 && fAnimate)
     {
         if(m_time < s) dst = src;
@@ -4025,6 +3978,8 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
             m_animStart = a->start;
             m_animEnd = a->end;
             m_animAccel = a->accel;
+            // The cached cutoff may reflect a different time or event duration.
+            sub->m_transformUntil = StableUntil(m_time, m_animStart, AnimationEnd());
             STSStyle& style = a->current;
             style.fontAngleX = CalcAnimation(a->to.fontAngleX, a->from.fontAngleX, true);
             style.fontAngleY = CalcAnimation(a->to.fontAngleY, a->from.fontAngleY, true);
@@ -4074,7 +4029,6 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     sub->m_clip.SetRect(0, 0, m_size.cx>>3, m_size.cy>>3);
     sub->m_scrAlignment = -stss.scrAlignment;
     sub->m_wrapStyle    = m_defaultWrapStyle;
-    sub->m_fAnimated    = false;
     sub->m_relativeTo   = stss.relativeTo;
     sub->m_scalex       = m_dstScreenSize.cx > 0 ? 1.0 * m_size.cx / (m_dstScreenSize.cx*MAX_SUB_PIXEL) : 1.0;
     sub->m_scaley       = m_dstScreenSize.cy > 0 ? 1.0 * m_size.cy / (m_dstScreenSize.cy*MAX_SUB_PIXEL) : 1.0;
@@ -4180,10 +4134,10 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
         str = str.Mid(i);
     }
     if( sub->m_effects[EF_BANNER] || sub->m_effects[EF_SCROLL] )
-        sub->m_fAnimated2 = true;
+        sub->m_animatedOutput = true;
     // just a "work-around" solution... in most cases nobody will want to use \org together with moving but without rotating the subs
     if(sub->HasOrigin() && (sub->HasMovement() || sub->m_effects[EF_BANNER] || sub->m_effects[EF_SCROLL]))
-        sub->m_fAnimated = true;
+        sub->m_dynamicLayout = true;
     sub->m_scrAlignment = abs(sub->m_scrAlignment);
     // A top-left anchored drawing with an explicit position never uses its
     // line dimensions for placement. Only the regular renderer needs a CLine.
@@ -4199,7 +4153,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
         if (sub->m_polygonAnimation)
         {
             sub->m_polygonAnimation->current = w->m_style.get();
-            sub->m_fAnimated = false; // The polygon layout can be reused as its paint changes.
+            sub->m_dynamicLayout = false; // The polygon layout can be reused as its paint changes.
         }
     }
     else
@@ -4219,7 +4173,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
         sub->CreateClippers(m_size, m_video_rect.Size());
         sub->MakeLines(m_size, marginRect);
     }
-    if (!sub->m_fAnimated)
+    if (!sub->m_dynamicLayout)
     {
         if (!m_subtitleCache.SetAt(entry, sub))
         {
@@ -4242,7 +4196,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     if (cached != m_animatedEntries.end() && (uniformText ||
         (sub->HasMovement() && m_time < sub->m_transformUntil &&
          !sub->m_effects[EF_SCROLL] && !sub->m_effects[EF_BANNER]))) {
-        sub->m_fAnimated = false;
+        sub->m_dynamicLayout = false;
         cached->second.layoutFrom = m_time;
         cached->second.layout = std::move(owned);
         return {sub, nullptr};
@@ -4370,11 +4324,22 @@ namespace
     constexpr int LookaheadMs = 2000;
 }
 
+// Compiled transforms change only angles and colours. Colour changes alone
+// can reuse the rasterized shape at the current origin and subpixel position.
+bool CSubtitle::PolygonRotationChanged() const
+{
+    if (!m_polygonAnimation) return false;
+    const auto& current = m_polygonAnimation->current;
+    const auto& base = m_simplePolygon->m_style.get();
+    return current.fontAngleX != base.fontAngleX || current.fontAngleY != base.fontAngleY ||
+        current.fontAngleZ != base.fontAngleZ;
+}
+
 // Simple polygons can follow MOD curves or moving origins. Only reuse
 // coverage when the geometry stays fixed, even if the colour fades.
 bool CSubtitle::HasFixedCoverage() const
 {
-    if (!m_simplePolygon || m_fAnimated || m_polygonAnimation || m_mod_effects) return false;
+    if (!m_simplePolygon || m_dynamicLayout || m_polygonAnimation || m_mod_effects) return false;
     const auto& move = *m_effects[EF_MOVE];
     return move.param[0] == move.param[2] && move.param[1] == move.param[3];
 }
@@ -4542,7 +4507,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         auto lookup = GetSubtitle(entry);
         CSubtitle* s = lookup.subtitle;
         if(!s) continue;
-        stss->animated |= s->m_fAnimated2;
+        stss->animated |= s->m_animatedOutput;
         auto limitReuse = [&](int until) {
             if (until < m_delay)
                 m_active.until = (std::min)(m_active.until, t + (until - m_time));
@@ -4561,8 +4526,6 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         };
         if (s->m_karaoke || s->m_effects[EF_BANNER] || s->m_effects[EF_SCROLL])
             m_active.until = t;
-        else if (auto* anim = s->m_polygonAnimation.get())
-            limitReuse(StableUntil(m_time, anim->start, anim->end ? anim->end : m_delay));
         else
             limitReuse(s->m_transformUntil);
         if (s->m_hasJitter && m_active.until > t) {
@@ -4789,7 +4752,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 mod_clip_offset.y = static_cast<int>(mod_clip_offset.y * s->m_target_scale_y);
             }
         }
-        if(!fPosOverride && !fOrgOverride && !s->m_fAnimated)
+        if(!fPosOverride && !fOrgOverride && !s->m_dynamicLayout)
             r = m_sla.AllocRect(s, segment, entry, stse.layer, m_collisions);
         CPoint org;
         org.x = (s->m_scrAlignment%3) == 1 ? r.left   : 
@@ -4996,17 +4959,12 @@ namespace
                 }
                 bounds |= layer.dirty;
             }
+            else if (line.s->PolygonRotationChanged())
+            {
+                animated.push_back(&layer);
+            }
             else
             {
-                // Compiled transforms only animate angles and colours. When
-                // the angles match, use the shared cache at the current origin
-                // and subpixel position. Colour and fade are applied at draw time.
-                if (auto* anim = line.s->m_polygonAnimation.get()) {
-                    if (anim->RotationChanged(layer.polygon->m_style.get())) {
-                        animated.push_back(&layer);
-                        continue;
-                    }
-                }
                 layer.overlay = line.s->PolygonCoverage(layer.p, layer.origin, config.subpixel);
             }
         }
@@ -5254,11 +5212,8 @@ void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size,
     {
         const CSubtitle2& sub2 = sub2List.GetNext(pos);
         CompositeDrawItemList& compDrawItemList = compDrawItemListList->GetAt(compDrawItemListList->AddTail());
-        // Compare before RenderOneSubtitle installs the new style. Colour-only
-        // changes can reuse cached coverage, even in a dense animation.
-        const auto* anim = sub2.s->m_polygonAnimation.get();
-        const auto* polygon = sub2.s->m_simplePolygon;
-        const bool rotating = anim && anim->RotationChanged(polygon->m_style.get());
+        // Compare before RenderOneSubtitle installs the new style.
+        const bool rotating = sub2.s->PolygonRotationChanged();
         RenderOneSubtitle(output_size, video_org, margin_rect, sub2, &compDrawItemList, config);
         // Coverage is independent of the eventual bitmap groups and blend order.
         if (rotating) {
