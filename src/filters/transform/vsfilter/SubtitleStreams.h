@@ -24,6 +24,7 @@ public:
 
     void Clear();
     void AddExternal(ISubStream* stream, const CString& path);
+    bool HasExternalSource(const CString& path) const;
     int Replace(SubtitleStreams&& next, int previousLanguage);
     void AddEmbedded(ISubStream* stream);
     void Remove(ISubStream* stream);

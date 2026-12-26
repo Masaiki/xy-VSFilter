@@ -47,7 +47,7 @@ Use `begin` with `end`, `dur` or both. The earlier end wins when both are presen
 
 UTF-8, PGS and DVB tracks can connect with missing or incomplete optional track information. A zero private-data offset on these tracks means no private data. Invalid nonzero offsets are rejected.
 
-The default auto-load extension list appends `vtt;lrc;ttml` after the previous default list, preserving previous priority. Missing configuration or exactly the old default migrates to the appended list. Custom lists, including an explicit empty value, are left unchanged.
+The default auto-load extension list appends `vtt;lrc;ttml` after the previous default list, preserving previous priority. A missing list or an exact match for the old default uses the appended list. Both filters retain saved custom lists, including an explicit empty value, when the saved configuration passes the filter's version compatibility check. With an incompatible configuration, the filters use the new default list. The XySubFilter auto-load helper reads the saved list for its decision to load the filter without applying the version compatibility check.
 
 `.mks` is not an independently decoded external subtitle file here. Matroska subtitle streams in `.mks` depend on the player and splitter exposing supported embedded subtitle media types; adding `.mks` to an extension list alone is insufficient.
 

@@ -86,22 +86,35 @@ DWORD SubtitleFileWatcher::Run(CCritSec& lock, IDirectVobSub& filter, const std:
         // revision until Open succeeds and publishes its new list via SetFiles.
         bool changed = false;
         std::list<CHandle> readers;
+        std::vector<CString> missing;
         for (const auto& file : m_files) {
             const FILETIME current = LastWrite(file.first);
-            if (!CompareFileTime(&current, &file.second)) continue;
+            if (!CompareFileTime(&current, &file.second)) {
+                // Keep an existing zero stamp without triggering a reload.
+                if (!current.dwLowDateTime && !current.dwHighDateTime) missing.push_back(file.first);
+                continue;
+            }
             changed = true;
             HANDLE reader = CreateFile(file.first, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (reader == INVALID_HANDLE_VALUE) {
                 const DWORD error = GetLastError();
                 // A removed companion (such as .style) is a change in its own right.
-                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+                    missing.push_back(file.first);
+                    continue;
+                }
                 pending = true;
                 break;
             }
             readers.emplace_back(reader);
         }
-        if (changed && !pending && !reload()) {
+        if (!changed || pending) continue;
+        if (reload()) {
+            // Keep watching paths omitted by a partial reload. SetFiles has
+            // already requested a refresh and may have published a real stamp.
+            for (const auto& path : missing) m_files.emplace(path, FILETIME{});
+        } else {
             // Keep the old files and timestamps. A subsequent write can fix a parse error.
             XY_LOG_WARN("Could not reload subtitles, keeping previous streams");
         }

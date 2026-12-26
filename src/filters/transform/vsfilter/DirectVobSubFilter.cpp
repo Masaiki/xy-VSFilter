@@ -1456,7 +1456,8 @@ bool CDirectVobSubFilter::Open(bool reload)
             next.AddExternal(pSubStream, path);
             files.emplace(path, stamp);
         } else if (reload && m_watcher.IsWatched(path)) {
-            return false;
+            if (m_streams.HasExternalSource(path)) return false;
+            files.emplace(path, stamp);
         }
     }
 
