@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter">
+  <body>
+    <div>
+      <p begin="00:00:01.000" end="00:00:03.000"><span>你好 &amp; 世界</span><br/>第二行</p>
+      <p begin="4s" dur="2s">seconds cue</p>
+    </div>
+  </body>
+</tt>

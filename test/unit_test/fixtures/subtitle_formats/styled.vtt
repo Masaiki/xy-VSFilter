@@ -1,0 +1,15 @@
+WEBVTT
+
+REGION
+id:main
+width:40%
+lines:3
+
+STYLE
+::cue(.red) { color: red; background-color: black; }
+::cue(.outer) { color: blue; }
+
+NOTE this note has an arrow --> that is not a cue
+
+00:00:01.000 --> 00:00:03.000 align:center
+<c.red><c.outer>彩色 <b>嵌套</b>文字</c></c>

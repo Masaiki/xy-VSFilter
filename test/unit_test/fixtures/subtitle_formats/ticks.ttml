@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:tickRate="10000000">
+  <body><div><p begin="10000000t" end="25000000t">tick timed cue</p></div></body>
+</tt>
