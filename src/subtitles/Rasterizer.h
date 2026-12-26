@@ -165,6 +165,7 @@ public:
     {
         mOffsetX=mOffsetY=mWidth=mHeight=0;
         mOverlayWidth=mOverlayHeight=mOverlayPitch=0;
+        mBodyLeft=mBodyWidth=0;
         mVsFilterModGradientWidth=mVsFilterModGradientHeight=0;
         mVsFilterModGradientOffsetX=mVsFilterModGradientOffsetY=0;
         mfWideOutlineEmpty = false;
@@ -180,6 +181,7 @@ public:
         mBorder.reset();
         mOffsetX=mOffsetY=mWidth=mHeight=0;
         mOverlayWidth=mOverlayHeight=mOverlayPitch=0;
+        mBodyLeft=mBodyWidth=0;
         mVsFilterModGradientWidth=mVsFilterModGradientHeight=0;
         mVsFilterModGradientOffsetX=mVsFilterModGradientOffsetY=0;
         mfWideOutlineEmpty = false;
@@ -197,6 +199,8 @@ public:
     int mWidth, mHeight;
 
     int mOverlayWidth, mOverlayHeight, mOverlayPitch;
+    // Unpadded path bounds in eighth-pixels relative to the overlay.
+    int mBodyLeft, mBodyWidth;
     int mVsFilterModGradientWidth, mVsFilterModGradientHeight;
     int mVsFilterModGradientOffsetX, mVsFilterModGradientOffsetY;
 
@@ -232,8 +236,7 @@ public:
     static bool Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
         SharedPtrOverlay overlay, bool vsfilter_mod_compatibility = false);
 
-    static int ModBlurPadding(float be_strength, double gaussian_blur_strength);
-    static bool IsItReallyBlur(float be_strength, double gaussian_blur_strength);
+    static bool IsItReallyBlur(float be_strength, double gaussian_blur_strength, bool mod = false);
     static bool OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength, 
         double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay);
 

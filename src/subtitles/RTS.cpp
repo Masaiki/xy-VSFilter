@@ -248,7 +248,7 @@ bool CWord::Append(const SharedPtrCWord& w)
 
 void CWord::PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay)
 {
-    if( Rasterizer::IsItReallyBlur(m_style.get().fBlur, m_style.get().fGaussianBlur) )
+    if (Rasterizer::IsItReallyBlur(m_style.get().fBlur, m_style.get().fGaussianBlur, m_mod_compatibility_mode))
     {
         overlay->reset(DEBUG_NEW Overlay());
         if (!Rasterizer::Blur(
@@ -1782,13 +1782,14 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             if (t >= 1) {
                 sw[1] = 0xffffffff;
             } else if (w->m_mod_compatibility_mode) {
-                // VSFilterMod uses the painted width (including blur), then
-                // counts the divider pixel as part of the primary color.
-                const auto& overlay = body_pm->Paint();
-                const auto& style = w->m_style.get();
-                const int padding = Rasterizer::ModBlurPadding(style.fBlur, style.fGaussianBlur);
-                const double width = overlay->mVsFilterModGradientWidth * 8.0 + padding;
-                sw[3] = 1 + (static_cast<int>(style.outlineWidthX * w->m_target_scale_x + t * width) >> 3);
+                // Only the active sweep follows the unpadded path. MOD includes
+                // the divider pixel in the primary color.
+                if (w->m_ktype == 1 && time >= w->m_kstart) {
+                    const auto& overlay = body_pm->Paint();
+                    sw[3] = 1 + ((overlay->mBodyLeft + static_cast<int>(t * overlay->mBodyWidth)) >> 3);
+                } else {
+                    sw[3] = 1 + (static_cast<int>(w->m_style.get().outlineWidthX * w->m_target_scale_x) >> 3);
+                }
             } else {
                 sw[3] = (int)((w->m_style.get().outlineWidthX + t*w->m_width)*w->m_target_scale_x) >> 3;
             }
@@ -2940,7 +2941,7 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                     arg.value = 0; // Nested tags or a vector path.
                 else if ((cmd_type == CMD_t && count == 4 && k < 2) ||
                          ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count == 2) ||
-                         ((cmd_type == CMD_fscx || cmd_type == CMD_fscy || cmd_type == CMD_be) && mod) ||
+                         (cmd_type == CMD_be && mod) ||
                          (cmd_type == CMD_move && k >= 4) || (cmd_type == CMD_moves3 && k >= 6) ||
                          ((cmd_type == CMD_mover || cmd_type == CMD_moves4) && k >= 8))
                     arg.value = wcstol(text, NULL, 10);
@@ -4888,7 +4889,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
     CPoint sub = control.GetSubpixel(p);
     auto overlay = std::make_shared<Overlay>();
     if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
-    if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur))
+    if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur, m_mod_compatibility_mode))
     {
         auto blurred = std::make_shared<Overlay>();
         if (Rasterizer::Blur(*overlay, style.fBlur, style.fGaussianBlur,

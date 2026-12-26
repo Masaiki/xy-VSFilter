@@ -156,6 +156,34 @@ TEST(OverallTest, CsriRendersAtExactStartTime)
     csri_close(instance);
 }
 
+TEST(OverallTest, ModCsriIncludesStartAndExcludesEnd)
+{
+    const char script[] = "1\n00:00:01,640 --> 00:00:02,030\nBoundary\n\n";
+    auto* mod = csri_renderer_byname((string("vsfilter_textsub_mod") + suffix).c_str(), nullptr);
+    ASSERT_NE(nullptr, mod);
+    auto* instance = csri_open_mem(mod, script, sizeof(script) - 1, nullptr);
+    ASSERT_NE(nullptr, instance);
+    const csri_fmt fmt = {CSRI_F_BGR_, 640, 360};
+    EXPECT_EQ(0, csri_request_fmt(instance, &fmt));
+    vector<unsigned char> pixels(fmt.width * fmt.height * 4);
+    csri_frame frame = {};
+    frame.pixfmt = fmt.pixfmt;
+    frame.planes[0] = pixels.data();
+    frame.strides[0] = fmt.width * 4;
+    auto visible = [&](double seconds) {
+        fill(pixels.begin(), pixels.end(), 0);
+        csri_render(instance, &frame, seconds);
+        return any_of(pixels.begin(), pixels.end(), [](unsigned char c) { return c != 0; });
+    };
+    EXPECT_FALSE(visible(1.6399999));
+    EXPECT_TRUE(visible(1.64));
+    EXPECT_TRUE(visible(1.6400001));
+    EXPECT_TRUE(visible(2.0299999));
+    EXPECT_FALSE(visible(2.03));
+    EXPECT_FALSE(visible(2.0300001));
+    csri_close(instance);
+}
+
 TEST(OverallTest, SelectsCsriBackendsForMemorySubtitles)
 {
     static const char script[] = R"ass([Script Info]
@@ -249,6 +277,21 @@ TEST(OverallTest, ModSplineRoundsControlPointsAndEndpointsLikeReference)
     };
     check("m 4.1875 9.015625 s 2.453125 0.546875 6.90625 2.890625 4.4375 1.046875 c", 43, 42, 195, 197);
     check("m 0.859375 8.484375 s 1.703125 0.15625 7.828125 4.5625 7.296875 10 c", 46, 44, 199, 201);
+}
+
+TEST(OverallTest, ModSmallBlurPreservesGradientPaddingAndEdgeCoverage)
+{
+    const string pos = "\\pos(100,100)";
+    const string gradient = "\\1vc(0,FFFFFF,0,FFFFFF)";
+    const int edge = (125 * 640 + 100) * 4;
+    const int right = (125 * 640 + 259) * 4;
+    EXPECT_EQ(250, RenderModBox(pos + gradient, 1)[right]);
+    EXPECT_EQ(248, RenderModBox(pos + gradient + "\\blur0.1", 1)[right]);
+    EXPECT_EQ(253, RenderModBox(pos + "\\blur0.33", 1)[edge]);
+
+    const string path = "m 0 0 l 160 0 160 50 0 50";
+    EXPECT_EQ(RenderDrawing(pos, path, 1, {}, "vsfilter_textsub"),
+              RenderDrawing(pos + "\\blur0.33", path, 1, {}, "vsfilter_textsub"));
 }
 
 TEST(OverallTest, ModEdgeBlurParsesIntegerTargetsBeforeInterpolation)
@@ -412,7 +455,7 @@ TEST(OverallTest, ModBlendMatchesReferenceOnGray)
     EXPECT_EQ(171, gradient[(130 * 640 + 130) * 4]);
 }
 
-TEST(OverallTest, ModKaraokeUsesPaintedWidthAndIncludesDivider)
+TEST(OverallTest, ModKaraokeSweepsTheBodyIndependentlyOfBlurAndOutline)
 {
     const string karaoke = "\\pos(100,100)\\1c&HFF&\\2c&HFF00&\\kf200";
     auto lastRed = [&](const string& extra, double time) {
@@ -425,13 +468,36 @@ TEST(OverallTest, ModKaraokeUsesPaintedWidthAndIncludesDivider)
     };
     const string gradient = "\\1vc(FF,FF,FF,FF)\\2vc(FF00,FF00,FF00,FF00)";
     for (const auto& paint : {string(), gradient}) {
-        EXPECT_EQ(100, lastRed(paint, 0));
-        EXPECT_EQ(181, lastRed(paint, 1));
-        EXPECT_EQ(221, lastRed(paint, 1.5));
+        for (const auto* effect : {"", "\\be1", "\\blur8", "\\bord3\\blur8"}) {
+            const auto tags = paint + effect;
+            EXPECT_EQ(100, lastRed(tags, 0));
+            EXPECT_EQ(140, lastRed(tags, 0.5));
+            EXPECT_EQ(180, lastRed(tags, 1));
+            EXPECT_EQ(220, lastRed(tags, 1.5));
+        }
+        EXPECT_EQ(259, lastRed(paint + "\\blur8", 1.99));
+        EXPECT_EQ(271, lastRed(paint + "\\blur8", 2));
+
+        const auto clipped = paint + "\\clip(130,90,239,161)";
+        EXPECT_EQ(-1, lastRed(clipped, 0.25));
+        EXPECT_EQ(180, lastRed(clipped, 1));
+        EXPECT_EQ(238, lastRed(clipped, 1.75));
     }
-    EXPECT_EQ(193, lastRed("\\blur8", 1));
-    EXPECT_EQ(271, lastRed("\\blur8", 1.99));
-    EXPECT_EQ(271, lastRed("\\blur8", 2));
+}
+
+TEST(OverallTest, ModAxisScalesKeepFractionalValuesAndAnimationTargets)
+{
+    auto box = [](const string& scale) {
+        return RenderModBox("\\pos(100,100)" + scale, 1);
+    };
+    const auto original = box("");
+    EXPECT_NE(original, box("\\fscx100.9"));
+    EXPECT_NE(original, box("\\fscy100.9"));
+    EXPECT_EQ(box("\\fsc100.9"), box("\\fscx100.9\\fscy100.9"));
+    const auto tiny = box("\\fscx0.9\\fscy0.9");
+    EXPECT_EQ(box("\\fsc0.9"), tiny);
+    EXPECT_GT(tiny[(100 * 640 + 100) * 4], 128);
+    EXPECT_EQ(box("\\fsc100.75"), box("\\t(0,2000,\\fscx101.5\\fscy101.5)"));
 }
 
 namespace

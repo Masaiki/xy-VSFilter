@@ -5,11 +5,16 @@
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
 The pixel comparison uses the fork's x64 Release (MOD) build at
-[`c19277a`](https://github.com/Masaiki/VSFilterMod/commit/c19277af18acd218bd3ac920ef424f7c6914834c).
+[`b65ef90`](https://github.com/Masaiki/VSFilterMod/commit/b65ef9008591d96e43e271440ac0b12070d743ee).
 Check the Git revision in the About dialog because different builds can
 share a DLL version number.
 
 ## Changes from older fork builds
+
+Compared with [`c19277a`](https://github.com/Masaiki/VSFilterMod/commit/c19277af18acd218bd3ac920ef424f7c6914834c),
+the sweep in `\kf` and `\K` follows the transformed path. Blur, outlines and
+clipping leave the sweep speed unchanged. Inline `\fscx` and `\fscy` now
+preserve fractional percentages, including animation targets.
 
 Scripts that compensated for the behavior at
 [`990ae2b`](https://github.com/Masaiki/VSFilterMod/commit/990ae2b7a8213a22b2e0d59952d84d0a3358d605)
@@ -34,11 +39,19 @@ as does the six-argument form of `\org`.
 
 ## Rasterization checks
 
-- **Karaoke.** The primary color includes the divider pixel. Its position
-  depends on the painted width and blur expansion. The last red pixel at
-  row 125 is X=181 at 1 s in the example below, or X=193 with `\blur8`.
+- **Karaoke.** The primary color includes the divider pixel. At row 125 in
+  the example below, the last red pixel is X=140, 180 and 220 at 0.5, 1
+  and 1.5 s respectively, with or without `\blur8`. At 2 s the entire halo
+  turns red. With `\clip(130,90,239,161)`, only green is visible at 0.25 s.
+- **Axis scale.** `\fscx0.9\fscy0.9` matches `\fsc0.9` on the same rectangle.
+  Starting at 100%, `\t(0,2000,\fscx101.5\fscy101.5)` reaches 100.75% at 1 s.
 - **Edge blur.** `\be1.9` has the same effect as `\be1`. MOD parses the
   integer target before rounding an interpolated value.
+- **Small Gaussian blur.** Any positive `\blur` expands the MOD raster.
+  In the rectangle below, replace the karaoke and color tags with
+  `\1vc(0,FFFFFF,0,FFFFFF)\blur0.1`. On gray (128,128,128), pixel (259,125)
+  has gray level 248 instead of 250. With a solid white fill and `\blur0.33`,
+  pixel (100,125) has gray level 253. Classic xy keeps its existing threshold.
 - **Direct BGR32.** With a white fill over gray (128,128,128), `\1a&H80&`
   yields (192,192,192). Direct MOD draws use weights of `256 - opacity`
   and `opacity + 1` followed by a right shift of eight bits.
@@ -66,7 +79,7 @@ MFC/ATL and a Windows SDK installed.
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach c19277af18acd218bd3ac920ef424f7c6914834c
+git switch --detach b65ef9008591d96e43e271440ac0b12070d743ee
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
