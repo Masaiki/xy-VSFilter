@@ -19,8 +19,9 @@ namespace
     public:
         SubtitleFilterStub(CCritSec* lock) : CBaseFilter(NAME("subtitle contract"), NULL, lock, CLSID_NULL) {}
         DECLARE_IUNKNOWN;
-        virtual int GetPinCount() { return 0; }
-        virtual CBasePin* GetPin(int) { return NULL; }
+        CBasePin* video = nullptr;
+        int GetPinCount() override { return video ? 1 : 0; }
+        CBasePin* GetPin(int index) override { return index == 0 ? video : nullptr; }
     };
 
     class SubtitlePinStub : public CSubtitleInputPin
@@ -877,6 +878,31 @@ namespace
         EXPECT_EQ(0xff, custom.lpPixels[0].rgbReserved);
     }
 
+    TEST_F(SubtitleInputContractTest, DvdSkipsColorChangesWithinCommandBounds)
+    {
+        ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 720, 480, true)));
+        ASSERT_EQ(S_OK, pin_->Segment(0));
+        auto packet = MakeDvdPacket();
+        // CHG_COLCON precedes the coordinates and field offsets. Its length includes the size word.
+        packet.insert(packet.begin() + 11, {7, 0, 16, 0, 0, 0x10, 1, 0, 0, 0x32, 0x10,
+                                            0xff, 0xf0, 0x0f, 0xff, 0xff, 0xff});
+        SetBE16(packet, 0, static_cast<int>(packet.size()));
+        ASSERT_EQ(S_OK, SendBytes(packet.data(), packet.size(), 10000000, 20000000));
+        auto stream = dynamic_cast<CVobSubStream*>(pin_->GetSubStream());
+        ASSERT_NE(nullptr, stream);
+        EXPECT_EQ(480, stream->m_size.cy);
+        CVobSubImage image;
+        ASSERT_TRUE(image.GetPacketInfo(packet.data(), packet.size(), 6, INT_MAX));
+        EXPECT_EQ(2, image.rect.Width());
+        for (int length : {0, 1, 0xffff}) {
+            SetBE16(packet, 12, length);
+            EXPECT_EQ(S_FALSE, SendBytes(packet.data(), packet.size(), 20000000, 30000000));
+        }
+        packet.resize(13);
+        SetBE16(packet, 0, static_cast<int>(packet.size()));
+        EXPECT_EQ(S_FALSE, SendBytes(packet.data(), packet.size(), 20000000, 30000000));
+    }
+
     TEST_F(SubtitleInputContractTest, DvdSubpictureCreatesVobSubProviderAndRejectsMalformedPacket)
     {
         ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 640, 360, true)));
@@ -920,12 +946,47 @@ namespace
         badOffsets[21] = 0;
         badOffsets[22] = 0;
         EXPECT_EQ(S_FALSE, SendBytes(badOffsets.data(), badOffsets.size(), 10000000, 20000000));
-        std::vector<BYTE> badPadding = MakePaddedDvdPacket(0x10);
-        EXPECT_EQ(S_FALSE, SendBytes(badPadding.data(), badPadding.size(), 10000000, 20000000));
+        auto nonzeroPadding = MakePaddedDvdPacket(0x10);
+        nonzeroPadding[4] |= 0x0f;
+        EXPECT_EQ(S_OK, SendBytes(nonzeroPadding.data(), nonzeroPadding.size(), 10000000, 20000000));
+        auto shortRow = MakeDvdPacket();
+        shortRow[4] = 0;
+        EXPECT_EQ(S_FALSE, SendBytes(shortRow.data(), shortRow.size(), 10000000, 20000000));
         std::vector<BYTE> truncated = valid;
         truncated.pop_back();
         truncated[1] = static_cast<BYTE>(truncated.size());
         EXPECT_EQ(S_FALSE, SendBytes(truncated.data(), truncated.size(), 10000000, 20000000));
+    }
+
+    TEST_F(SubtitleInputContractTest, DvdUsesConnectedVideoHeightWhenSubtitleSizeIsMissing)
+    {
+        class VideoOutput : public CBasePin
+        {
+        public:
+            VideoOutput(CBaseFilter* filter, CCritSec* lock, HRESULT* hr)
+                : CBasePin(NAME("video"), filter, lock, hr, L"video", PINDIR_OUTPUT) {}
+            HRESULT CheckMediaType(const CMediaType*) override { return S_OK; }
+            STDMETHODIMP BeginFlush() override { return S_OK; }
+            STDMETHODIMP EndFlush() override { return S_OK; }
+            STDMETHODIMP ConnectionMediaType(AM_MEDIA_TYPE* type) override
+            {
+                const auto video = VideoSubtitleType(MEDIASUBTYPE_MPEG2_VIDEO, 720, 480, true);
+                return CopyMediaType(type, &video);
+            }
+        };
+        HRESULT hr = S_OK;
+        VideoOutput video(filter_, &filterLock_, &hr);
+        ASSERT_TRUE(SUCCEEDED(hr));
+        filter_->video = &video;
+        ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 0, 0, false)));
+        auto stream = dynamic_cast<CVobSubStream*>(pin_->GetSubStream());
+        ASSERT_NE(nullptr, stream);
+        EXPECT_EQ(480, stream->m_size.cy);
+        ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 720, 576, true)));
+        stream = dynamic_cast<CVobSubStream*>(pin_->GetSubStream());
+        ASSERT_NE(nullptr, stream);
+        EXPECT_EQ(576, stream->m_size.cy);
+        filter_->video = nullptr;
     }
 
     TEST_F(SubtitleInputContractTest, DvdSubpictureFallsBackToPalFrameSize)

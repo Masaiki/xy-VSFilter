@@ -27,9 +27,11 @@ Overlapping pictures are composited until each picture ends. A new start or stop
 
 A valid second-field offset can skip padding. If the offset is missing, out of bounds or the field fails to decode there, the decoder tries consecutive fields. The origin and dimensions determine the rectangle even when the redundant bottom-right coordinates disagree.
 
-### DVD subpicture timing
+### DVD subpicture timing and layout
 
 The SPU stop command takes priority over the sample end time. With neither a stop command nor a usable sample end, the picture stays visible until the next picture, a clear command or a segment change. A one-tick sample duration counts as a placeholder for raw DVD only. VobSub retains its zero-duration clear behavior.
+
+Raw DVD subpictures use the size supplied by the splitter. With no subtitle size, the filter checks the splitter's connected video output for 480 or 576 lines. If neither provides a size, the fallback is 720×576. The decoder skips bounded `CHG_COLCON` commands and uses the global palette. Regional color and contrast changes are unsupported.
 
 ### TTML timing and whitespace
 

@@ -174,7 +174,7 @@ bool CSubtitleInputPin::ReadSubtitleInfo(const CMediaType& mt, CString& name, LC
     return true;
 }
 
-static CSize SubtitleVideoSize(const CMediaType& mt)
+static CSize VideoFormatSize(const CMediaType& mt)
 {
     const bool videoInfo = mt.formattype == FORMAT_VideoInfo || mt.formattype == FORMAT_MPEGVideo;
     const bool videoInfo2 = mt.formattype == FORMAT_VideoInfo2 || mt.formattype == FORMAT_MPEG2_VIDEO
@@ -184,6 +184,29 @@ static CSize SubtitleVideoSize(const CMediaType& mt)
             || (videoInfo2 && mt.FormatLength() >= sizeof(VIDEOINFOHEADER2)))
             && ExtractBIH(&mt, &bih) && bih.biWidth > 0 && bih.biHeight && bih.biHeight != LONG_MIN) {
         return CSize(bih.biWidth, std::abs(bih.biHeight));
+    }
+    return CSize(0, 0);
+}
+
+static CSize SubtitleVideoSize(const CMediaType& mt, IPin* source)
+{
+    const CSize size = VideoFormatSize(mt);
+    if (size.cx) return size;
+
+    // Raw SPUs may have FORMAT_None. Use the splitter's connected DVD video
+    // to distinguish NTSC from PAL without guessing from a scaled output.
+    if (mt.subtype == MEDIASUBTYPE_DVD_SUBPICTURE) {
+        IBaseFilter* splitter = GetFilterFromPin(source);
+        BeginEnumPins(splitter, pins, pin) {
+            PIN_DIRECTION direction;
+            CMediaType video;
+            if (pin == source || pin->QueryDirection(&direction) != S_OK || direction != PINDIR_OUTPUT
+                    || pin->ConnectionMediaType(&video) != S_OK || video.majortype != MEDIATYPE_Video
+                    || IsSubtitleMediaType(video)) continue;
+            const CSize frame = VideoFormatSize(video);
+            if (frame.cy == 480 || frame.cy == 576) return CSize(720, frame.cy);
+        }
+        EndEnumPins
     }
     return CSize(720, 576);
 }
@@ -626,7 +649,7 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
     else if(mt.majortype == MEDIATYPE_Video)
     {
         CString name = CString(GetPinName(pReceivePin));
-        const CSize size = SubtitleVideoSize(mt);
+        const CSize size = SubtitleVideoSize(mt, pReceivePin);
         if(mt.subtype == MEDIASUBTYPE_DVD_SUBPICTURE)
         {
             XY_LOG_INFO("Create CVobsubInputPinHepler");

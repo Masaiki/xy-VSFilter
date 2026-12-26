@@ -154,16 +154,8 @@ bool CVobSubImage::ProcessRle(const BYTE* lpData, size_t dataSize, bool validate
             if (!validateOnly) DrawPixels(CPoint(column, rect.top + row), length, code & 3);
             column += length;
         }
-        if (validateOnly && (offset & 1) && (lpData[offset / 2] & 15)) return false;
+        // Padding after the last pixel of a row or field carries no image data.
         offset += offset & 1;
-    }
-
-    if (validateOnly) {
-        for (int plane = 0; plane < 2; ++plane) {
-            for (size_t i = nibble[plane] / 2; i < end[plane] / 2; ++i) {
-                if (lpData[i]) return false;
-            }
-        }
     }
     return true;
 }
@@ -257,6 +249,14 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     nOffset[1] = (lpData[i] << 8) + lpData[i + 1];
                     i += 2;
                     break;
+                case 0x07: { // CHG_COLCON includes the size word in its parameter length.
+                    if (end - i < 2) return false;
+                    const size_t length = (lpData[i] << 8) | lpData[i + 1];
+                    if (length < 2 || length > end - i) return false;
+                    // Keep the global palette until regional color changes are supported.
+                    i += length;
+                    break;
+                }
                 default:
                     if (strictDvd && command != 0xff) return false;
                     finished = true;
