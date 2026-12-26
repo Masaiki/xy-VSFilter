@@ -284,12 +284,14 @@ HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length)
             || payloadLength < static_cast<size_t>(entry->height) || payloadLength > SIZE_MAX / 8)
         return E_INVALIDARG;
 
-    DWORD palette[4] = {0xff000000, 0x00000000, 0x00000000, 0x00000000};
+    DWORD palette[4] = {};
     for (int i = 1; i < 4; ++i) {
         const BYTE* color = data + 41 + i * 3;
         palette[i] = (static_cast<DWORD>(color[0]) << 16) | (static_cast<DWORD>(color[1]) << 8) | color[2];
     }
     auto emit = [&](int x, int y, unsigned count, unsigned index) {
+        // Palette index 0 is transparent. Keep any earlier picture underneath.
+        if (index == 0) return;
         entry->runs.push_back({static_cast<WORD>(x), static_cast<WORD>(y), static_cast<WORD>(count), palette[index]});
     };
 

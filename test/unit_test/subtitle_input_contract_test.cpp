@@ -729,8 +729,34 @@ namespace
         EXPECT_EQ(0x00ff0000u, target[2 * 8 + 1]);
         EXPECT_EQ(0x0000ff00u, target[2 * 8 + 3]);
         EXPECT_EQ(0x000000ffu, target[3 * 8 + 1]);
-        EXPECT_EQ(0xff000000u, target[3 * 8 + 2]);
+        EXPECT_EQ(0xccccccccu, target[3 * 8 + 2]); // Transparent runs leave the destination untouched.
         EXPECT_EQ(0x0000ff00u, target[4 * 8 + 1]);
+    }
+
+    TEST_F(SubtitleInputContractTest, XsubTransparentRunsPreserveEarlierPictures)
+    {
+        CXSUBSubtitle sub(&subtitleLock_, L"xsub", 0, {4, 2});
+        auto base = MakeXsubPacket({1, 1, 1, 1, 1, 1}, 3, 2, 0, 0);
+        auto overlay = MakeXsubPacket({0, 2, 0, 3, 0, 0}, 3, 2, 1, 0);
+        memcpy(overlay.data(), "[00:00:02.000-00:00:04.000]", 27);
+        ASSERT_EQ(S_OK, sub.ParseSample(base.data(), static_cast<long>(base.size())));
+        ASSERT_EQ(S_OK, sub.ParseSample(overlay.data(), static_cast<long>(overlay.size())));
+
+        const DWORD clear = 0xff000000, red = 0x00ff0000, green = 0x0000ff00, blue = 0x000000ff;
+        std::vector<DWORD> pixels(8, clear);
+        SubPicDesc spd = {};
+        spd.type = MSP_RGBA;
+        spd.w = 4;
+        spd.h = 2;
+        spd.pitch = 16;
+        spd.bits = reinterpret_cast<BYTE*>(pixels.data());
+        RECT box = {};
+        ASSERT_EQ(S_OK, sub.Render(spd, 25000000, 25, box));
+        EXPECT_EQ(std::vector<DWORD>({red, red, green, clear, red, blue, red, clear}), pixels);
+
+        std::fill(pixels.begin(), pixels.end(), clear);
+        ASSERT_EQ(S_OK, sub.Render(spd, 35000000, 25, box));
+        EXPECT_EQ(std::vector<DWORD>({clear, clear, green, clear, clear, blue, clear, clear}), pixels);
     }
 
     TEST_F(SubtitleInputContractTest, XsubScalesWithoutMutatingPosition)
