@@ -117,6 +117,40 @@ namespace
         EXPECT_STREQ(L"Hello & <world> end", sub.GetStrW(0).GetString());
     }
 
+    TEST_F(SubtitleFormatContractTest, WebVTTDecodesReferencesOnceAndPreservesInvalidInput)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("WEBVTT\n\n00:01.000 --> 00:02.000\n"
+            "&quot;I&#39;m&apos; &#x1F600; &amp;#39; &#0; &#xD800; &#1114112; &unknown;\n"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"\"I'm' \U0001F600 &#39; &#0; &#xD800; &#1114112; &unknown;", sub.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, NewFormatsKeepLiteralDialogueSeparateFromRendererTags)
+    {
+        for (const char* source : {
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n<b>{door slams}</b> &#123;\\b1} &lt;i&gt; \\N\n",
+                "[00:01.00]{door slams} {\\b1} <i> \\N\n",
+                "<tt><body><p begin='1s' end='2s'>{door slams} {\\b1} &lt;i&gt; \\N</p></body></tt>"}) {
+            InspectableSubtitle sub;
+            ASSERT_TRUE(sub.Read(source));
+            ASSERT_EQ(1u, sub.Count());
+            EXPECT_STREQ(L"{door slams} {\\b1} <i> \\N", sub.GetStrW(0).GetString());
+        }
+    }
+
+    TEST_F(SubtitleFormatContractTest, TtmlSkipsMetadataAndDescriptionsInsideDialogue)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("<tt xmlns:ttm='http://www.w3.org/ns/ttml#metadata'><body>"
+            "<metadata><p begin='1s' end='2s'>hidden paragraph</p></metadata>"
+            "<p begin='1s' end='2s'><metadata><ttm:desc>hidden</ttm:desc></metadata>"
+            "Hello <span><ttm:desc begin='1s'>ignored</ttm:desc>world</span></p>"
+            "</body></tt>"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"Hello world", sub.GetStrW(0).GetString());
+    }
+
     TEST_F(SubtitleFormatContractTest, WebVTTPreservesOverlappingCueIntervals)
     {
         InspectableSubtitle sub;
@@ -219,10 +253,12 @@ namespace
     TEST_F(SubtitleFormatContractTest, LegacyLrcUsesTheSelectedCharset)
     {
         InspectableSubtitle sub;
-        BYTE source[] = "[00:01.00]\xd6\xd0\xce\xc4\n[00:03.00]end";
+        // 0x5c and 0x7b are trail bytes here, not a backslash and a brace.
+        BYTE source[] = "[00:01.00]\xd6\xd0\xce\xc4\n[00:03.00]\x81\x5c\x81\x7b{end}";
         ASSERT_TRUE(sub.Open(source, sizeof(source) - 1, GB2312_CHARSET, _T("legacy LRC")));
         ASSERT_EQ(2u, sub.Count());
         EXPECT_STREQ(L"\u4e2d\u6587", sub.GetStrW(0).GetString());
+        EXPECT_STREQ(L"\u4e57\u4e84{end}", sub.GetStrW(1).GetString());
         EXPECT_EQ(3000, sub.Entry(0).end);
     }
 

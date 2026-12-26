@@ -412,6 +412,38 @@ namespace
         EXPECT_STREQ(L"new", pin_->Text()->GetStrW(0).GetString());
     }
 
+    TEST_F(SubtitleInputContractTest, WebVTTPrivateDataWithoutSignatureKeepsLayoutAndStyles)
+    {
+        for (const char* header : {"", "unrecognized", "STYLE\n::cue { color: #ff0000; }\n\n"}) {
+            ASSERT_TRUE(pin_->Install(SubtitleType(MEDIASUBTYPE_WEBVTT, header)));
+            ASSERT_EQ(S_OK, pin_->Segment(0));
+            ASSERT_EQ(S_OK, Send("\n\nHello", 10000000, 20000000));
+            auto text = pin_->Text();
+            ASSERT_NE(nullptr, text);
+            EXPECT_EQ(384, text->m_dstScreenSize.cx);
+            EXPECT_EQ(288, text->m_dstScreenSize.cy);
+            EXPECT_STREQ(L"Hello", text->GetStrW(0).GetString());
+            EXPECT_EQ(header[0] == 'S', text->GetStrW(0, true).Find(L"0000ff") >= 0);
+        }
+    }
+
+    TEST_F(SubtitleInputContractTest, LiteralWebVTTBracesProduceVisibleText)
+    {
+        ASSERT_TRUE(pin_->Install(SubtitleType(MEDIASUBTYPE_WEBVTT, "")));
+        ASSERT_EQ(S_OK, pin_->Segment(0));
+        ASSERT_EQ(S_OK, Send("\n\n{door slams}", 10000000, 20000000));
+        auto text = pin_->Text();
+        text->CreateDefaultStyle(DEFAULT_CHARSET);
+        const CSize size(640, 360);
+        const CRect video(CPoint(0, 0), size);
+        CComPtr<IXySubRenderFrame> frame;
+        ASSERT_EQ(S_OK, text->RenderEx(&frame, MSP_RGBA, video, video, size, 15000000, 25));
+        ASSERT_TRUE(frame != nullptr);
+        int count = 0;
+        ASSERT_EQ(S_OK, frame->GetBitmapCount(&count));
+        EXPECT_GT(count, 0);
+    }
+
     TEST_F(SubtitleInputContractTest, MalformedCodecPrivateOffsetsAreRejected)
     {
         const DWORD offsets[] = {1, sizeof(SUBTITLEINFO) - 1, MAXDWORD};

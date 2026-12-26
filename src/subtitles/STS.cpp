@@ -418,7 +418,7 @@ static CStringW UnicodeSSAToMBCS(CStringW str, DWORD CharSet)
     return(ret);
 }
 
-static CStringW ToUnicode(CStringW str, DWORD CharSet)
+CStringW SubtitleTextFormats::DecodeLegacyText(CStringW str, DWORD CharSet)
 {
     CStringW ret;
 
@@ -465,14 +465,14 @@ static CStringW MBCSSSAToUnicode(CStringW str, int CharSet)
 
         if(j >= 0)
         {
-            ret += ToUnicode(str.Left(j), CharSet);
+            ret += SubtitleTextFormats::DecodeLegacyText(str.Left(j), CharSet);
             str = str.Mid(j);
 
             j = FindChar(str, '}', 0, false, CharSet);
 
             if(j < 0)
             {
-                ret += ToUnicode(str, CharSet);
+                ret += SubtitleTextFormats::DecodeLegacyText(str, CharSet);
                 break;
             }
             else
@@ -488,14 +488,14 @@ static CStringW MBCSSSAToUnicode(CStringW str, int CharSet)
 
                 j++;
 
-                ret += ToUnicode(str.Left(j), OrgCharSet);
+                ret += SubtitleTextFormats::DecodeLegacyText(str.Left(j), OrgCharSet);
                 str = str.Mid(j);
                 j = 0;
             }
         }
         else
         {
-            ret += ToUnicode(str, CharSet);
+            ret += SubtitleTextFormats::DecodeLegacyText(str, CharSet);
             break;
         }
     }
@@ -2861,8 +2861,10 @@ CStringW CSimpleTextSubtitle::GetStrW(int i, bool fSSA)
     if(!stse.fUnicode)
         str = MBCSSSAToUnicode(str, CharSet);
 
-    if(!fSSA)
+    if (!fSSA) {
         str = RemoveSSATags(str, true, CharSet);
+        SubtitleTextFormats::RestoreLiteral(str, m_textFormat);
+    }
 
     return str;
 }
@@ -2877,8 +2879,10 @@ CStringW CSimpleTextSubtitle::GetStrWA(int i, bool fSSA)
     if(stse.fUnicode)
         str = UnicodeSSAToMBCS(str, CharSet);
 
-    if(!fSSA)
+    if (!fSSA) {
         str = RemoveSSATags(str, false, CharSet);
+        SubtitleTextFormats::RestoreLiteral(str, m_textFormat);
+    }
 
     return str;
 }
@@ -3288,6 +3292,7 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
         CStringW str = f.IsUnicode()
             ? GetStrW(i, et == EXTSSA || et == EXTASS)
             : GetStrWA(i, et == EXTSSA || et == EXTASS);
+        if (et == EXTSSA || et == EXTASS) SubtitleTextFormats::RestoreLiteral(str, m_textFormat);
 
         CStringW str2;
 

@@ -71,15 +71,63 @@ bool CheckedMilliseconds(unsigned long long hours, unsigned long long minutes,
     return true;
 }
 
-CStringW DecodeVTTEntities(CStringW text)
+// Keep source text distinct from generated ASS overrides and line controls.
+// Restore these characters only after the renderer has parsed the markup.
+CStringW EscapeLiteral(CStringW text)
 {
-    text.Replace(L"&lt;", L"<");
-    text.Replace(L"&gt;", L">");
-    text.Replace(L"&nbsp;", L"\\h");
-    text.Replace(L"&lrm;", L"");
-    text.Replace(L"&rlm;", L"");
-    text.Replace(L"&amp;", L"&");
+    text.Replace(L"&", L"&amp;");
+    text.Replace(L"{", L"&#123;");
+    text.Replace(L"<", L"&lt;");
+    text.Replace(L"\\", L"&#92;");
     return text;
+}
+
+bool AppendNumericReference(const CStringW& name, CStringW& result)
+{
+    if (name.GetLength() < 2 || name[0] != L'#') return false;
+    const bool hex = name[1] == L'x' || name[1] == L'X';
+    const WCHAR* digits = name.GetString() + (hex ? 2 : 1);
+    const size_t length = wcsspn(digits, hex ? L"0123456789abcdefABCDEF" : L"0123456789");
+    if (!length || digits[length]) return false;
+    unsigned long code = wcstoul(digits, nullptr, hex ? 16 : 10);
+    if (!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
+    if (code > 0xffff) {
+        code -= 0x10000;
+        result += static_cast<WCHAR>(0xd800 + (code >> 10));
+        code = 0xdc00 + (code & 0x3ff);
+    }
+    result += static_cast<WCHAR>(code);
+    return true;
+}
+
+CStringW DecodeVTTEntities(const CStringW& text)
+{
+    CStringW result;
+    for (int i = 0; i < text.GetLength();) {
+        if (text[i] != L'&') {
+            result += text[i++];
+            continue;
+        }
+        const int start = i++;
+        while (i < text.GetLength() && (iswalnum(text[i]) || text[i] == L'#')) ++i;
+        if (i == text.GetLength() || text[i] != L';') {
+            result += text.Mid(start, i - start);
+            continue;
+        }
+        const CStringW name = text.Mid(start + 1, i - start - 1);
+        ++i;
+        if (name == L"lt") result += L'<';
+        else if (name == L"gt") result += L'>';
+        else if (name == L"amp") result += L'&';
+        else if (name == L"quot") result += L'"';
+        else if (name == L"apos") result += L'\'';
+        else if (name == L"nbsp") result += L'\x00a0';
+        else if (name == L"lrm" || name == L"rlm") continue;
+        else if (!AppendNumericReference(name, result)) result += text.Mid(start, i - start);
+    }
+    CStringW escaped = EscapeLiteral(result);
+    escaped.Replace(L"\x00a0", L"\\h");
+    return escaped;
 }
 
 bool ParseCssColor(CStringW value, std::wstring& result)
@@ -210,6 +258,16 @@ bool ParseLrcTimestamp(const CStringW& text, int& consumed, int& milliseconds)
     consumed = close + 1;
     return true;
 }
+}
+
+void SubtitleTextFormats::RestoreLiteral(CStringW& text, SubtitleTextFormat format)
+{
+    if (format != SubtitleTextFormat::WebVTT && format != SubtitleTextFormat::TTML
+            && format != SubtitleTextFormat::LRC) return;
+    text.Replace(L"&#123;", L"{");
+    text.Replace(L"&lt;", L"<");
+    text.Replace(L"&#92;", L"\\");
+    text.Replace(L"&amp;", L"&");
 }
 
 static const WebVTTCueStyle* FindCueStyle(const WebVTTContext& context, const std::wstring& key)
@@ -513,12 +571,15 @@ bool SubtitleTextFormats::OpenLRC(CTextFile* file, CSimpleTextSubtitle& ret, int
             remaining = remaining.Mid(consumed);
         }
         if (times.empty()) continue; // Includes [ar:], [ti:] and ignored [offset:] metadata.
+        // A multibyte trail byte can look like a backslash or brace.
+        if (!file->IsUnicode()) remaining = DecodeLegacyText(remaining, charSet);
         // Enhanced LRC embeds word times. Keep the complete line for non-karaoke playback.
         static const std::wregex wordTime(LR"(<\d+:[0-5]\d(?:\.\d{1,3})?>)");
         if (remaining.Find(L'<') >= 0) {
             remaining = std::regex_replace(std::wstring(remaining), wordTime, L"").c_str();
         }
         remaining.Trim();
+        remaining = EscapeLiteral(remaining);
         for (const int time : times) parsed.push_back({remaining, time});
     }
     if (parsed.empty()) return false;
@@ -535,7 +596,7 @@ bool SubtitleTextFormats::OpenLRC(CTextFile* file, CSimpleTextSubtitle& ret, int
                 ? parsed[i].start + 10000 : (std::numeric_limits<int>::max)();
         for (size_t j = i; j < next; ++j) {
             if (!parsed[j].text.IsEmpty() && parsed[j].start < end) {
-                ret.Add(parsed[j].text, file->IsUnicode(), parsed[j].start, end);
+                ret.Add(parsed[j].text, true, parsed[j].start, end);
             }
         }
         i = next;
@@ -619,15 +680,21 @@ struct TTMLParagraph
     }
 };
 
+bool IsTTMLMetadata(IXMLDOMNode* node)
+{
+    const CStringW name = XmlLocalName(node);
+    return name == L"metadata" || name == L"desc" || name == L"title" || name == L"copyright";
+}
+
 void ExtractTTMLText(IXMLDOMNode* node, TTMLParagraph& output, bool preserve)
 {
-    if (!node) return;
+    if (!node || IsTTMLMetadata(node)) return;
     DOMNodeType type = NODE_INVALID;
     node->get_nodeType(&type);
     if (type == NODE_TEXT || type == NODE_CDATA_SECTION) {
         CComVariant value;
         if (SUCCEEDED(node->get_nodeValue(&value))
-                && SUCCEEDED(value.ChangeType(VT_BSTR)) && value.bstrVal) output.Append(value.bstrVal, preserve);
+                && SUCCEEDED(value.ChangeType(VT_BSTR)) && value.bstrVal) output.Append(EscapeLiteral(value.bstrVal), preserve);
         return;
     }
     if (XmlLocalName(node) == L"br") {
@@ -649,7 +716,7 @@ void ExtractTTMLText(IXMLDOMNode* node, TTMLParagraph& output, bool preserve)
 
 void CollectTTMLParagraphs(IXMLDOMNode* node, std::vector<CComPtr<IXMLDOMNode>>& paragraphs)
 {
-    if (!node) return;
+    if (!node || IsTTMLMetadata(node)) return;
     if (XmlLocalName(node) == L"p") paragraphs.push_back(node);
     CComPtr<IXMLDOMNodeList> children;
     if (FAILED(node->get_childNodes(&children)) || !children) return;
@@ -687,7 +754,7 @@ bool HasTimedTTMLDescendant(IXMLDOMNode* node)
     children->get_length(&count);
     for (long i = 0; i < count; ++i) {
         CComPtr<IXMLDOMNode> child;
-        if (FAILED(children->get_item(i, &child)) || !child) continue;
+        if (FAILED(children->get_item(i, &child)) || !child || IsTTMLMetadata(child)) continue;
         if (!XmlAttribute(child, L"begin").IsEmpty() || !XmlAttribute(child, L"end").IsEmpty()
                 || !XmlAttribute(child, L"dur").IsEmpty() || !XmlAttribute(child, L"timeContainer").IsEmpty()
                 || HasTimedTTMLDescendant(child)) return true;

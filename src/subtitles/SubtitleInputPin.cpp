@@ -595,7 +595,20 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
             const bool hasSubtitleHeader = dwOffset && dwOffset < mt.FormatLength();
             BYTE* header = hasSubtitleHeader ? mt.Format() + dwOffset : nullptr;
             const int length = hasSubtitleHeader ? static_cast<int>(mt.FormatLength() - dwOffset) : 0;
-            if (hasSubtitleHeader) {
+            if (mt.subtype == MEDIASUBTYPE_WEBVTT) {
+                pRTS->m_textFormat = SubtitleTextFormat::WebVTT;
+                pRTS->m_simple = true;
+                if (hasSubtitleHeader) {
+                    // A dedicated WebVTT track can carry just STYLE blocks. Parse
+                    // as a document so unrelated file probes cannot reset the layout.
+                    CStringW document = UTF8To16(CStringA(reinterpret_cast<const char*>(header), length));
+                    document.TrimLeft(L"\ufeff");
+                    if (!SubtitleTextFormats::IsWebVTTHeader(document)) document = L"WEBVTT\n\n" + document;
+                    for (const auto& cue : SubtitleTextFormats::ParseWebVTTSample(document, pRTS->m_webVTTContext)) {
+                        pRTS->Add(cue.text, true, cue.start, cue.end);
+                    }
+                }
+            } else if (hasSubtitleHeader) {
                 // Only the legacy reader needs a BOM to prevent fallback to ANSI.
                 static constexpr BYTE bom[] = {0xef, 0xbb, 0xbf};
                 constexpr int bomSize = sizeof(bom);
@@ -609,10 +622,7 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 }
             }
 
-            if (mt.subtype == MEDIASUBTYPE_WEBVTT) {
-                pRTS->m_textFormat = SubtitleTextFormat::WebVTT;
-                pRTS->m_simple = true;
-            } else if (mt.subtype != MEDIASUBTYPE_UTF8) {
+            if (mt.subtype != MEDIASUBTYPE_WEBVTT && mt.subtype != MEDIASUBTYPE_UTF8) {
                 pRTS->OpenEmbeddedAss(reinterpret_cast<char*>(header), length, mt.subtype == MEDIASUBTYPE_ASS2,
                     pReceivePin, GetGraphFromFilter(m_pFilter));
                 if (!hasSubtitleHeader) {
