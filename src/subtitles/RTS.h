@@ -330,7 +330,7 @@ public:
     int                      m_transformUntil = INT_MAX;
     bool                     m_hasJitter = false;
     bool                     m_karaoke = false;
-    bool                     m_fAnimated;  // Temporary layout owned by the current frame.
+    bool                     m_fAnimated;  // Layout needs time-dependent parsing.
     bool                     m_fAnimated2; // Output can vary during the event.
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
@@ -372,26 +372,16 @@ public:
 
 struct CSubtitle2
 {
-    CSubtitle2():s(NULL), clip_offset(0, 0), rt(0){}
-
-    CSubtitle2(CSubtitle* s_,const CRectCoor2& clipRect_, const CPoint& org_, const CPoint& org2_
-        , const CPoint& p_, int alpha_, int time_, REFERENCE_TIME rt_
-        , const CPoint& clip_offset_ = CPoint(0, 0))
-        : s(s_), clipRect(clipRect_), org(org_), org2(org2_), p(p_), alpha(alpha_), time(time_)
-        , clip_offset(clip_offset_), rt(rt_)
-    {
-
-    }
-
-    CSubtitle       *s;
-    const CRectCoor2 clipRect;
-    const CPoint     org;
-    const CPoint     org2;
-    const CPoint     p;
-    int              alpha;
-    int              time;
-    CPoint           clip_offset;
-    REFERENCE_TIME   rt;
+    CSubtitle* s = nullptr; // Borrowed from a cache or owned by temporary.
+    CRectCoor2 clipRect;
+    CPoint org;
+    CPoint org2;
+    CPoint p;
+    int alpha = 0;
+    int time = 0;
+    CPoint clip_offset{0, 0};
+    REFERENCE_TIME rt = 0;
+    std::unique_ptr<CSubtitle> temporary;
 };
 
 typedef CAtlList<CSubtitle2> CSubtitle2List;
@@ -602,9 +592,12 @@ private:
     void NormalizeStyleSpacing(STSStyle& style) const;
 
     static bool HasImageTag(const AssTagList& tags);
-    CSubtitle* GetSubtitle(int entry, bool preparing = false);
+    struct SubtitleLookup {
+        CSubtitle* subtitle = nullptr;
+        std::unique_ptr<CSubtitle> temporary;
+    };
+    SubtitleLookup GetSubtitle(int entry, bool preparing = false);
 
-    void ClearUnCachedSubtitle(CSubtitle2List& sub2List);
     void ShrinkCache();
     void Deinit(bool clear_ass_tag_cache, bool reset_geometry);
 private:

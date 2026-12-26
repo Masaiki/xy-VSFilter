@@ -4015,7 +4015,7 @@ bool CRenderedTextSubtitle::HasImageTag(const AssTagList& tags)
     return false;
 }
 
-CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
+CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
 {
     CSubtitle* sub = m_subtitleCache.GetAt(entry);
     if (sub)
@@ -4033,16 +4033,17 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
                 if (a->to.colors[i] != a->from.colors[i])
                     style.colors[i] = AnimateColor(a->to.colors[i], a->from.colors[i], true);
         }
-        return sub;
+        return {sub, nullptr};
     }
     auto cached = m_animatedEntries.find(entry);
     if (cached != m_animatedEntries.end()) {
         auto& parsed = cached->second;
         if (parsed.layout && parsed.layoutFrom <= m_time && m_time < parsed.layout->m_transformUntil)
-            return parsed.layout.get();
+            return {parsed.layout.get(), nullptr};
     }
-    sub = DEBUG_NEW CSubtitle();
-    if(!sub) return(NULL);
+    std::unique_ptr<CSubtitle> owned(DEBUG_NEW CSubtitle());
+    sub = owned.get();
+    if (!sub) return {};
     CStringW str = GetStrW(entry, true);
     STSStyle stss, orgstss;
     SharedPtrModStyleState mod_style;
@@ -4118,10 +4119,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
             }
             const auto& tags = *blocks[block++];
             // Resolve images only on a real draw. Even a failed lookup is cached.
-            if (preparing && HasImageTag(tags)) {
-                delete sub;
-                return nullptr;
-            }
+            if (preparing && HasImageTag(tags)) return {};
             fParsed = ParseSSATag(sub, tags, stss, orgstss, mod_style);
             if(fParsed)
                 str = str.Mid(i+1);
@@ -4174,8 +4172,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
                     layout->m_clipInverse = sub->m_clipInverse;
                     layout->m_transformUntil = sub->m_transformUntil;
                     previous.layoutFrom = m_time;
-                    delete sub;
-                    return layout;
+                    return {layout, nullptr};
                 }
             }
             ParseString(sub, str.Left(i), fw_tmp, frozen_mod_style);
@@ -4202,7 +4199,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
         if (sub->m_polygonAnimation)
         {
             sub->m_polygonAnimation->current = w->m_style.get();
-            sub->m_fAnimated = false; // m_fAnimated2 still requests every timestamp.
+            sub->m_fAnimated = false; // The polygon layout can be reused as its paint changes.
         }
     }
     else
@@ -4227,39 +4224,30 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry, bool preparing)
         if (!m_subtitleCache.SetAt(entry, sub))
         {
             XY_LOG_FATAL("Out of Memory!");
-            delete sub;
-            return NULL;
+            return {};
         }
-        m_subtitleCacheEntry.AddTail(entry);
-    }
-    else
-    {
-        if (!parsed.blocks.empty())
-            cached = m_animatedEntries.emplace(entry, std::move(parsed)).first;
-        // Explicit positioning bypasses collision allocation. Move/fade are
-        // applied later even when the measured layout is retained.
-        if (cached != m_animatedEntries.end() && (uniformText ||
-            (sub->HasMovement() && m_time < sub->m_transformUntil &&
-             !sub->m_effects[EF_SCROLL] && !sub->m_effects[EF_BANNER]))) {
-            sub->m_fAnimated = false;
-            cached->second.layoutFrom = m_time;
-            cached->second.layout.reset(sub);
+        try {
+            m_subtitleCacheEntry.AddTail(entry);
+        } catch (...) {
+            m_subtitleCache.SetAt(entry, nullptr);
+            throw;
         }
+        return {owned.release(), nullptr};
     }
-    return(sub);
-}
 
-void CRenderedTextSubtitle::ClearUnCachedSubtitle( CSubtitle2List& sub2List )
-{
-    POSITION pos = sub2List.GetHeadPosition();
-    while(pos)
-    {
-        CSubtitle2 & sub2 = sub2List.GetNext(pos);
-        if (sub2.s->m_fAnimated)
-        {
-            delete sub2.s;
-        }
+    if (!parsed.blocks.empty())
+        cached = m_animatedEntries.emplace(entry, std::move(parsed)).first;
+    // Explicit positioning bypasses collision allocation. Move/fade are
+    // applied later even when the measured layout is retained.
+    if (cached != m_animatedEntries.end() && (uniformText ||
+        (sub->HasMovement() && m_time < sub->m_transformUntil &&
+         !sub->m_effects[EF_SCROLL] && !sub->m_effects[EF_BANNER]))) {
+        sub->m_fAnimated = false;
+        cached->second.layoutFrom = m_time;
+        cached->second.layout = std::move(owned);
+        return {sub, nullptr};
     }
+    return {sub, std::move(owned)};
 }
 
 void CRenderedTextSubtitle::ShrinkCache()
@@ -4469,11 +4457,10 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
             if (event.start != segment.start || m_subtitleCache.GetAt(entry)) continue;
             m_time = 0;
             m_delay = event.end - event.start;
-            CSubtitle* sub = GetSubtitle(entry, true);
-            if (!sub) continue;
-            if (sub->m_fAnimated) {
-                delete sub;
-            } else if (sub->HasFixedCoverage() && !sub->HasOrigin()) {
+            const auto lookup = GetSubtitle(entry, true);
+            CSubtitle* sub = lookup.subtitle;
+            if (!sub || lookup.temporary) continue;
+            if (sub->HasFixedCoverage() && !sub->HasOrigin()) {
                 const auto& move = *sub->m_effects[EF_MOVE];
                 const CPoint p(int(m_target_scale_x * move.param[0]) + m_video_rect.left,
                                int(m_target_scale_y * move.param[1]) + m_video_rect.top);
@@ -4552,7 +4539,8 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
             m_time    = t - start;
             m_delay   = TranslateEnd(entry, fps) - start;
         }
-        CSubtitle* s = GetSubtitle(entry);
+        auto lookup = GetSubtitle(entry);
+        CSubtitle* s = lookup.subtitle;
         if(!s) continue;
         stss->animated |= s->m_fAnimated2;
         auto limitReuse = [&](int until) {
@@ -4819,7 +4807,10 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         clipRect_coor2.right  = clipRect.right  * m_target_scale_x;
         clipRect_coor2.top    = clipRect.top    * m_target_scale_y;
         clipRect_coor2.bottom = clipRect.bottom * m_target_scale_y;
-        outputSub2List->AddTail(CSubtitle2(s, clipRect_coor2, org, org2, p2, alpha, m_time, rt, mod_clip_offset));
+        // The ATL overload taking an element copies it. Move into a default-constructed node.
+        outputSub2List->GetAt(outputSub2List->AddTail()) = {
+            s, clipRect_coor2, org, org2, p2, alpha, m_time, mod_clip_offset, rt, std::move(lookup.temporary)
+        };
     }
 
     return m_active.order.empty() ? S_FALSE : S_OK;
@@ -5237,7 +5228,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             sub_render_frame = CompositeDrawItem::Draw(compDrawItemListList, config, !mod && color_space != XY_CS_AYUV_PLANAR);
         }
     }
-    ClearUnCachedSubtitle(sub2List);
+    sub2List.RemoveAll();
     if (m_active.until > ms) {
         m_active.frame = sub_render_frame;
     }
