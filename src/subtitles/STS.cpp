@@ -2778,21 +2778,28 @@ int CSimpleTextSubtitle::TranslateEnd(int i, double fps)
         0);
 }
 
+const STSSegment* CSimpleTextSubtitle::GetSegment(int iSegment)
+{
+    if (iSegment < 0) return nullptr;
+    EnsureLegacyEventsLoaded();
+    return static_cast<size_t>(iSegment) < m_segments.GetCount() ? &m_segments[iSegment] : nullptr;
+}
+
 int CSimpleTextSubtitle::TranslateSegmentStart(int i, double fps)
 {
-    int n = m_segments.GetCount();
-    return(i < 0 || n <= i ? -1 :
-        m_mode == TIME ? m_segments[i].start :
-        m_mode == FRAME ? (int)(m_segments[i].start*1000/fps) :
+    const auto* segment = GetSegment(i);
+    return(!segment ? -1 :
+        m_mode == TIME ? segment->start :
+        m_mode == FRAME ? (int)(segment->start*1000/fps) :
         0);
 }
 
 int CSimpleTextSubtitle::TranslateSegmentEnd(int i, double fps)
 {
-    int n = m_segments.GetCount();
-    return(i < 0 || n <= i ? -1 :
-        m_mode == TIME ? m_segments[i].end :
-        m_mode == FRAME ? (int)(m_segments[i].end*1000/fps) :
+    const auto* segment = GetSegment(i);
+    return(!segment ? -1 :
+        m_mode == TIME ? segment->end :
+        m_mode == FRAME ? (int)(segment->end*1000/fps) :
         0);
 }
 
@@ -3116,7 +3123,7 @@ bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
 {
     if (!m_legacy_events_deferred) return;
-    // CreateSegments also requests legacy events. Clear the flag before parsing.
+    // Clear the flag before parsing so a segment lookup during OnChanged cannot reload the events.
     m_legacy_events_deferred = false;
     // A later backend switch must see the exact file that libass opened.
     size_t size;

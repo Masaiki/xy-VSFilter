@@ -928,6 +928,47 @@ TEST_F(LibassBitmapTest, CodecHeaderEventsSurviveSwitchButNotNewSegment)
     EXPECT_STREQ("New segment", subtitle_->m_ass_context.m_track->events[0].Text);
 }
 
+TEST(LibassBitmapFileTest, IndexedAccessLoadsDeferredSegments)
+{
+    CCritSec lock;
+    struct Subtitle : CRenderedTextSubtitle {
+        using CRenderedTextSubtitle::CRenderedTextSubtitle;
+        bool HasLegacySegments() const { return !m_segments.IsEmpty(); }
+    } subtitle(&lock);
+    const auto open = [&] {
+        return subtitle.Open(L"test\\unit_test\\fixtures\\libass_regression.ass", DEFAULT_CHARSET, L"", false);
+    };
+
+    ASSERT_TRUE(open());
+    ASSERT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, subtitle.ActualRenderBackend());
+    EXPECT_EQ(nullptr, subtitle.GetSegment(-1));
+    EXPECT_FALSE(subtitle.HasLegacySegments());
+    ASSERT_NE(nullptr, subtitle.GetStartPosition(25000000, kFps));
+    CComPtr<IXySubRenderFrame> frame;
+    ASSERT_EQ(S_OK, subtitle.RenderEx(&frame, MSP_RGBA, kFrameRect, kFrameRect, kFrameSize, 25000000, kFps));
+    ASSERT_TRUE(frame != nullptr);
+    EXPECT_FALSE(subtitle.HasLegacySegments());
+
+    // The fixture's first event starts after time zero, as in default frame sampling.
+    for (int i = 0; i < 6; ++i) {
+        const auto* segment = subtitle.GetSegment(i);
+        ASSERT_NE(nullptr, segment);
+        EXPECT_FALSE(segment->subs.IsEmpty());
+        EXPECT_EQ((i + 1) * 1000, subtitle.TranslateSegmentStart(i, kFps));
+        EXPECT_EQ((i + 2) * 1000, subtitle.TranslateSegmentEnd(i, kFps));
+    }
+    EXPECT_EQ(nullptr, subtitle.GetSegment(6));
+    EXPECT_EQ(-1, subtitle.TranslateSegmentStart(6, kFps));
+    EXPECT_EQ(-1, subtitle.TranslateSegmentEnd(-1, kFps));
+
+    ASSERT_TRUE(open());
+    ASSERT_FALSE(subtitle.HasLegacySegments());
+    EXPECT_EQ(1000, subtitle.TranslateSegmentStart(0, kFps));
+    ASSERT_TRUE(open());
+    ASSERT_FALSE(subtitle.HasLegacySegments());
+    EXPECT_EQ(2000, subtitle.TranslateSegmentEnd(0, kFps));
+}
+
 TEST_F(LibassBitmapTest, LegacyIntervalUsesDirectShowTimeForBothTimeBases)
 {
     subtitle_->SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
