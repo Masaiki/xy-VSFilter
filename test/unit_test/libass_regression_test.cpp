@@ -908,6 +908,23 @@ TEST_F(SubtitleFileTest, TimecodesAllowDelimitedComments)
     EXPECT_DOUBLE_EQ(0.0405, times->TimeStampFromFrameNumber(1));
 }
 
+TEST(SubtitleSearchTest, MatchesExtensionlessVideoAndRespectsConfiguredOrder)
+{
+    EXPECT_TRUE(SubtitleSearchBase(L"C:\\video.dir\\film") == L"C:\\video.dir\\film");
+    EXPECT_TRUE(SubtitleSearchBase(L"video.dir/film.part.mkv") == L"video.dir/film.part");
+    EXPECT_TRUE(SubtitleSearchBase(L".hidden") == L".hidden");
+    CAtlArray<CString> paths;
+    paths.Add(L".");
+    CAtlArray<SubFile> files;
+    GetSubFileNames(L"test\\31", paths, L" SUB ; ; iDx ", files);
+    ASSERT_EQ(2u, files.GetCount());
+    EXPECT_TRUE(files[0].full_file_name == L"test\\31.sub");
+    EXPECT_TRUE(files[1].full_file_name == L"test\\31.idx");
+    GetSubFileNames(L"test\\31.mkv", paths, L" IDX ", files);
+    ASSERT_EQ(1u, files.GetCount());
+    EXPECT_TRUE(files[0].full_file_name == L"test\\31.idx");
+}
+
 TEST_F(SubtitleFileTest, RejectsMalformedTimecodes)
 {
     for (const char* data : {"1\nAssume 25\n0,100,abc", "1\nAssume 25junk",
