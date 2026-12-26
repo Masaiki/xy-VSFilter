@@ -566,10 +566,56 @@ TEST(VsFilterModTest, ModEffectsRemainLiveAcrossStyleResetsAndRewind)
     ASSERT_EQ(S_OK, first->GetBitmap(0, nullptr, &a, nullptr, nullptr, nullptr));
     ASSERT_EQ(S_OK, later->GetBitmap(0, nullptr, &b, nullptr, nullptr, nullptr));
     EXPECT_LT(a.x, b.x);
+
+    renderer.SetStr(0, L"{\\an7\\moves3(10,40,100,80,240,40,200,800)}Moving", true);
+    auto early = draw(10);
+    EXPECT_EQ(early.p, draw(199).p);
+    EXPECT_NE(early.p, draw(250).p);
+    auto end = draw(800);
+    EXPECT_EQ(end.p, draw(950).p);
+    EXPECT_NE(end.p, draw(400).p);
+
+    // The curve stops before the rotation origin and vector clip start moving.
+    renderer.SetStr(0, L"{\\an7\\moves3(10,40,100,80,120,40,100,200)\\frz10"
+                       L"\\org(120,40,120,80,300,500)\\clip(m 0 0 l 300 0 300 160 0 160)"
+                       L"\\movevc(0,0,140,0,600,800)}Moving", true);
+    auto gap = draw(250);
+    EXPECT_EQ(gap.p, draw(299).p);
+    EXPECT_NE(gap.p, draw(400).p);
+    auto afterRotation = draw(500);
+    EXPECT_EQ(afterRotation.p, draw(599).p);
+    EXPECT_NE(afterRotation.p, draw(700).p);
+
+    renderer.SetStr(0, L"{\\an7\\moves3(10,40,100,80,240,40,500,500)}Step", true);
+    auto boundary = draw(500);
+    auto next = draw(501);
+    ASSERT_EQ(S_OK, boundary->GetBitmap(0, nullptr, &a, nullptr, nullptr, nullptr));
+    ASSERT_EQ(S_OK, next->GetBitmap(0, nullptr, &b, nullptr, nullptr, nullptr));
+    EXPECT_LT(a.x, b.x);
+
     renderer.SetStr(0, L"{\\pos(120,90)\\jitter(4,4,4,4,20,12)}A{\\r}B", true);
     auto jitter = draw(200);
+    EXPECT_EQ(jitter.p, draw(219).p);
+    EXPECT_NE(jitter.p, draw(220).p);
     EXPECT_NE(jitter.p, draw(300).p);
     EXPECT_NE(jitter.p, draw(100).p);
+
+    // The next change can belong to either word. Jitter uses absolute time.
+    renderer.SetStr(0, L"{\\pos(100,90)\\jitter(5,4,3,2,150,7)}A{\\jitter(5,4,3,2,100,3)}B", true);
+    auto mixed = draw(120);
+    EXPECT_EQ(mixed.p, draw(149).p);
+    auto changed = draw(150);
+    EXPECT_NE(mixed.p, changed.p);
+    EXPECT_EQ(changed.p, draw(199).p);
+    EXPECT_NE(changed.p, draw(200).p);
+    EXPECT_NE(changed.p, draw(140).p);
+
+    // Omitting the period permits different offsets within one millisecond.
+    renderer.SetStr(0, L"{\\pos(120,90)\\jitter(4,4,4,4)}A", true);
+    auto fine = draw(100);
+    CComPtr<IXySubRenderFrame> subMs;
+    ASSERT_EQ(S_OK, renderer.RenderEx(&subMs, MSP_RGBA, rect, rect, size, 100 * 10000LL + 1, 25));
+    EXPECT_NE(fine.p, subMs.p);
 }
 
 TEST(VsFilterModTest, StaticModPaintReusesFramesAndAnimatedPaintTracksTime)
@@ -639,6 +685,33 @@ TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
     }
 }
 
+TEST(VsFilterModTest, GeometryOnlyPolygonsReuseMotionAndAnimateOnRewind)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(320, 180);
+    const CRect rect(0, 0, size.cx, size.cy);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an7\\pos(60,80,4)\\org(60,80,70,90,0,1000)\\p1\\bord0\\shad0"
+                 L"\\1c&H000000&\\t(0,1000,\\frz90\\1c&HFFFFFF&)}m 0 0 l 60 0 30 40", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    for (int ms : {0, 500, 250}) {
+        CSubtitle2List lines;
+        ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &lines));
+        ASSERT_FALSE(lines.IsEmpty());
+        auto* sub = lines.GetHead().s;
+        std::unique_ptr<CSubtitle> temporary(sub->m_fAnimated ? sub : nullptr);
+        ASSERT_TRUE(sub->m_polygonAnimation);
+        const auto& current = sub->m_polygonAnimation->current;
+        EXPECT_DOUBLE_EQ(90.0 * ms / 1000, current.fontAngleZ);
+        EXPECT_EQ(255 * ms / 1000, current.colors[0] & 255);
+    }
+}
+
 TEST(VsFilterModTest, BatchedModPolygonsMatchOrdinaryDrawing)
 {
     CCritSec lock;
@@ -665,8 +738,10 @@ TEST(VsFilterModTest, BatchedModPolygonsMatchOrdinaryDrawing)
     ASSERT_FALSE(rotated.empty());
     EXPECT_NE(initial, rotated);
     EXPECT_EQ(initial, draw(0));
-    // One fixed angle puts the same image below the parallel batch threshold.
-    renderer.SetStr(0, L"{\\an7\\pos(40,80)\\shad0\\bord1\\blur1.5\\p1\\frz45}m 0 0 l 12 0 4 9", true);
+    // A full-canvas vector clip leaves the image unchanged but makes one
+    // polygon ineligible, exercising ordinary drawing with 511 simple paths.
+    renderer.SetStr(0, L"{\\an7\\pos(40,80)\\shad0\\bord1\\blur1.5\\p1\\frz45"
+                       L"\\clip(m 0 0 l 320 0 320 180 0 180)}m 0 0 l 12 0 4 9", true);
     ASSERT_TRUE(renderer.Init(rect, rect, size));
     EXPECT_EQ(rotated, draw(500));
 }
@@ -696,9 +771,10 @@ TEST(VsFilterModTest, SpacedPathPublishesOnlyAfterResuming)
     EXPECT_TRUE(cache->Lookup(key));
 }
 
-static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode mode)
+static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode mode, bool direct = false)
 {
     SCOPED_TRACE(mode);
+    SCOPED_TRACE(direct);
     CCritSec lock;
     CRenderedTextSubtitle renderer(&lock);
     renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
@@ -707,9 +783,13 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
     const CRect rect(0, 0, size.cx, size.cy);
     renderer.m_dstScreenSize = size;
     renderer.CreateDefaultStyle(DEFAULT_CHARSET);
-    renderer.Add(mode == VSFILTER_COMPATIBILITY_MOD
-        ? L"{\\an7\\pos(20,50)\\fsp3\\1vc(FF,FF00,FF0000,FFFFFF)}imgSpaced"
-        : L"{\\an7\\pos(20,50)\\fsp3}Spaced", true, 1000, 2000);
+    if (direct) renderer.Add(L"Before", true, 0, 1000);
+    const wchar_t* spaced = L"{\\an7\\pos(20,50)\\fsp3}Spaced";
+    if (mode == VSFILTER_COMPATIBILITY_MOD) {
+        spaced = direct ? L"{\\an7\\pos(20,50)\\fsp3\\frs30\\1vc(FF,FF00,FF0000,FFFFFF)}imgSpaced"
+                        : L"{\\an7\\pos(20,50)\\fsp3\\1vc(FF,FF00,FF0000,FFFFFF)}imgSpaced";
+    }
+    renderer.Add(spaced, true, 1000, 2000);
     ScopedTempPng file;
     if (mode == VSFILTER_COMPATIBILITY_MOD) {
         ASSERT_TRUE(file.IsValid());
@@ -732,8 +812,24 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
     };
     auto* paths = CacheManager::GetPathDataMruCache();
     paths->RemoveAll();
-    for (int ms = 0; ms < 1000; ms += 40)
-        EXPECT_TRUE(render(ms) == NULL);
+    if (direct) {
+        // An active RGB32 subtitle must still leave time for the next segment.
+        std::vector<BYTE> pixels(size.cx * size.cy * 4);
+        SubPicDesc spd;
+        spd.type = MSP_RGB32;
+        spd.w = size.cx;
+        spd.h = size.cy;
+        spd.vidrect = rect;
+        spd.bpp = 32;
+        spd.pitch = size.cx * 4;
+        spd.bits = pixels.data();
+        CRect bbox;
+        for (int ms = 0; ms < 1000; ms += 40)
+            ASSERT_EQ(S_OK, renderer.Render(spd, ms * 10000LL, 25, bbox));
+    } else {
+        for (int ms = 0; ms < 1000; ms += 40)
+            EXPECT_TRUE(render(ms) == NULL);
+    }
 
     // A speculative image lookup would have cached a miss before the file existed.
     if (mode == VSFILTER_COMPATIBILITY_MOD) ASSERT_TRUE(file.Write());
@@ -758,6 +854,7 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
         EXPECT_TRUE(image->m_mod_style->paint[0].image != nullptr);
     }
     const auto warm = render(1000);
+    paths->RemoveAll();
     ASSERT_TRUE(renderer.Init(rect, rect, size));
     const auto cold = render(1000);
     ASSERT_TRUE(warm && cold);
@@ -783,6 +880,7 @@ TEST(VsFilterModTest, DenseLookaheadMatchesColdDrawOnEntry)
 {
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_XY);
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD);
+    CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD, true);
 }
 
 TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)

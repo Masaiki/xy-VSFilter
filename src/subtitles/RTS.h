@@ -177,6 +177,7 @@ public:
     virtual bool Append(const SharedPtrCWord& w);
 
 private:
+    double FontOrientation() const;
     bool AppendSpacedGlyph(PathData& path, int index, int& width);
     TextRendererMode m_text_renderer_mode;
 
@@ -579,7 +580,7 @@ private:
     double                   m_target_scale_x, m_target_scale_y;
     bool                     m_movable;
     // Set only while MOD CSRI rendering targets the caller's RGB32 surface.
-    SubPicDesc*              m_direct_render_target;
+    XyBitmap*                m_direct_render_target;
 
     static void InitCmdMap();
 

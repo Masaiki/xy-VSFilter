@@ -828,6 +828,8 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     overlay->mOverlayHeight = vsfilter_mod_compatibility
         ? ((height + 14) >> 3) + 1
         : ((height + 7) >> 3) + 1;
+    overlay->mBodyLeft = xsub;
+    overlay->mBodyWidth = scan_line_data.mWidth - 1; // Scan conversion includes both endpoints.
     // VSFilterMod omitted the vertical subpixel offset and used its own
     // rounding rule when choosing the full-height gradient denominator.
     overlay->mVsFilterModGradientWidth = overlay->mOverlayWidth;
@@ -898,24 +900,10 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
 
 const float Rasterizer::GAUSSIAN_BLUR_THREHOLD = 0.333333f;
 
-// In eighth-pixels. MOD rounds up for allocation but uses the unrounded
-// expansion when computing the karaoke divider.
-int Rasterizer::ModBlurPadding(float be_strength, double gaussian_blur_strength)
+bool Rasterizer::IsItReallyBlur(float be_strength, double gaussian_blur_strength, bool mod)
 {
-    int padding = 0;
-    if (gaussian_blur_strength > 0)
-        padding = static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
-    if (be_strength >= 0.5f) padding += 8;
-    return padding;
-}
-
-bool Rasterizer::IsItReallyBlur( float be_strength, double gaussian_blur_strength )
-{
-    if (be_strength<=0 && gaussian_blur_strength<=GAUSSIAN_BLUR_THREHOLD)
-    {
-        return false;
-    }
-    return true;
+    // Even an identity kernel changes MOD gradient coordinates through padding.
+    return be_strength > 0 || gaussian_blur_strength > (mod ? 0.0 : GAUSSIAN_BLUR_THREHOLD);
 }
 
 // @return: true if actually a blur operation has done, or else false and output is leave unset.
@@ -1069,21 +1057,16 @@ bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_streng
 bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     double gaussian_blur_strength, SharedPtrOverlay output_overlay)
 {
-    ASSERT(output_overlay);
-    if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength)) {
-        return false;
-    }
-
     output_overlay->CleanUp();
     output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
-    if (input_overlay.mOverlayWidth <= 0 || input_overlay.mOverlayHeight <= 0) {
-        return true;
-    }
 
     // VSFilterMod stores \be as an integer and expands the raster by one
     // pixel for each non-zero \be, regardless of its numeric strength.
     const int mod_be = max(0, static_cast<int>(be_strength + 0.5f));
-    const int blur_adjust = (ModBlurPadding(be_strength, gaussian_blur_strength) + 7) & ~7;
+    int blur_adjust = mod_be > 0 ? 8 : 0;
+    if (gaussian_blur_strength > 0)
+        blur_adjust += static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
+    blur_adjust = (blur_adjust + 7) & ~7;
 
     output_overlay->mOffsetX = input_overlay.mOffsetX - blur_adjust;
     output_overlay->mOffsetY = input_overlay.mOffsetY - blur_adjust;
@@ -1095,6 +1078,8 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     // glyph bounds, which drops the faint tail of a Gaussian at fade-out.
     output_overlay->mOverlayWidth = ((output_overlay->mWidth + 7) >> 3) + 1;
     output_overlay->mOverlayHeight = ((output_overlay->mHeight + 14) >> 3) + 1;
+    output_overlay->mBodyLeft = input_overlay.mBodyLeft + blur_adjust;
+    output_overlay->mBodyWidth = input_overlay.mBodyWidth;
     output_overlay->mVsFilterModGradientWidth = output_overlay->mOverlayWidth;
     output_overlay->mVsFilterModGradientHeight = output_overlay->mOverlayHeight;
     output_overlay->mVsFilterModGradientOffsetX = output_overlay->mOffsetX;
@@ -1140,7 +1125,9 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
         return false;
     }
 
-    if (gaussian_blur_strength > 0) {
+    // At sigma <= 0.25 the nearest off-center weight is at most 0.137
+    // before integer rounding. Skip the identity convolution, keeping the padding.
+    if (gaussian_blur_strength > 0.25) {
         // Adjacent glyphs often share a radius. Keep MOD's integer weights local to each worker.
         static thread_local GaussianKernel filter(gaussian_blur_strength);
         if (filter.sigma != gaussian_blur_strength) filter = GaussianKernel(gaussian_blur_strength);
@@ -1195,8 +1182,7 @@ bool Rasterizer::Blur(const Overlay& input_overlay, float be_strength,
 {
     using namespace ::boost::flyweights;
 
-    ASSERT(IsItReallyBlur(be_strength, gaussian_blur_strength));
-    if(!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength))
+    if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength, vsfilter_mod_compatibility))
     {
         return false;
     }
@@ -1723,100 +1709,6 @@ SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, co
     result.reset( s_base, xy_free );
     return result;
 }
-
-SharedPtrByte Rasterizer::CompositeModAlphaMask(const SharedPtrOverlay& overlay,
-    const CRect& clipRect, const GrayImage2* alpha_mask,
-    int xsub, int ysub, bool fBody, bool fBorder,
-    CRect *outputDirtyRect)
-{
-    SharedPtrByte result;
-    *outputDirtyRect = CRect(0, 0, 0, 0);
-    if (!overlay || (!fBody && !fBorder) || (fBorder && !overlay->mBorder)) {
-        return result;
-    }
-
-    CRect r = clipRect;
-    if (alpha_mask) {
-        r &= CRect(alpha_mask->left_top, alpha_mask->size);
-    }
-
-    int x = (xsub + overlay->mOffsetX + 4) >> 3;
-    int y = (ysub + overlay->mOffsetY + 4) >> 3;
-    int w = overlay->mOverlayWidth;
-    int h = overlay->mOverlayHeight;
-    int xo = 0;
-    int yo = 0;
-    if (x < r.left) {
-        xo = r.left - x;
-        w -= xo;
-        x = r.left;
-    }
-    if (y < r.top) {
-        yo = r.top - y;
-        h -= yo;
-        y = r.top;
-    }
-    if (x + w > r.right) {
-        w = r.right - x;
-    }
-    if (y + h > r.bottom) {
-        h = r.bottom - y;
-    }
-    if (w <= 0 || h <= 0) {
-        return result;
-    }
-    outputDirtyRect->SetRect(x, y, x + w, y + h);
-
-    BYTE* output = reinterpret_cast<BYTE*>(xy_malloc(
-        overlay->mOverlayPitch * overlay->mOverlayHeight));
-    if (!output) {
-        return result;
-    }
-    memset(output, 0, overlay->mOverlayPitch * overlay->mOverlayHeight);
-
-    const BYTE* alpha_data = alpha_mask ? alpha_mask->data.get() : NULL;
-    const int alpha_pitch = alpha_mask ? alpha_mask->pitch : 0;
-    if (alpha_data) {
-        alpha_data += alpha_pitch * (y - alpha_mask->left_top.y)
-            + (x - alpha_mask->left_top.x);
-    }
-
-    const BYTE* body = overlay->mBody.get();
-    const BYTE* border = overlay->mBorder.get();
-    for (int row = 0; row < h; ++row) {
-        const BYTE* body_row = body
-            ? body + (yo + row) * overlay->mOverlayPitch + xo : NULL;
-        const BYTE* border_row = border
-            ? border + (yo + row) * overlay->mOverlayPitch + xo : NULL;
-        BYTE* output_row = output
-            + (yo + row) * overlay->mOverlayPitch + xo;
-        const BYTE* alpha_row = alpha_data
-            ? alpha_data + row * alpha_pitch : NULL;
-        for (int column = 0; column < w; ++column) {
-            int coverage;
-            if (fBorder) {
-                coverage = border_row[column];
-                if (!fBody) {
-                    coverage -= body_row[column];
-                    if (coverage < 0) {
-                        coverage = 0;
-                    }
-                }
-            } else {
-                coverage = body_row[column];
-            }
-            if (alpha_row) {
-                // Both masks use the 6-bit coverage range [0, 0x40].
-                coverage = (coverage * alpha_row[column] + 32) >> 6;
-            }
-            output_row[column] = static_cast<BYTE>(coverage);
-        }
-    }
-
-    result.reset(output, xy_free);
-    return result;
-}
-
 
 ///////////////////////////////////////////////////////////////////////////
 
@@ -2379,6 +2271,8 @@ Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
     overlay->mOverlayPitch = (overlay->mOverlayWidth+15)&~15;
     // MOD also uses bilinear subpixel positioning. Preserve its paint origin
     // independently of the shifted coverage bitmap's allocation dimensions.
+    overlay->mBodyLeft = mBodyLeft + xshift;
+    overlay->mBodyWidth = mBodyWidth;
     overlay->mVsFilterModGradientWidth = mVsFilterModGradientWidth;
     overlay->mVsFilterModGradientHeight = mVsFilterModGradientHeight;
     overlay->mVsFilterModGradientOffsetX = mVsFilterModGradientOffsetX - xshift;

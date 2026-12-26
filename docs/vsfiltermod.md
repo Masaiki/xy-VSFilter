@@ -27,6 +27,10 @@ If a script compensated for the fork's behavior, check these settings.
   `\movevc` offset leaves the mask unchanged.
 - Repeated initial control points in `\moves3` and `\moves4` give a slow
   start. Use `\pos` for a stationary subtitle.
+- Use the same `\kf` or `\K` duration for a lyric and its blurred copy.
+  Both sweep across the same path, even with different outlines.
+- Inline `\fscx` and `\fscy` keep fractional percentages. To reproduce
+  the old scale, remove the fractional part of the tag value.
 
 Rotated jitter now gives the same position on a seek as during playback.
 
