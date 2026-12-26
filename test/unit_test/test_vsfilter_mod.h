@@ -344,16 +344,19 @@ TEST(VsFilterModTest, AnimatedOverridesSurviveTagEvictionAndFollowEdits)
     renderer.Sort();
     ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
     auto check = [&](int ms, double first, double second) {
-        CSubtitle2List lines;
-        ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25.0, &lines));
-        ASSERT_FALSE(lines.IsEmpty());
-        ASSERT_TRUE(lines.GetHead().s->m_fAnimated);
-        std::unique_ptr<CSubtitle> sub(lines.GetHead().s);
-        const auto a = FindTextWord(sub.get(), 0);
-        const auto b = FindTextWord(sub.get(), 1);
-        ASSERT_TRUE(a && b);
-        EXPECT_DOUBLE_EQ(first, a->m_style.get().fontScaleX);
-        EXPECT_DOUBLE_EQ(second, b->m_style.get().fontScaleX);
+        std::weak_ptr<CWord> word;
+        {
+            CSubtitle2List lines;
+            ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25.0, &lines));
+            ASSERT_FALSE(lines.IsEmpty());
+            const auto a = FindTextWord(lines.GetHead().s, 0);
+            const auto b = FindTextWord(lines.GetHead().s, 1);
+            ASSERT_TRUE(a && b);
+            EXPECT_DOUBLE_EQ(first, a->m_style.get().fontScaleX);
+            EXPECT_DOUBLE_EQ(second, b->m_style.get().fontScaleX);
+            word = a;
+        }
+        EXPECT_TRUE(word.expired());
     };
     check(500, 125.25, 162.625);
     auto cache = CacheManager::GetAssTagListMruCache();
@@ -426,6 +429,7 @@ static void CheckTextLayoutSurvivesPaintChangesButTracksNewMetrics(VsFilterCompa
     auto parse = [&](int ms) {
         CSubtitle2List lines;
         EXPECT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &lines));
+        EXPECT_FALSE(lines.GetHead().temporary);
         return lines.GetHead().s;
     };
     auto* early = parse(100);
@@ -437,6 +441,8 @@ static void CheckTextLayoutSurvivesPaintChangesButTracksNewMetrics(VsFilterCompa
     EXPECT_EQ(early, later);
     EXPECT_EQ(180, later->m_clip.right);
     EXPECT_NE(color, FindTextWord(later, 0)->m_style.get().colors[0]);
+    EXPECT_EQ(later, parse(500));
+    EXPECT_EQ(later, parse(599));
     EXPECT_DOUBLE_EQ(150, FindTextWord(parse(750), 0)->m_style.get().fontScaleX);
     EXPECT_DOUBLE_EQ(100, FindTextWord(parse(200), 0)->m_style.get().fontScaleX);
 }
@@ -704,8 +710,9 @@ TEST(VsFilterModTest, GeometryOnlyPolygonsReuseMotionAndAnimateOnRewind)
         ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &lines));
         ASSERT_FALSE(lines.IsEmpty());
         auto* sub = lines.GetHead().s;
-        std::unique_ptr<CSubtitle> temporary(sub->m_fAnimated ? sub : nullptr);
+        EXPECT_FALSE(lines.GetHead().temporary);
         ASSERT_TRUE(sub->m_polygonAnimation);
+        EXPECT_TRUE(sub->m_fAnimated2);
         const auto& current = sub->m_polygonAnimation->current;
         EXPECT_DOUBLE_EQ(90.0 * ms / 1000, current.fontAngleZ);
         EXPECT_EQ(255 * ms / 1000, current.colors[0] & 255);
