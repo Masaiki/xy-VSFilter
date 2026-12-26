@@ -19,6 +19,12 @@ void SubtitleStreams::AddExternal(ISubStream* stream, const CString& path)
     m_sources.push_back({stream, path});
 }
 
+bool SubtitleStreams::HasExternalSource(const CString& path) const
+{
+    return !path.IsEmpty() && std::any_of(m_sources.begin(), m_sources.end(),
+        [&path](const Source& source) { return !source.path.CompareNoCase(path); });
+}
+
 void SubtitleStreams::AddEmbedded(ISubStream* stream)
 {
     if (!stream) return;
