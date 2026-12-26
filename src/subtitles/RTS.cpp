@@ -4382,8 +4382,8 @@ namespace
     constexpr int LookaheadMs = 2000;
 }
 
-// A simple polygon has an explicit position and no time-dependent MOD effects.
-// Its coverage can survive colour fades, but never a move or animated transform.
+// Simple polygons can follow MOD curves or moving origins. Only reuse
+// coverage when the geometry stays fixed, even if the colour fades.
 bool CSubtitle::HasFixedCoverage() const
 {
     if (!m_simplePolygon || m_fAnimated || m_polygonAnimation || m_mod_effects) return false;
