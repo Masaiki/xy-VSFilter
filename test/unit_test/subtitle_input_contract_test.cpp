@@ -978,6 +978,39 @@ namespace
         EXPECT_EQ(S_FALSE, SendBytes(packet.data(), packet.size(), 20000000, 30000000));
     }
 
+    TEST_F(SubtitleInputContractTest, VobSubKeepsPixelsWhenColorChangeLengthIsDamaged)
+    {
+        // The bitmap and offsets are complete before the damaged CHG_COLCON.
+        const std::vector<BYTE> commands[] = {
+            {7}, {7, 0}, {7, 0, 0, 0xff}, {7, 0, 1, 0xff}, {7, 0, 3, 0xff}, {7, 0xff, 0xff, 0xff}
+        };
+        for (const auto& command : commands) {
+            SCOPED_TRACE(testing::PrintToString(command));
+            auto packet = MakeDvdPacket();
+            packet.pop_back();
+            packet.insert(packet.end(), command.begin(), command.end());
+            // The following command block must still stop the picture at 1024 ms.
+            const int next = static_cast<int>(packet.size());
+            SetBE16(packet, 8, next);
+            packet.insert(packet.end(), {0, 90, 0, 0, 2, 0xff});
+            SetBE16(packet, next + 2, next);
+            SetBE16(packet, 0, static_cast<int>(packet.size()));
+
+            CVobSubImage image;
+            EXPECT_FALSE(image.GetPacketInfo(packet.data(), packet.size(), 6, INT_MAX, true));
+            CVobSubStream stream(&subtitleLock_);
+            EXPECT_TRUE(stream.Add(10000000, 20000000, packet.data(), static_cast<int>(packet.size())));
+            RGBQUAD original[16] = {}, custom[4] = {};
+            custom[1].rgbReserved = 0xff;
+            const bool decoded = image.Decode(packet.data(), packet.size(), 6, INT_MAX, true, 0, original, custom, false);
+            EXPECT_TRUE(decoded);
+            if (decoded) {
+                EXPECT_EQ(0xff, image.lpPixels[0].rgbReserved);
+                EXPECT_EQ(1024, image.stopOffset);
+            }
+        }
+    }
+
     TEST_F(SubtitleInputContractTest, DvdSubpictureCreatesVobSubProviderAndRejectsMalformedPacket)
     {
         ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 640, 360, true)));

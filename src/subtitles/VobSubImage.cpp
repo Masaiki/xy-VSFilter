@@ -250,9 +250,15 @@ bool CVobSubImage::GetPacketInfo(const BYTE* lpData, size_t packetSize, size_t d
                     i += 2;
                     break;
                 case 0x07: { // CHG_COLCON includes the size word in its parameter length.
-                    if (end - i < 2) return false;
-                    const size_t length = (lpData[i] << 8) | lpData[i + 1];
-                    if (length < 2 || length > end - i) return false;
+                    const size_t remaining = end - i;
+                    const size_t length = remaining >= 2 ? (lpData[i] << 8) | lpData[i + 1] : 0;
+                    // Leave room for the terminator. VobSub can keep the layout
+                    // decoded so far and resume at the next control block.
+                    if (length < 2 || length >= remaining) {
+                        if (strictDvd) return false;
+                        finished = true;
+                        break;
+                    }
                     // Keep the global palette until regional color changes are supported.
                     i += length;
                     break;
