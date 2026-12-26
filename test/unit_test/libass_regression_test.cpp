@@ -916,13 +916,26 @@ TEST(SubtitleSearchTest, MatchesExtensionlessVideoAndRespectsConfiguredOrder)
     CAtlArray<CString> paths;
     paths.Add(L".");
     CAtlArray<SubFile> files;
-    GetSubFileNames(L"test\\31", paths, L" SUB ; ; iDx ", files);
+    GetSubFileNames(L"test\\31", paths, L" SUB ; ; iDx ; sub ", files);
     ASSERT_EQ(2u, files.GetCount());
     EXPECT_TRUE(files[0].full_file_name == L"test\\31.sub");
     EXPECT_TRUE(files[1].full_file_name == L"test\\31.idx");
     GetSubFileNames(L"test\\31.mkv", paths, L" IDX ", files);
     ASSERT_EQ(1u, files.GetCount());
     EXPECT_TRUE(files[0].full_file_name == L"test\\31.idx");
+}
+
+TEST_F(SubtitleFileTest, SubtitleSearchIgnoresDirectoriesWithSubtitleExtensions)
+{
+    const CString media = CString(path) + L".mkv";
+    const CString directory = CString(path) + L".srt";
+    CAtlArray<CString> paths;
+    paths.Add(L".");
+    CAtlArray<SubFile> files;
+    ASSERT_TRUE(CreateDirectoryW(directory, nullptr));
+    GetSubFileNames(media, paths, L"srt", files);
+    EXPECT_TRUE(RemoveDirectoryW(directory));
+    EXPECT_EQ(0u, files.GetCount());
 }
 
 TEST_F(SubtitleFileTest, RejectsMalformedTimecodes)
