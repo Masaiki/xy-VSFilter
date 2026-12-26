@@ -150,12 +150,14 @@ bool CSubtitleInputPin::ReadSubtitleInfo(const CMediaType& mt, CString& name, LC
 {
     offset = 0;
     lcid = 0;
+    // UTF-8, PGS and DVB can decode samples without codec private data.
+    const bool optional = mt.subtype == MEDIASUBTYPE_UTF8 || IsHdmvSub(&mt);
     if (!mt.Format() || mt.FormatLength() < sizeof(SUBTITLEINFO))
-        return mt.formattype != FORMAT_SubtitleInfo;
+        return optional || mt.formattype != FORMAT_SubtitleInfo;
     const auto* info = reinterpret_cast<const SUBTITLEINFO*>(mt.Format());
     offset = info->dwOffset;
     // Splitters may omit codec private data, including its offset.
-    if (!offset && mt.FormatLength() == sizeof(SUBTITLEINFO)) offset = sizeof(SUBTITLEINFO);
+    if (!offset && (optional || mt.FormatLength() == sizeof(SUBTITLEINFO))) offset = mt.FormatLength();
     if (offset < sizeof(SUBTITLEINFO) || offset > mt.FormatLength() || mt.FormatLength() - offset > INT_MAX)
         return false;
 

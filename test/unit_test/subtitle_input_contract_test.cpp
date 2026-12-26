@@ -412,6 +412,23 @@ namespace
         EXPECT_STREQ(L"new", pin_->Text()->GetStrW(0).GetString());
     }
 
+    TEST_F(SubtitleInputContractTest, OptionalSubtitleInfoCanBeAbsentWithoutReadingPastTheBlock)
+    {
+        for (const auto& subtype : {MEDIASUBTYPE_UTF8, MEDIASUBTYPE_HDMVSUB, MEDIASUBTYPE_DVB_SUBTITLES}) {
+            for (int extra : {-1, 0, 3}) {
+                auto type = SubtitleType(subtype, "abc");
+                reinterpret_cast<SUBTITLEINFO*>(type.pbFormat)->dwOffset = 0;
+                type.cbFormat = static_cast<ULONG>(sizeof(SUBTITLEINFO) + extra);
+                ASSERT_TRUE(pin_->Install(type));
+                if (subtype == MEDIASUBTYPE_UTF8) {
+                    ASSERT_EQ(S_OK, pin_->Segment(0));
+                    ASSERT_EQ(S_OK, Send("text", 10000000, 20000000));
+                    EXPECT_STREQ(L"text", pin_->Text()->GetStrW(0).GetString());
+                }
+            }
+        }
+    }
+
     TEST_F(SubtitleInputContractTest, WebVTTPrivateDataWithoutSignatureKeepsLayoutAndStyles)
     {
         for (const char* header : {"", "unrecognized", "STYLE\n::cue { color: #ff0000; }\n\n"}) {
