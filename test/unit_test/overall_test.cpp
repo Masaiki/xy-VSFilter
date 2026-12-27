@@ -272,10 +272,10 @@ namespace
 // docs/vsfiltermod-reference.md. Each call starts with a fresh renderer.
 vector<unsigned char> RenderDrawing(const string& tags, const string& path, double time,
                                     initializer_list<double> warmup, const string& rendererName,
-                                    int scale = 1)
+                                    int scale = 1, const string& header = {})
 {
     const string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: " + to_string(640 / scale) +
-        "\nPlayResY: " + to_string(480 / scale) + "\nScaledBorderAndShadow: yes\n[Events]\n"
+        "\nPlayResY: " + to_string(480 / scale) + "\nScaledBorderAndShadow: yes\n" + header + "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an7\\bord0\\shad0\\p1" + tags +
         "}" + path + "\n";
@@ -357,6 +357,30 @@ TEST(OverallTest, StandardAssSharesPixelsAtAnyScale)
             const auto xy = draw("vsfilter_textsub", angle, scale);
             ASSERT_TRUE(any_of(xy.begin(), xy.end(), [](unsigned char c) { return c != 128; }));
             EXPECT_EQ(xy, draw("vsfilter_textsub_mod", angle, scale));
+        }
+    }
+}
+
+TEST(OverallTest, LayoutResUsesBothAxesAndKeepsPlayResCoordinates)
+{
+    const string layout = "LayoutResX: 320\nLayoutResY: 240\n";
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        auto draw = [&](const string& header, const string& angle) {
+            return RenderDrawing("\\pos(80,90)\\org(160,120)" + angle,
+                "m 0 0 l 160 0 160 60 0 60", 1, {}, renderer, 2, header);
+        };
+        EXPECT_EQ(draw("", ""), draw(layout, ""));
+        for (const string& angle : {"\\frx50", "\\fry50"}) {
+            const auto fallback = draw("", angle);
+            EXPECT_EQ(fallback, draw("LayoutResX: 640\nLayoutResY: 480\n", angle));
+            EXPECT_EQ(fallback, draw("LayoutResY: 240\n", angle));
+            EXPECT_EQ(fallback, draw("LayoutResX: 320\nLayoutResY: 0\n", angle));
+            EXPECT_EQ(fallback, draw("LayoutResX: -1\nLayoutResY: 240\n", angle));
+            EXPECT_EQ(fallback, draw("LayoutResX: 320\nLayoutResY: invalid\n", angle));
+            const auto projected = draw(layout, angle);
+            ASSERT_TRUE(any_of(projected.begin(), projected.end(), [](unsigned char c) { return c != 128; }));
+            EXPECT_NE(fallback, projected);
+            EXPECT_EQ(fallback, draw("", angle));
         }
     }
 }

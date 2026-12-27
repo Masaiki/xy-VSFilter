@@ -1748,6 +1748,14 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
         {
             fRet = true;
         }
+        else if(entry == L"layoutresx" || entry == L"layoutresy")
+        {
+            // Both dimensions must fit the 1/64-pixel path coordinates.
+            wchar_t* end;
+            const long value = wcstol(buff, &end, 10);
+            LONG& axis = entry == L"layoutresx" ? ret.m_layoutRes.cx : ret.m_layoutRes.cy;
+            axis = !*end && value > 0 && value <= INT_MAX / 64 ? value : 0;
+        }
         else if(entry == L"playresx")
         {
             try {ret.m_dstScreenSize.cx = GetInt(buff);}
@@ -2162,6 +2170,7 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
 {
     m_mode                 = TIME;
     m_dstScreenSize        = CSize(0, 0);
+    m_layoutRes            = CSize(0, 0);
     m_defaultWrapStyle     = 0;
     m_collisions           = 0;
     m_fScaledBAS           = false;
@@ -2197,6 +2206,7 @@ void CSimpleTextSubtitle::Copy(CSimpleTextSubtitle& sts)
     m_mod_image_cache              = sts.m_mod_image_cache;
     m_mode                         = sts.m_mode;
     m_dstScreenSize                = sts.m_dstScreenSize;
+    m_layoutRes                    = sts.m_layoutRes;
     m_defaultWrapStyle             = sts.m_defaultWrapStyle;
     m_collisions                   = sts.m_collisions;
     m_fScaledBAS                   = sts.m_fScaledBAS;
@@ -2290,6 +2300,7 @@ void CSimpleTextSubtitle::Empty()
     }
     m_embedded = {};
     m_dstScreenSize = CSize(0, 0);
+    m_layoutRes = CSize(0, 0);
     m_mod_resource_path.Empty();
     m_mod_image_cache.Clear();
     m_original_styles.clear();
@@ -3197,6 +3208,8 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
         if(et == EXTASS && m_fScaledBAS) str += _T("ScaledBorderAndShadow: Yes\n");
         str += _T("PlayResX: %d\n");
         str += _T("PlayResY: %d\n");
+        if (HasLayoutRes())
+            str.AppendFormat(_T("LayoutResX: %d\nLayoutResY: %d\n"), m_layoutRes.cx, m_layoutRes.cy);
         str += _T("Timer: 100.0000\n");
         str += _T("\n");
         str += (et == EXTSSA)
@@ -3368,6 +3381,8 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
         str += _T("ScriptType: v4.00+\n");
         str += _T("PlayResX: %d\n");
         str += _T("PlayResY: %d\n");
+        if (HasLayoutRes())
+            str.AppendFormat(_T("LayoutResX: %d\nLayoutResY: %d\n"), m_layoutRes.cx, m_layoutRes.cy);
         str += _T("\n");
         str += _T("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
         str2.Format(str, m_dstScreenSize.cx, m_dstScreenSize.cy);

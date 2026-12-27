@@ -65,6 +65,10 @@ ULONG ClipperTraits::Hash( const CClipper& key )
     hash += hash_value(key.m_polygon->m_scalex);
     hash += (hash<<5);
     hash += hash_value(key.m_polygon->m_scaley);
+    hash += (hash<<5);
+    hash += hash_value(key.m_polygon->m_target_scale_x);
+    hash += (hash<<5);
+    hash += hash_value(key.m_polygon->m_target_scale_y);
 
     for (int i=0;i<sizeof(key.m_effect.param)/sizeof(key.m_effect.param[0]);i++)
     {
@@ -166,6 +170,7 @@ bool ScanLineData2CacheKey::operator==( const ScanLineData2CacheKey& key ) const
     AddFuncCalls(ScanLineData2CacheKey_EQUAL);
     return 
         m_target_scale_x == key.m_target_scale_x && m_target_scale_y == key.m_target_scale_y
+        && m_snap_clip == key.m_snap_clip
         && this->m_style.get().borderStyle == key.m_style.get().borderStyle
         && fabs(this->m_style.get().outlineWidthX - key.m_style.get().outlineWidthX) < 0.000001
         && fabs(this->m_style.get().outlineWidthY - key.m_style.get().outlineWidthY) < 0.000001
@@ -188,6 +193,8 @@ ULONG ScanLineData2CacheKey::UpdateHashValue()
     m_hash_value += hash_value(m_target_scale_x);
     m_hash_value += (m_hash_value<<5);
     m_hash_value += hash_value(m_target_scale_y);
+    m_hash_value += (m_hash_value<<5);
+    m_hash_value += m_snap_clip;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_org.x;
     m_hash_value += (m_hash_value<<5);
@@ -316,10 +323,12 @@ bool ClipperAlphaMaskCacheKey::operator==( const ClipperAlphaMaskCacheKey& key )
         result = (lhs.m_polygon->m_str.GetId() == rhs.m_polygon->m_str.GetId() 
             && fabs(lhs.m_polygon->m_scalex - rhs.m_polygon->m_scalex) < 0.000001
             && fabs(lhs.m_polygon->m_scaley - rhs.m_polygon->m_scaley) < 0.000001
-            && lhs.m_size == rhs.m_size        
+            && lhs.m_polygon->m_target_scale_x == rhs.m_polygon->m_target_scale_x
+            && lhs.m_polygon->m_target_scale_y == rhs.m_polygon->m_target_scale_y
+            && lhs.m_size == rhs.m_size
             && lhs.m_inverse == rhs.m_inverse
             && lhs.m_effectType == rhs.m_effectType
-            && lhs.m_effect == rhs.m_effect);//fix me: unsafe code
+            && (lhs.m_effectType == -1 || lhs.m_effect == rhs.m_effect));
     }
     return result;
 }

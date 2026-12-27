@@ -120,7 +120,8 @@ class ScanLineData2CacheKey: public PathDataCacheKey
 public:
     ScanLineData2CacheKey(const CWord& word, const POINT& org)
         : PathDataCacheKey(word), m_org(org),
-          m_target_scale_x(word.m_target_scale_x), m_target_scale_y(word.m_target_scale_y) {}
+          m_target_scale_x(word.m_target_scale_x), m_target_scale_y(word.m_target_scale_y),
+          m_snap_clip(word.m_round_to_whole_pixel_after_scale_to_target) {}
 
     bool operator==(const ScanLineData2CacheKey& key)const;
 
@@ -133,6 +134,7 @@ public:
     ULONG m_hash_value;
     POINT m_org;
     double m_target_scale_x, m_target_scale_y;
+    bool m_snap_clip;
 };
 
 class OverlayNoBlurKey: public ScanLineData2CacheKey

@@ -187,7 +187,8 @@ CWord::CWord( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_target_scale_x(target_scale_x), m_target_scale_y(target_scale_y)
-    , m_round_to_whole_pixel_after_scale_to_target(round_to_whole_pixel_after_scale_to_target)
+    , m_round_to_whole_pixel_after_scale_to_target(round_to_whole_pixel_after_scale_to_target
+        && (target_scale_x != 1.0 || target_scale_y != 1.0))
     //, m_pOpaqueBox(NULL)
 {
     if(m_str.Get().IsEmpty())
@@ -578,8 +579,7 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
             for (int k = 0; k < count; ++k) {
                 path_data->mpPathPoints[base + k].x = static_cast<LONG>(output_x[3 - k]);
                 path_data->mpPathPoints[base + k].y = static_cast<LONG>(output_y[3 - k]);
-                if (m_round_to_whole_pixel_after_scale_to_target
-                        && (m_target_scale_x != 1.0 || m_target_scale_y != 1.0)) {
+                if (m_round_to_whole_pixel_after_scale_to_target) {
                     path_data->mpPathPoints[base + k].x =
                         (path_data->mpPathPoints[base + k].x + 32) & ~63;
                     path_data->mpPathPoints[base + k].y =
@@ -678,8 +678,7 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
             scaled_x + static_cast<float>(org.x) + 0.5f);
         path_data->mpPathPoints[i].y = static_cast<LONG>(
             scaled_y + static_cast<float>(org.y) + 0.5f);
-        if (m_round_to_whole_pixel_after_scale_to_target
-                && (m_target_scale_x != 1.0 || m_target_scale_y != 1.0)) {
+        if (m_round_to_whole_pixel_after_scale_to_target) {
             path_data->mpPathPoints[i].x = (path_data->mpPathPoints[i].x + 32) & ~63;
             path_data->mpPathPoints[i].y = (path_data->mpPathPoints[i].y + 32) & ~63;
         }
@@ -1268,7 +1267,7 @@ GrayImage2* CClipper::PaintBannerClipper()
         h = m_size.cy;
 
     GrayImage2* result = PaintBaseClipper();
-    if(!result)
+    if(!result || width <= 0)
         return result;
 
     int da = (64<<8)/width;
@@ -1297,7 +1296,7 @@ GrayImage2* CClipper::PaintScrollClipper()
         h = m_size.cy;
 
     GrayImage2* result = PaintBaseClipper();
-    if(!result)
+    if(!result || height <= 0)
         return result;
 
     BYTE* data = result->data.get();
@@ -2202,12 +2201,13 @@ bool CRenderedTextSubtitle::Init( const CRectCoor2& video_rect, const CRectCoor2
                          video_rect.bottom*MAX_SUB_PIXEL);
     m_subtitle_target_rect = CRect(subtitle_target_rect.left*MAX_SUB_PIXEL, subtitle_target_rect.top*MAX_SUB_PIXEL, 
         subtitle_target_rect.right*MAX_SUB_PIXEL, subtitle_target_rect.bottom*MAX_SUB_PIXEL);
-    m_size = CSize(original_video_size.cx*MAX_SUB_PIXEL, original_video_size.cy*MAX_SUB_PIXEL);
+    const CSize layout = HasLayoutRes() ? m_layoutRes : CSize(original_video_size);
+    m_size = CSize(layout.cx*MAX_SUB_PIXEL, layout.cy*MAX_SUB_PIXEL);
 
-    ASSERT(original_video_size.cx!=0 && original_video_size.cy!=0);
+    ASSERT(layout.cx!=0 && layout.cy!=0);
 
-    m_target_scale_x = video_rect.Width()  * 1.0 / original_video_size.cx;
-    m_target_scale_y = video_rect.Height() * 1.0 / original_video_size.cy;
+    m_target_scale_x = video_rect.Width()  * 1.0 / layout.cx;
+    m_target_scale_y = video_rect.Height() * 1.0 / layout.cy;
 
     return(true);
 }
@@ -3715,7 +3715,8 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     STSStyle stss, orgstss;
     SharedPtrModStyleState mod_style;
     GetStyle(entry, &stss);
-    if (stss.fontScaleX == stss.fontScaleY && m_dPARCompensation != 1.0)
+    // Explicit layout already accounts for the output pixel aspect ratio.
+    if (!HasLayoutRes() && stss.fontScaleX == stss.fontScaleY && m_dPARCompensation != 1.0)
     {
         switch(m_ePARCompensationType)
         {
@@ -4755,6 +4756,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(IXySubRenderFrame** subRenderFrame, i
         return m_ass_context.RenderSubtitleFrame(subRenderFrame, rt / 10000, original_video_size, config);
     }
 
+    const CSize layout = HasLayoutRes() ? m_layoutRes : CSize(original_video_size);
     if( m_video_rect != CRect(render_video_rect.left*MAX_SUB_PIXEL,
                               render_video_rect.top*MAX_SUB_PIXEL,
                               render_video_rect.right*MAX_SUB_PIXEL,
@@ -4763,7 +4765,7 @@ HRESULT CRenderedTextSubtitle::RenderFrame(IXySubRenderFrame** subRenderFrame, i
                                            render_target_rect.top*MAX_SUB_PIXEL,
                                            render_target_rect.right*MAX_SUB_PIXEL,
                                            render_target_rect.bottom*MAX_SUB_PIXEL)
-        || m_size != CSize(original_video_size.cx*MAX_SUB_PIXEL, original_video_size.cy*MAX_SUB_PIXEL) )
+        || m_size != CSize(layout.cx*MAX_SUB_PIXEL, layout.cy*MAX_SUB_PIXEL) )
     {
         if (!Init(render_video_rect, render_target_rect, original_video_size))
         {

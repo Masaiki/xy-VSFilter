@@ -338,6 +338,51 @@ TEST(VsFilterModTest, ClipPreservesExactEdgesAtOutputSize)
     }
 }
 
+TEST(VsFilterModTest, VectorClipCacheTracksLayoutToOutputScale)
+{
+    auto mask = [](double x, double y) {
+        auto clip = std::make_shared<CClipper>(L"m 0 0 l 80 0 80 80 0 80",
+            CSize(640, 480), 1.0, 1.0, false, x, y);
+        return CClipper::GetAlphaMask(clip);
+    };
+    const auto original = mask(1, 1);
+    const auto wide = mask(2, 1);
+    const auto tall = mask(1, 2);
+    ASSERT_TRUE(original && wide && tall);
+    EXPECT_GT(wide->size.cx, original->size.cx);
+    EXPECT_EQ(wide->size.cy, original->size.cy);
+    EXPECT_EQ(tall->size.cx, original->size.cx);
+    EXPECT_GT(tall->size.cy, original->size.cy);
+}
+
+TEST(VsFilterModTest, DownscaledFadeShorterThanOnePixelKeepsTheBaseMask)
+{
+    for (auto type : {EF_BANNER, EF_SCROLL}) {
+        auto clip = std::make_shared<CClipper>(L"m 0 0 l 64 0 64 64 0 64",
+            CSize(32, 32), 1.0, 1.0, false, 0.5, 0.5);
+        Effect effect;
+        effect.type = type;
+        effect.param[type == EF_BANNER ? 2 : 4] = 1;
+        clip->SetEffect(effect, type);
+        const auto mask = CClipper::GetAlphaMask(clip);
+        ASSERT_TRUE(mask && mask->data);
+        EXPECT_EQ(64, mask->data.get()[16 * mask->pitch + 16]);
+    }
+}
+
+TEST(VsFilterModTest, CopyAndEmptyPreserveLayoutHeaderSemantics)
+{
+    CSimpleTextSubtitle source, copy;
+    source.m_dstScreenSize = CSize(320, 240);
+    source.m_layoutRes = CSize(1280, 720);
+    copy.Copy(source);
+    EXPECT_EQ(source.m_dstScreenSize, copy.m_dstScreenSize);
+    EXPECT_EQ(source.m_layoutRes, copy.m_layoutRes);
+    copy.Empty();
+    EXPECT_FALSE(copy.HasLayoutRes());
+    EXPECT_EQ(CSize(0, 0), copy.m_layoutRes);
+}
+
 TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
 {
     CCritSec lock;
@@ -365,6 +410,12 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     scale_x_key.UpdateHashValue();
     EXPECT_FALSE(base_key == scale_x_key);
     EXPECT_NE(base_key.GetHashValue(), scale_x_key.GetHashValue());
+
+    word->m_round_to_whole_pixel_after_scale_to_target = true;
+    ScanLineData2CacheKey snapped(*word, CPoint(0, 0));
+    snapped.UpdateHashValue();
+    EXPECT_FALSE(snapped == scale_x_key);
+    word->m_round_to_whole_pixel_after_scale_to_target = false;
 
     word->m_target_scale_x /= 2;
     word->m_target_scale_y *= 2;
