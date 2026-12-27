@@ -186,13 +186,13 @@ private:
 
 class CPolygon : public CWord
 {
-    bool Get6BitFixedPoint(CStringW& str, LONG& ret);
+    bool Get6BitFixedPoint(CStringW& str, LONG& ret, double scale);
     bool GetPOINT(CStringW& str, POINT& ret);
     bool ParseStr();
 
 protected:
     double            m_scalex, m_scaley;
-    int               m_baseline;
+    double            m_baseline;
     struct Geometry {
         CAtlArray<BYTE> types;
         CAtlArray<CPoint> points;
@@ -206,7 +206,7 @@ public:
     SharedPtrOverlay m_fixedOverlay;
     int m_subpixelLevel = -1;
     CPolygon(const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
-        , double scalex, double scaley, int baseline
+        , double scalex, double scaley, double baseline
         , double target_scale_x=1.0, double target_scale_y=1.0
         , bool round_to_whole_pixel_after_scale_to_target = false
         , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
@@ -271,7 +271,7 @@ private:
     GrayImage2* Paint();
 public:
     CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, bool inverse
-        , double target_scale_x=1.0, double target_scale_y=1.0);
+        , double target_scale_x=1.0, double target_scale_y=1.0, bool mod = false);
     void SetEffect(const Effect& effect, int effectType);
     virtual ~CClipper();
 
@@ -342,7 +342,8 @@ public:
 
     CAtlList<SharedPtrCWord> m_words;
     SharedPtrCClipper        m_pClipper;
-    CRect                    m_rect, m_clip;
+    CRect                    m_rect;
+    struct { double left, top, right, bottom; } m_clip;
     int                      m_topborder, m_bottomborder;
     bool                     m_clipInverse;
     double                   m_scalex, m_scaley;
@@ -530,7 +531,7 @@ private:
     int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
     double                   m_fontOrientation; // degrees before GDI quantization
     int                      m_nPolygon;
-    int                      m_polygonBaselineOffset;
+    double                   m_polygonBaselineOffset;
     std::array<SharedPtrCPolygon, 4> m_recentPolygons;
     std::shared_ptr<AssTagList> m_drawingTags;
     struct AnimatedEntry {

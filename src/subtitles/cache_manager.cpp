@@ -55,6 +55,7 @@ ULONG ClipperTraits::Hash( const CClipper& key )
     ULONG hash = key.m_polygon->m_str.GetId();
     hash += (hash<<5);
     hash += key.m_inverse;
+    hash += (hash << 5) + key.m_polygon->m_mod_compatibility_mode;
     hash += (hash<<5);
     hash += key.m_effectType;
     hash += (hash<<5);
@@ -324,6 +325,7 @@ bool ClipperAlphaMaskCacheKey::operator==( const ClipperAlphaMaskCacheKey& key )
             && fabs(lhs.m_polygon->m_scaley - rhs.m_polygon->m_scaley) < 0.000001
             && lhs.m_size == rhs.m_size        
             && lhs.m_inverse == rhs.m_inverse
+            && lhs.m_polygon->m_mod_compatibility_mode == rhs.m_polygon->m_mod_compatibility_mode
             && lhs.m_effectType == rhs.m_effectType
             && lhs.m_effect == rhs.m_effect);//fix me: unsafe code
     }

@@ -806,20 +806,6 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
     return result;
 }
 
-ModEffectState::ModEffectState()
-    : feature_mask(MOD_EFFECT_NONE)
-    , move_type(MOD_MOVE_NONE)
-    , move_radius(0, 0)
-{
-    ZeroMemory(move_points, sizeof(move_points));
-    ZeroMemory(move_angle, sizeof(move_angle));
-    move_t[0] = move_t[1] = -1;
-    ZeroMemory(org_points, sizeof(org_points));
-    org_t[0] = org_t[1] = -1;
-    ZeroMemory(clip_points, sizeof(clip_points));
-    clip_t[0] = clip_t[1] = -1;
-}
-
 ModEffectState& EnsureWritableModEffectState(SharedPtrModEffectState& state)
 {
     if (!state) {
