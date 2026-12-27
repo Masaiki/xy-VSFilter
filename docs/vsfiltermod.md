@@ -11,7 +11,15 @@ properties, then set **VSFilter compatibility** to **VSFilterMod** on the same t
 
 The filter remembers the compatibility mode when you switch to libass.
 It takes effect again when you return to VSFilter. Choose **xy-VSFilter (default)**
-to restore the classic interpretation of ASS tags.
+to use standard ASS tag names.
+
+The two VSFilter modes share text layout, animation timing, karaoke,
+outlines, blur and color blending. Standard two-dimensional scripts use
+the same rendering path in both modes. MOD adds the extensions listed
+below and keeps the fork's 3D perspective. When the output differs from
+PlayRes, switching modes can change the apparent tilt of a sign with
+`\frx` or `\fry`. Scaled drawings such as `\p2` can show this difference
+even at PlayRes. Ordinary `\frz` rotation stays the same.
 
 Automatic detection would be ambiguous. For example, MOD interprets `\rnd20`
 as random displacement. In xy mode, the same text starts with the standard
@@ -32,8 +40,9 @@ baseline. Check scripts that compensated for these differences.
   Both sweep across the same path, even with different outlines.
 - Inline `\fscx` and `\fscy` keep fractional percentages. To reproduce
   the old scale, remove the fractional part of the tag value.
-- Use an integer for a specific number of edge blur passes. `\be1.9`
-  now applies two passes. Use `\be1` to keep the old single pass.
+- Fractional `\be` strengths now give a partial edge blur pass. For the
+  two full passes previously produced by `\be1.9`, use `\be2`. A small
+  Gaussian blur such as `\blur0.33` leaves the gradient bounds unchanged.
 - Fractional karaoke times accumulate across syllables. Two consecutive
   `\k1.25` tags now put the next syllable at 25 ms.
 - Remove manual corrections for a drifting horizontal line or a rotation

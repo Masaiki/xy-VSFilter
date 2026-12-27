@@ -4,11 +4,32 @@
 
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
-The Release (MOD) comparisons use fork commit
-`3531836702509cef43abf1c44c290fc0122148a6`.
-[`d7e24cb`](https://github.com/Masaiki/VSFilterMod/commit/d7e24cb60534fc757f5089395b828bdb82347c0f)
-is the last comparison point **before** these changes. Record the revision
-and local changes on both sides. Different builds can share a DLL version.
+The x64 Release comparison below uses fork revision
+`dc213c8a5dde213df18f37bf9e4ffa916b9d3084`. Record the exact revisions
+of both DLLs. Different builds can share a version number.
+
+## What the compatibility switch controls
+
+The legacy renderer has one path for standard ASS. Both modes use the
+same metrics, override timing, clipping, karaoke divider, scan conversion,
+ellipse outline, blur and source-over compositing. The output format
+selects direct drawing or bitmap delivery. libass is independent.
+
+- The tag dialect selects MOD extensions, including alternate argument
+  lists for `\pos` and `\org`. In xy mode, `\rnd20` resets to style `nd20`.
+  In MOD mode it sets random displacement. Keep parsed tags separated by
+  dialect even when other caches can share entries.
+- Perspective uses a fixed focal length in xy. MOD scales it by the
+  conversion from each path's coordinates to render coordinates.
+  For example, with 320x240 PlayRes, a `\fry50` drawing in `\p1` mode
+  matches at 320x240 and differs at 640x480. With `\p2` the drawing
+  scale is halved, so the same comparison matches at 640x480 instead.
+  Flat paths skip projection. The cache key includes both projection scales.
+
+For old xy screenshots, check thick outlines, overlapping translucent
+layers, negative spacing, fractional positions and karaoke timing. For
+old MOD screenshots, check blurred edges and translucent fills. The
+rasterization checks below describe the shared rules.
 
 ## Precision changes since d7e24cb
 
@@ -24,7 +45,7 @@ sizes unless a scale is specified.
 | Motion | Interpolate in script coordinates before snapping positions to eighth-pixels. A horizontal curve at Y=60 stays there. For an explicit equal, positive start and end time, motion changes just after that instant. |
 | Clips and drawings | Floor rectangular edges after scaling. X=20.5 at 4× gives 82. Vector coordinates snap to 1/64 pixel after scaling. `\pbo` accepts a fractional baseline. Mask translations truncate toward zero, so `\movevc(0,0,1.9,0,0,1000)` first moves at 527 ms. |
 | Random displacement | `\rnd` and `\jitter` use the interpolated amplitude in eighth-pixels. The jitter period is specified in milliseconds and rounded to 100 ns ticks. `33.9` gives 339,000 ticks. `\rnds` uses hexadecimal seeds and `\jitter` uses decimal seeds. |
-| Paint | Interpolate corner differences and combine opacity with a denominator of 255. Four equal corners match a solid, including during fades. White at `\1a&H80&` on gray 128 gives 192 in direct BGR32. This calculation precedes the final video blend. |
+| Paint | Interpolate corner differences and combine opacity with a denominator of 255. Four equal corners match a solid, including during fades. White at `\1a&H80&` on gray 128 gives 191 in direct BGR32 after the final blend. |
 | PNG offsets | Interpolate first, then truncate toward zero and wrap at the image dimensions. At 250 ms of a one-second transform from 0.9 to 1.9, the offset is 1.15 and samples pixel 1. Omitting both target offsets animates back to (0,0). |
 
 PNG alpha and layer opacity use the same nearest-integer product as gradient
@@ -88,22 +109,23 @@ as does the six-argument form of `\org`.
   turns red. With `\clip(130,90,239,161)`, only green is visible at 0.25 s.
 - **Axis scale.** `\fscx0.9\fscy0.9` matches `\fsc0.9` on the same rectangle.
   Starting at 100%, `\t(0,2000,\fscx101.5\fscy101.5)` reaches 100.75% at 1 s.
-- **Edge blur.** Round the final nonnegative pass count, with halves
-  rounded up. `\be0.49`, `\be0.5`, `\be1.5` and `\be1.9` give 0, 1, 2 and
-  2 passes. Starting from zero, `\t(0,2000,\be3.8)` gives 2 at 800 ms.
-- **Small Gaussian blur.** Any positive `\blur` expands the MOD raster.
-  In the rectangle below, replace the karaoke and color tags with
-  `\1vc(0,FFFFFF,0,FFFFFF)\blur0.1`. On gray (128,128,128), pixel (259,125)
-  has gray level 248 instead of 250. With a solid white fill and `\blur0.33`,
-  pixel (100,125) has gray level 253. Classic xy keeps its existing threshold.
-- **Direct BGR32.** With a white fill over gray (128,128,128), `\1a&H80&`
-  yields (192,192,192). Direct MOD draws use weights of `256 - opacity`
-  and `opacity + 1` followed by a right shift of eight bits.
+- **Edge blur.** Apply whole passes followed by the fractional remainder.
+  `\be1.5` differs from both `\be1` and `\be2`. Starting from zero,
+  `\t(0,2000,\be4)` gives 1.5 at 750 ms. If the filter cannot allocate
+  its working buffers, keep the complete unblurred shape.
+- **Small Gaussian blur.** In the example below replace the colors and
+  karaoke tags with `\1vc(0,FFFFFF,0,FFFFFF)`. On gray (128,128,128)
+  pixel (259,125) stays at gray level 250 with `\blur0.33`. `\blur1`
+  expands the gradient bounds. Gaussian blur precedes edge blur.
+- **Direct BGR32.** For opacity `a`, round
+  `(source * a + background * (255 - a)) / 255` once per channel.
+  White with `\1a&H80&` over gray (128,128,128) yields (191,191,191).
 - **Dense drawings.** With 512 or more simple polygons, workers draw
   separate horizontal bands in script order. Direct BGR32 draws blend
-  into the original video pixels, including when mixed with text. MOD
-  bitmap output keeps separate regions for mixed scenes. Adding an
-  offscreen polygon to cross the threshold must leave visible pixels unchanged.
+  into the original video pixels, including when mixed with text. In bitmap
+  output, mixed scenes with gradients or images keep separate regions.
+  Adding an offscreen polygon to cross the threshold must leave visible
+  pixels unchanged.
   Curved motion and geometry-only MOD tags can use the same path. Direct
   BGR32 also prepares upcoming dense segments while subtitles are visible.
 - **Layered gradients.** Direct BGR32 workers can draw separate regions
@@ -122,11 +144,11 @@ as does the six-argument form of `\org`.
   coverage and paint opacity before rounding. Rounding the two masks first
   changes pixels where the path and clip both partially cover an edge.
 - **Text scale.** For a measured width of 3120, a 115% scale gives 449
-  eighth-pixels. The cache retains the unscaled measurements so each
-  compatibility mode applies its own rounding order.
+  eighth-pixels in either mode. Cache the unscaled measurements and
+  multiply before dividing.
 - **B-splines.** Evaluate each endpoint directly from its three control
   points as `(a + 4*b + c) / 6`. Adjacent segments now agree on the point
-  before truncation. The scanline cache separates MOD and classic xy.
+  before truncation. The scanline cache uses path geometry in both modes.
 
 ```ass
 {\an7\bord0\shad0\p1\pos(100,100)\1c&HFF&\2c&HFF00&\kf200}m 0 0 l 160 0 160 50 0 50
@@ -138,14 +160,16 @@ The [CSRI tests](../test/unit_test/overall_test.cpp) cover rendering and
 playback order. The [font tests](../test/unit_test/test_font_fallback.h)
 check scaling across modes.
 
-Run the following from a scratch directory in a Visual Studio 2022
-Developer PowerShell with v143, MFC/ATL and a Windows SDK installed.
-Use a separate checkout at `d7e24cb` for the historical baseline.
+Use a Visual Studio 2022 Developer PowerShell with v143, MFC/ATL and a
+Windows SDK. From a scratch directory, clone a copy of the fork that
+contains the reference revision. For an unpublished revision, use the
+path to your local clone in place of the URL. The earlier precision
+comparisons used `3531836`. The previous baseline was `d7e24cb`.
 
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach 3531836702509cef43abf1c44c290fc0122148a6
+git switch --detach dc213c8a5dde213df18f37bf9e4ffa916b9d3084
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
@@ -166,9 +190,17 @@ with byte 128, byte 0 or the repeating sequence 0 through 255. Start a
 fresh instance for each script, size and background. Request 0, 0.01,
 0.333, 0.5, 1, 1.999, 2, 0.5, 0.5, 0.333 and 0 seconds in that order.
 
-On x64 Release, all 2,970 frames matched byte for byte. The reference
-changed the background in 2,664 frames (2,660 at `d7e24cb`). The sample
-includes repeated requests and backward seeks. A separate CSRI-to-CSRI
-comparison of 874 samples from the 34 ASS files under `test/` also matched.
-Both renderers received identical timestamps, including event boundaries.
+On x64 Release, all 2,970 synthetic frames matched byte for byte. Of
+these, 2,664 changed the background. The sample includes repeated requests
+and backward seeks.
+
+For the 34 ASS files under `test/`, use `event_times` from the same Python
+script, keeping at most 100 evenly spaced samples per file. Repeat the
+first three requests at the end. At 640x360, all 874 timestamps matched
+on each background (2,622 frames total).
+
+For an independent check, switch the second renderer to `vsfilter_textsub`
+and use gray 128. On the original files, 203 of the 874 frames differed,
+all in `3.ass`, `23.ass` and `24.ass`. Removing only numeric `\frx` and
+`\fry` overrides from the input to both renderers gave 874 matches.
 Other hosts, installed fonts and pixel formats require separate testing.
