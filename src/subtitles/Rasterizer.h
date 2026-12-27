@@ -187,6 +187,7 @@ public:
         mfWideOutlineEmpty = false;
     }
 
+    bool AllocatePlanes();
     void FillAlphaMash(byte* outputAlphaMask, bool fBody, bool fBorder, 
         int x, int y, int w, int h, 
         const byte* pAlphaMask, int pitch, DWORD color_alpha);

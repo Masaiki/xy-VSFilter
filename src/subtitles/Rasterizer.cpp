@@ -21,6 +21,7 @@
 
 #include "stdafx.h"
 #include <memory>
+#include <new>
 #include <string.h>
 #include <cmath>
 #include <vector>
@@ -58,103 +59,52 @@ typedef const UINT8 CUINT8, *PCUINT8;
 class GaussianCoefficients
 {
 public:
-    int g_r;
-    int g_w;
-    int g_w_ex;
-    float *g_f;
+    int g_r = 0;
+    int g_w = 0;
+    int g_w_ex = 0;
+    float* g_f = nullptr;
+    double sigma = 0;
 
-    double sigma;
-public:
-    GaussianCoefficients(const double sigma)
-    {
-        g_r = 0;
-        g_w = 0;
-        g_w_ex = 0;
-
-        g_f = NULL;
-
-        this->sigma = 0;
-        init(sigma);
-    }
-    GaussianCoefficients(const GaussianCoefficients& priv)
-        :g_r(priv.g_r),g_w(priv.g_w),sigma(priv.sigma),g_f(NULL)
-        ,g_w_ex(priv.g_w_ex)
-    {
-        if (this->g_w_ex > 0 && this != &priv) {
-            this->g_f = reinterpret_cast<float*>(xy_malloc(this->g_w_ex * sizeof(float)));
-            ASSERT(this->g_f);
-            memcpy(g_f, priv.g_f, this->g_w_ex * sizeof(g_f[0]));
-        }
-    }
+    GaussianCoefficients() = default;
+    GaussianCoefficients(const GaussianCoefficients&) = delete;
+    GaussianCoefficients& operator=(const GaussianCoefficients&) = delete;
 
     ~GaussianCoefficients()
     {
         xy_free(g_f); g_f=NULL;
     }
 
-    int init(double sigma)
+    bool init(double sigma)
     {
-        double a = -1 / (sigma * sigma * 2);
-        double exp_a = exp(a);
+        if (this->sigma == sigma && g_f) return true;
+        // The radius expands both sides in eighth-pixel coordinates.
+        const double width = ceil(sigma * 3);
+        if (!(width >= 0 && width <= INT_MAX / 8)) return false;
+        this->sigma = sigma;
+        g_w = static_cast<int>(width) | 1;
+        g_r = g_w / 2;
+        g_w_ex = (g_w + 3) & ~3;
+        xy_free(g_f);
+        g_f = static_cast<float*>(xy_malloc(g_w_ex * sizeof(float)));
+        if (!g_f) return false;
 
-        double volume =  0;
-
-        if (this->sigma == sigma)
-            return 0;
-        else
-            this->sigma = sigma;
-
-        this->g_w = (int)ceil(sigma*3) | 1;
-        this->g_r = this->g_w / 2;
-        this->g_w_ex = (this->g_w + 3) & ~3;
-
-        if (this->g_w_ex > 0) {
-            xy_free(this->g_f);
-            this->g_f = reinterpret_cast<float*>(xy_malloc(this->g_w_ex * sizeof(float)));
-            if (this->g_f == NULL) {
-                return -1;
-            }
+        const double exp_a = exp(-1 / (sigma * sigma * 2));
+        double weight = 1.0;
+        double factor = exp_a;
+        const double step = factor * factor;
+        double volume = weight;
+        g_f[g_r] = 1.0f;
+        for (int i = 1; i <= g_r; ++i) {
+            weight *= factor;
+            factor *= step;
+            g_f[g_r - i] = g_f[g_r + i] = static_cast<float>(weight);
+            volume += weight;
+            volume += weight;
         }
-
-        if (this->g_w > 0) {
-            volume = 0;        
-
-            double exp_0 = 1.0;
-            double exp_1 = exp_a;
-            double exp_2 = exp_1 * exp_1;
-            volume = exp_0;
-            this->g_f[this->g_r] = exp_0;
-            float* p_left = this->g_f+this->g_r-1;
-            float* p_right= this->g_f+this->g_r+1;
-            for(int i=0; i<this->g_r;++i,p_left--,p_right++)
-            {
-                exp_0 *= exp_1;
-                exp_1 *= exp_2;
-
-                *p_left = exp_0;
-                *p_right = exp_0;
-
-                volume += exp_0;
-                volume += exp_0;
-            }
-            //equivalent:
-            //  for (i = 0; i < this->g_w; ++i) {
-            //    this->g[i] = (unsigned) ( exp(a * (i - this->g_r) * (i - this->g_r))* volume_factor + .5 );
-            //    volume += this->g[i];
-            //  }
-            ASSERT(volume>0);
-            for (int i=0;i<this->g_w;i++)
-            {
-                this->g_f[i] /= volume;
-            }
-            for (int i=this->g_w;i<this->g_w_ex;i++)
-            {
-                this->g_f[i] = 0;
-            }
-        }
-        return 0;
+        for (int i = 0; i < g_w; ++i) g_f[i] /= volume;
+        for (int i = g_w; i < g_w_ex; ++i) g_f[i] = 0;
+        return true;
     }
-
 };
 
 class ass_synth_priv 
@@ -556,24 +506,25 @@ static void ass_gauss_blur(unsigned char *buffer, unsigned *tmp2,
     }
 }
 
-void xy_gaussian_blur(PUINT8 dst, int dst_stride,
+bool xy_gaussian_blur(PUINT8 dst, int dst_stride,
     PCUINT8 src, int width, int height, int stride, 
     const float *gt_x, int r_x, int gt_ex_width_x, 
     const float *gt_y, int r_y, int gt_ex_width_y);
 
-void xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, float pass_y);
+bool xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, float pass_y);
 
 /**
  * \brief blur with [[1,2,1]. [2,4,2], [1,2,1]] kernel.
  */
-static void be_blur(unsigned char *buf, unsigned *tmp_base, int w, int h, int stride)
+static bool be_blur(unsigned char *buf, int w, int h, int stride)
 {   
     WORD *col_pix_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
     WORD *col_sum_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
     if(!col_sum_buf_base || !col_pix_buf_base)
     {
-        //ToDo: error handling
-        return;
+        xy_free(col_sum_buf_base);
+        xy_free(col_pix_buf_base);
+        return false;
     }
     memset(col_pix_buf_base, 0, w*sizeof(WORD));
     memset(col_sum_buf_base, 0, w*sizeof(WORD));
@@ -669,6 +620,7 @@ static void be_blur(unsigned char *buf, unsigned *tmp_base, int w, int h, int st
 
     xy_free(col_sum_buf_base);
     xy_free(col_pix_buf_base);
+    return true;
 }
 
 /**
@@ -750,14 +702,10 @@ static void be_blur_c(unsigned char *buf, unsigned *tmp_base, int w, int h, int 
     xy_free(col_pix_buf_base);
 }
 
-static void Bilinear(unsigned char *buf, int w, int h, int stride, int x_factor, int y_factor)
+static bool Bilinear(unsigned char *buf, int w, int h, int stride, int x_factor, int y_factor)
 {   
     WORD *col_pix_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
-    if(!col_pix_buf_base)
-    {
-        //ToDo: error handling
-        return;
-    }
+    if (!col_pix_buf_base) return false;
     memset(col_pix_buf_base, 0, w*sizeof(WORD));
 
     for (int y = 0; y < h; y++){
@@ -783,6 +731,36 @@ static void Bilinear(unsigned char *buf, int w, int h, int stride, int x_factor,
         }
     }
     xy_free(col_pix_buf_base);
+    return true;
+}
+
+bool Overlay::AllocatePlanes()
+{
+    // Drawing and filtering address rows with signed int offsets, even on x64.
+    if (mOverlayWidth <= 0 || mOverlayWidth > INT_MAX - 15 || mOverlayHeight <= 0) {
+        CleanUp();
+        return false;
+    }
+    mOverlayPitch = (mOverlayWidth + 15) & ~15;
+    if (mOverlayHeight > INT_MAX / mOverlayPitch) {
+        CleanUp();
+        return false;
+    }
+
+    const int bytes = mOverlayPitch * mOverlayHeight;
+    auto allocate = [bytes](SharedPtrByte& plane) {
+        auto* data = static_cast<BYTE*>(xy_malloc(bytes));
+        if (!data) return false;
+        plane.reset(data, xy_free);
+        memset(data, 0, bytes);
+        return true;
+    };
+    if (mfWideOutlineEmpty) mBorder.reset();
+    if (!allocate(mBody) || (!mfWideOutlineEmpty && !allocate(mBorder))) {
+        CleanUp();
+        return false;
+    }
+    return true;
 }
 
 bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
@@ -802,63 +780,37 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     }
     xsub &= 7;
     ysub &= 7;
-    //xsub = ysub = 0;
-    int width = scan_line_data.mWidth + xsub;
-    // VSFilterMod keeps the vertical subpixel offset out of the raster height
-    // and uses a fixed-height guard row.  The legacy xy path intentionally
-    // retains its historical +ysub/+7 rule.
-    int height = vsfilter_mod_compatibility ? scan_line_data.mHeight
-                                            : scan_line_data.mHeight + ysub;
+    if (scan_line_data.mWidth < 0 || scan_line_data.mHeight < 0) return false;
     overlay->mfWideOutlineEmpty = scan_line_data2.mWideOutline.empty();
-    if(!overlay->mfWideOutlineEmpty)
-    {
-        int wide_border = (scan_line_data2.mWideBorder+7)&~7;
+    const int64_t padding = overlay->mfWideOutlineEmpty ? 0
+        : (int64_t(scan_line_data2.mWideBorder) + 7) & ~7LL;
+    const int64_t width = scan_line_data.mWidth + 2 * padding + xsub;
+    // MOD keeps the vertical subpixel offset out of the raster height.
+    const int64_t mod_height = scan_line_data.mHeight + 2 * padding;
+    const int64_t height = mod_height + (vsfilter_mod_compatibility ? 0 : ysub);
+    if (padding < 0 || width > INT_MAX || height > INT_MAX ||
+        scan_line_data2.mPathOffsetX - padding - xsub < INT_MIN ||
+        scan_line_data2.mPathOffsetY - padding - ysub < INT_MIN) return false;
 
-        width += 2*wide_border ;
-        height += 2*wide_border ;
-        xsub += wide_border ;
-        ysub += wide_border ;
-    }
+    xsub += static_cast<int>(padding);
+    ysub += static_cast<int>(padding);
     overlay->mOffsetX = scan_line_data2.mPathOffsetX - xsub;
     overlay->mOffsetY = scan_line_data2.mPathOffsetY - ysub;
-
-    overlay->mWidth = width;
-    overlay->mHeight = height;
-    overlay->mOverlayWidth = ((width+7)>>3) + 1;
-    overlay->mOverlayHeight = vsfilter_mod_compatibility
-        ? ((height + 14) >> 3) + 1
-        : ((height + 7) >> 3) + 1;
+    overlay->mWidth = static_cast<int>(width);
+    overlay->mHeight = static_cast<int>(height);
+    overlay->mOverlayWidth = static_cast<int>((width + 7) >> 3) + 1;
+    overlay->mOverlayHeight = static_cast<int>((height + (vsfilter_mod_compatibility ? 14 : 7)) >> 3) + 1;
     overlay->mBodyLeft = xsub;
     overlay->mBodyWidth = scan_line_data.mWidth - 1; // Scan conversion includes both endpoints.
     // VSFilterMod omitted the vertical subpixel offset and used its own
     // rounding rule when choosing the full-height gradient denominator.
     overlay->mVsFilterModGradientWidth = overlay->mOverlayWidth;
-    const int mod_height = scan_line_data.mHeight
-        + (overlay->mfWideOutlineEmpty ? 0
-            : 2 * ((scan_line_data2.mWideBorder + 7) & ~7));
-    overlay->mVsFilterModGradientHeight = ((mod_height + 14) >> 3) + 1;
+    overlay->mVsFilterModGradientHeight = static_cast<int>((mod_height + 14) >> 3) + 1;
     overlay->mVsFilterModGradientOffsetX = overlay->mOffsetX;
     overlay->mVsFilterModGradientOffsetY = overlay->mOffsetY;
-    overlay->mOverlayPitch = (overlay->mOverlayWidth+15)&~15;
-
-    BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight));
-    if( body==NULL )
-    {
-        return false;
-    }
-    overlay->mBody.reset(body, xy_free);
-    memset(body, 0, overlay->mOverlayPitch * overlay->mOverlayHeight);
-    BYTE* border = NULL;
-    if (!overlay->mfWideOutlineEmpty)
-    {
-        border = reinterpret_cast<BYTE*>(xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight));
-        if (border==NULL)
-        {
-            return false;
-        }
-        overlay->mBorder.reset(border, xy_free);
-        memset(border, 0, overlay->mOverlayPitch * overlay->mOverlayHeight);
-    }
+    if (!overlay->AllocatePlanes()) return false;
+    BYTE* body = overlay->mBody.get();
+    BYTE* border = overlay->mBorder.get();
 
     // Are we doing a border?
     const tSpanBuffer* pOutline[2] = {&(scan_line_data.mOutline), &(scan_line_data2.mWideOutline)};
@@ -906,118 +858,71 @@ bool Rasterizer::IsItReallyBlur(float be_strength, double gaussian_blur_strength
     return be_strength > 0 || gaussian_blur_strength > (mod ? 0.0 : GAUSSIAN_BLUR_THREHOLD);
 }
 
-// @return: true if actually a blur operation has done, or else false and output is leave unset.
-// To Do: rewrite it or delete it
-bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength, 
+// Padding is in whole pixels. Keep the source guard row (including MOD's
+// height rounding) and check both the eighth-pixel bounds and byte layout.
+static bool AllocateBlurOverlay(const Overlay& src, Overlay& dst, int pad_x, int pad_y)
+{
+    dst.CleanUp();
+    if (pad_x < 0 || pad_y < 0 ||
+        src.mWidth + 16LL * pad_x > INT_MAX || src.mHeight + 16LL * pad_y > INT_MAX ||
+        src.mOffsetX - 8LL * pad_x < INT_MIN || src.mOffsetY - 8LL * pad_y < INT_MIN)
+        return false;
+    dst.mfWideOutlineEmpty = src.mfWideOutlineEmpty;
+    dst.mOffsetX = src.mOffsetX - 8 * pad_x;
+    dst.mOffsetY = src.mOffsetY - 8 * pad_y;
+    dst.mWidth = src.mWidth + 16 * pad_x;
+    dst.mHeight = src.mHeight + 16 * pad_y;
+    dst.mOverlayWidth = src.mOverlayWidth + 2 * pad_x;
+    dst.mOverlayHeight = src.mOverlayHeight + 2 * pad_y;
+    return dst.AllocatePlanes();
+}
+
+static void CopyPaddedPlane(const Overlay& src, Overlay& dst, const BYTE* input, BYTE* output,
+                            int pad_x, int pad_y)
+{
+    for (int row = 0; row < src.mOverlayHeight; ++row) {
+        memcpy(output + (row + pad_y) * dst.mOverlayPitch + pad_x,
+               input + row * src.mOverlayPitch, src.mOverlayWidth);
+    }
+}
+
+static void CopyPaddedPlanes(const Overlay& src, Overlay& dst, int pad_x, int pad_y)
+{
+    CopyPaddedPlane(src, dst, src.mBody.get(), dst.mBody.get(), pad_x, pad_y);
+    if (!src.mfWideOutlineEmpty)
+        CopyPaddedPlane(src, dst, src.mBorder.get(), dst.mBorder.get(), pad_x, pad_y);
+}
+
+bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength,
     double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay)
 {
     using namespace ::boost::flyweights;
-    
-    ASSERT(IsItReallyBlur(be_strength, gaussian_blur_strength));
-    if(!output_overlay)
+    if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength)) return false;
+    const double gaussian_blur_strength_x = gaussian_blur_strength * target_scale_x;
+    const double gaussian_blur_strength_y = gaussian_blur_strength * target_scale_y;
+    auto padding = [&](double sigma, double scale) {
+        const double width = ceil(sigma * 3);
+        if (!(width >= 0 && width <= INT_MAX / 8)) return -1;
+        int radius = static_cast<int>(width) / 2;
+        if (radius < 1 && gaussian_blur_strength > GAUSSIAN_BLUR_THREHOLD) radius = 1;
+        const double edge = scale * std::sqrt(be_strength * 0.25f) + 0.5;
+        if (!(edge >= 0 && edge <= INT_MAX / 16)) return -1;
+        return radius + static_cast<int>(edge);
+    };
+    const int pad_x = padding(gaussian_blur_strength_x, target_scale_x);
+    const int pad_y = padding(gaussian_blur_strength_y, target_scale_y);
+    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad_x, pad_y)) return false;
+    CopyPaddedPlanes(input_overlay, *output_overlay, pad_x, pad_y);
+    BYTE* blur_plan = output_overlay->mfWideOutlineEmpty
+        ? output_overlay->mBody.get() : output_overlay->mBorder.get();
+
+    if (gaussian_blur_strength > GAUSSIAN_BLUR_THREHOLD)
     {
-        return false;
-    }
-    output_overlay->CleanUp();
+        const int64_t count = (int64_t(output_overlay->mOverlayPitch) + 1) * (output_overlay->mOverlayHeight + 1);
+        if (count > INT_MAX / sizeof(unsigned)) return false;
+        std::unique_ptr<unsigned[]> tmp_buf(new (std::nothrow) unsigned[static_cast<size_t>(count)]);
+        if (!tmp_buf) return false;
 
-    output_overlay->mOffsetX = input_overlay.mOffsetX;
-    output_overlay->mOffsetY = input_overlay.mOffsetY;
-    output_overlay->mWidth = input_overlay.mWidth;
-    output_overlay->mHeight = input_overlay.mHeight;
-    output_overlay->mOverlayWidth = input_overlay.mOverlayWidth;
-    output_overlay->mOverlayHeight = input_overlay.mOverlayHeight;
-    output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
-
-    double gaussian_blur_strength_x = gaussian_blur_strength*target_scale_x;
-    double gaussian_blur_strength_y = gaussian_blur_strength*target_scale_y;
-
-    int gaussian_blur_radius_x = (static_cast<int>( ceil(gaussian_blur_strength_x*3) ) | 1)/2;//fix me: rounding err?    
-    int gaussian_blur_radius_y = (static_cast<int>( ceil(gaussian_blur_strength_y*3) ) | 1)/2;//fix me: rounding err?
-    if( gaussian_blur_radius_x < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
-        gaussian_blur_radius_x = 1;//make sure that it really do a blur
-    if( gaussian_blur_radius_y < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
-        gaussian_blur_radius_y = 1;//make sure that it really do a blur
-
-    int bluradjust_x = 0, bluradjust_y = 0;
-    if ( IsItReallyBlur(be_strength, gaussian_blur_strength) )
-    {
-        if (gaussian_blur_strength > 0)
-        {
-            bluradjust_x += gaussian_blur_radius_x * 8;
-            bluradjust_y += gaussian_blur_radius_y * 8;
-        }
-        if (be_strength)
-        {
-            int be_adjust_x = static_cast<int>( target_scale_x*std::sqrt(be_strength*0.25f)+0.5 );//fix me: rounding err?
-            be_adjust_x *= 8;
-            int be_adjust_y = static_cast<int>(target_scale_y*std::sqrt(be_strength*0.25f)+0.5);//fix me: rounding err?
-            be_adjust_y *= 8;
-
-            bluradjust_x += be_adjust_x;
-            bluradjust_y += be_adjust_y;
-        }
-        // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
-        bluradjust_x = (bluradjust_x+7)&~7;
-        bluradjust_y = (bluradjust_y+7)&~7;
-
-        output_overlay->mOffsetX -= bluradjust_x;
-        output_overlay->mOffsetY -= bluradjust_y;
-        output_overlay->mWidth += (bluradjust_x<<1);
-        output_overlay->mHeight += (bluradjust_y<<1);
-        output_overlay->mOverlayWidth += (bluradjust_x>>2);
-        output_overlay->mOverlayHeight += (bluradjust_y>>2);
-    }
-    else
-    {
-        return false;
-    }
-
-    output_overlay->mOverlayPitch = (output_overlay->mOverlayWidth+15)&~15;
-
-    BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-    if( body==NULL )
-    {
-        return false;
-    }
-    output_overlay->mBody.reset(body, xy_free);
-    memset(body, 0, output_overlay->mOverlayPitch * output_overlay->mOverlayHeight);
-    BYTE* border = NULL;
-    if (!output_overlay->mfWideOutlineEmpty)
-    {
-        border = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-        if (border==NULL)
-        {
-            return false;
-        }
-        output_overlay->mBorder.reset(border, xy_free);
-        memset(border, 0, output_overlay->mOverlayPitch * output_overlay->mOverlayHeight);
-    }
-
-    //copy buffer
-    for(int i = 1; i >= 0; i--)
-    {
-        byte* plan_selected = i==0 ? body : border;
-        const byte* plan_input = i==0 ? input_overlay.mBody.get() : input_overlay.mBorder.get();
-
-        plan_selected += (bluradjust_x>>3) + (bluradjust_y>>3)*output_overlay->mOverlayPitch;
-        if ( plan_selected!=NULL && plan_input!=NULL )
-        {
-            for (int j=0;j<input_overlay.mOverlayHeight;j++)
-            {
-                memcpy(plan_selected, plan_input, input_overlay.mOverlayPitch);
-                plan_selected += output_overlay->mOverlayPitch;
-                plan_input += input_overlay.mOverlayPitch;
-            }
-        }
-    }
-
-    std::unique_ptr<unsigned[]> tmp_buf( DEBUG_NEW unsigned[max((output_overlay->mOverlayPitch+1)*(output_overlay->mOverlayHeight+1),0)] );
-    //flyweight<key_value<int, ass_tmp_buf, ass_tmp_buf_get_size>, no_locking> tmp_buf((overlay->mOverlayWidth+1)*(overlay->mOverlayPitch+1));
-    // Do some gaussian blur magic    
-    if ( gaussian_blur_strength > GAUSSIAN_BLUR_THREHOLD )
-    {
-        byte* plan_selected= output_overlay->mfWideOutlineEmpty ? body : border;
-        
         flyweight<key_value<double, ass_synth_priv, GaussianFilterKey<ass_synth_priv>>, no_locking>
             fw_priv_blur_x(gaussian_blur_strength_x);
         flyweight<key_value<double, ass_synth_priv, GaussianFilterKey<ass_synth_priv>>, no_locking>
@@ -1027,7 +932,7 @@ bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_streng
         const ass_synth_priv& priv_blur_y = fw_priv_blur_y.get();
         if (output_overlay->mOverlayWidth>=priv_blur_x.g_w && output_overlay->mOverlayHeight>=priv_blur_y.g_w)
         {   
-            ass_gauss_blur(plan_selected, tmp_buf.get(), output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, output_overlay->mOverlayPitch, 
+            ass_gauss_blur(blur_plan, tmp_buf.get(), output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, output_overlay->mOverlayPitch,
                 priv_blur_x.gt2, priv_blur_x.g_r, priv_blur_x.g_w,
                 priv_blur_y.gt2, priv_blur_y.g_r, priv_blur_y.g_w);
         }
@@ -1036,18 +941,16 @@ bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_streng
     float scaled_be_strength = be_strength * 0.5f * (target_scale_x+target_scale_y);
     int pass_num = static_cast<int>(scaled_be_strength);
     int pitch = output_overlay->mOverlayPitch;
-    byte* blur_plan = output_overlay->mfWideOutlineEmpty ? body : border;
-
     for (int pass = 0; pass < pass_num; pass++)
     {
         if(output_overlay->mOverlayWidth >= 3 && output_overlay->mOverlayHeight >= 3)
         {
-            be_blur(blur_plan, tmp_buf.get(), output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch);
+            if (!be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch)) return false;
         }
     }
     if (scaled_be_strength>pass_num)
     {
-        xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch, 
+        return xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch,
             scaled_be_strength-pass_num, scaled_be_strength-pass_num);
     }
 
@@ -1057,73 +960,26 @@ bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_streng
 bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     double gaussian_blur_strength, SharedPtrOverlay output_overlay)
 {
-    output_overlay->CleanUp();
-    output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
-
     // Word styles already contain the final pass count. Each nonzero
     // count expands the raster by one pixel regardless of strength.
     const int mod_be = static_cast<int>(be_strength);
-    int blur_adjust = mod_be > 0 ? 8 : 0;
-    if (gaussian_blur_strength > 0)
-        blur_adjust += static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;
-    blur_adjust = (blur_adjust + 7) & ~7;
-
-    output_overlay->mOffsetX = input_overlay.mOffsetX - blur_adjust;
-    output_overlay->mOffsetY = input_overlay.mOffsetY - blur_adjust;
-    output_overlay->mWidth = input_overlay.mWidth + (blur_adjust << 1);
-    output_overlay->mHeight = input_overlay.mHeight + (blur_adjust << 1);
-    // Keep the MOD guard-row rounding from Rasterizer::Rasterize when the
-    // blur expansion is applied after scan conversion.  Adding blur_adjust/4
-    // to a rounded input height can be one row short for non-multiple-of-8
-    // glyph bounds, which drops the faint tail of a Gaussian at fade-out.
-    output_overlay->mOverlayWidth = ((output_overlay->mWidth + 7) >> 3) + 1;
-    output_overlay->mOverlayHeight = ((output_overlay->mHeight + 14) >> 3) + 1;
-    output_overlay->mBodyLeft = input_overlay.mBodyLeft + blur_adjust;
+    int pad = mod_be > 0 ? 1 : 0;
+    if (gaussian_blur_strength > 0) {
+        const double radius = gaussian_blur_strength * 3 * 8 + 0.5;
+        if (radius > INT_MAX) return false;
+        pad += (static_cast<int>(radius) >> 3) + 1;
+    }
+    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad, pad)) return false;
+    output_overlay->mBodyLeft = input_overlay.mBodyLeft + pad * 8;
     output_overlay->mBodyWidth = input_overlay.mBodyWidth;
     output_overlay->mVsFilterModGradientWidth = output_overlay->mOverlayWidth;
     output_overlay->mVsFilterModGradientHeight = output_overlay->mOverlayHeight;
     output_overlay->mVsFilterModGradientOffsetX = output_overlay->mOffsetX;
     output_overlay->mVsFilterModGradientOffsetY = output_overlay->mOffsetY;
-    output_overlay->mOverlayPitch = (output_overlay->mOverlayWidth + 15) & ~15;
-
-    const size_t output_bytes = static_cast<size_t>(output_overlay->mOverlayPitch)
-        * output_overlay->mOverlayHeight;
-    BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(output_bytes));
-    if (!body) {
-        return false;
-    }
-    output_overlay->mBody.reset(body, xy_free);
-    memset(body, 0, output_bytes);
-
-    BYTE* border = NULL;
-    if (!output_overlay->mfWideOutlineEmpty) {
-        border = reinterpret_cast<BYTE*>(xy_malloc(output_bytes));
-        if (!border) {
-            return false;
-        }
-        output_overlay->mBorder.reset(border, xy_free);
-        memset(border, 0, output_bytes);
-    }
-
-    const int copy_offset = blur_adjust >> 3;
-    for (int plane = 0; plane < 2; ++plane) {
-        const BYTE* source = plane == 0 ? input_overlay.mBody.get() : input_overlay.mBorder.get();
-        BYTE* destination = plane == 0 ? output_overlay->mBody.get() : output_overlay->mBorder.get();
-        if (!source || !destination) {
-            continue;
-        }
-        for (int row = 0; row < input_overlay.mOverlayHeight; ++row) {
-            memcpy(destination + (row + copy_offset) * output_overlay->mOverlayPitch + copy_offset,
-                source + row * input_overlay.mOverlayPitch,
-                input_overlay.mOverlayWidth);
-        }
-    }
+    CopyPaddedPlanes(input_overlay, *output_overlay, pad, pad);
 
     BYTE* blur_plane = output_overlay->mfWideOutlineEmpty
         ? output_overlay->mBody.get() : output_overlay->mBorder.get();
-    if (!blur_plane) {
-        return false;
-    }
 
     // At sigma <= 0.25 the nearest off-center weight is at most 0.137
     // before integer rounding. Skip the identity convolution, keeping the padding.
@@ -1133,15 +989,17 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
         if (filter.sigma != gaussian_blur_strength) filter = GaussianKernel(gaussian_blur_strength);
         // Very large radii can round every integer weight to zero.
         if (filter.divisor <= 0) return false;
-        ASSERT(copy_offset >= filter.width / 2);
+        ASSERT(pad >= filter.width / 2);
         filter.Blur(blur_plane, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight,
-            output_overlay->mOverlayPitch, copy_offset);
+            output_overlay->mOverlayPitch, pad);
     }
 
     // VSFilterMod applies an integer number of 3x3 [1 2 1] passes.  Keep the
     // edge pixels unchanged, matching its copy-before-filter behaviour.
     if (!mod_be || output_overlay->mOverlayWidth < 3 || output_overlay->mOverlayHeight < 3) return true;
-    std::unique_ptr<BYTE[]> temporary(new BYTE[output_bytes]);
+    const int output_bytes = output_overlay->mOverlayPitch * output_overlay->mOverlayHeight;
+    std::unique_ptr<BYTE[]> temporary(new (std::nothrow) BYTE[output_bytes]);
+    if (!temporary) return false;
     for (int pass = 0; pass < mod_be; ++pass) {
         memcpy(temporary.get(), blur_plane, output_bytes);
         for (int row = 1; row < output_overlay->mOverlayHeight - 1; ++row) {
@@ -1180,122 +1038,55 @@ bool Rasterizer::Blur(const Overlay& input_overlay, float be_strength,
     double target_scale_x, double target_scale_y,
     SharedPtrOverlay output_overlay, bool vsfilter_mod_compatibility)
 {
-    using namespace ::boost::flyweights;
-
     if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength, vsfilter_mod_compatibility))
-    {
         return false;
-    }
-    if (input_overlay.mOverlayWidth<=0 || input_overlay.mOverlayHeight<=0)
-    {
+    output_overlay->CleanUp();
+    if (input_overlay.mOverlayWidth <= 0 || input_overlay.mOverlayHeight <= 0)
         return true;
-    }
 
-    if (vsfilter_mod_compatibility) {
-        return ModBlur(input_overlay, be_strength, gaussian_blur_strength, output_overlay);
-    }
-
-    if (gaussian_blur_strength>0)
-    {
-        if (be_strength)//this insane thing should NEVER happen
-        {
-            SharedPtrOverlay tmp(DEBUG_NEW Overlay());
-
-            bool rv = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, tmp);
-            ASSERT(rv);
-            rv = BeBlur(*tmp, be_strength, target_scale_x, target_scale_y, output_overlay);
-            ASSERT(rv);
+    bool ok;
+    try {
+        if (vsfilter_mod_compatibility) {
+            ok = ModBlur(input_overlay, be_strength, gaussian_blur_strength, output_overlay);
+        } else if (gaussian_blur_strength > 0 && be_strength > 0) {
+            auto tmp = std::make_shared<Overlay>();
+            ok = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, tmp)
+                && BeBlur(*tmp, be_strength, target_scale_x, target_scale_y, output_overlay);
+        } else if (gaussian_blur_strength > 0) {
+            ok = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, output_overlay);
+        } else {
+            ok = BeBlur(input_overlay, be_strength, target_scale_x, target_scale_y, output_overlay);
         }
-        else
-        {
-            bool rv = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, output_overlay);
-            ASSERT(rv);
-        }
+    } catch (const std::bad_alloc&) {
+        // MOD's separable filter uses vectors for the kernel and working planes.
+        ok = false;
     }
-    else if (be_strength)
-    {
-        bool rv = BeBlur(input_overlay, be_strength, target_scale_x, target_scale_y, output_overlay);
-        ASSERT(rv);
-    }
-    return true;
+    if (!ok) output_overlay->CleanUp();
+    return ok;
 }
 
 bool Rasterizer::GaussianBlur( const Overlay& input_overlay, double gaussian_blur_strength, 
     double target_scale_x, double target_scale_y, 
     SharedPtrOverlay output_overlay )
 {
-    using namespace ::boost::flyweights;
-
-    ASSERT(output_overlay);
-    output_overlay->CleanUp();
-    output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
-
-    ASSERT(gaussian_blur_strength > 0);
-
-    double gaussian_blur_strength_x = gaussian_blur_strength*target_scale_x;
-    double gaussian_blur_strength_y = gaussian_blur_strength*target_scale_y;
-
-    int gaussian_blur_radius_x = (static_cast<int>( ceil(gaussian_blur_strength_x*3) ) | 1)/2;//fix me: rounding err?    
-    int gaussian_blur_radius_y = (static_cast<int>( ceil(gaussian_blur_strength_y*3) ) | 1)/2;//fix me: rounding err?
-    if( gaussian_blur_radius_x < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
-        gaussian_blur_radius_x = 1;//make sure that it really do a blur
-    if( gaussian_blur_radius_y < 1 && gaussian_blur_strength>GAUSSIAN_BLUR_THREHOLD )
-        gaussian_blur_radius_y = 1;//make sure that it really do a blur
-
-    // Keep the last kernel on each worker. Adjacent drawings tend to use the
-    // same blur radius, and workers must not mutate a shared flyweight table.
-    static thread_local GaussianCoefficients filter_x(gaussian_blur_strength_x);
-    static thread_local GaussianCoefficients filter_y(gaussian_blur_strength_y);
-    if (filter_x.sigma != gaussian_blur_strength_x) filter_x.init(gaussian_blur_strength_x);
-    if (filter_y.sigma != gaussian_blur_strength_y) filter_y.init(gaussian_blur_strength_y);
-
-    int bluradjust_x = filter_x.g_r * 8;
-    int bluradjust_y = filter_y.g_r * 8;
-    output_overlay->mOffsetX       = input_overlay.mOffsetX - bluradjust_x;
-    output_overlay->mOffsetY       = input_overlay.mOffsetY - bluradjust_y;
-    output_overlay->mWidth         = input_overlay.mWidth + (bluradjust_x<<1);
-    output_overlay->mHeight        = input_overlay.mHeight + (bluradjust_y<<1);
-    output_overlay->mOverlayWidth  = input_overlay.mOverlayWidth + (bluradjust_x>>2);
-    output_overlay->mOverlayHeight = input_overlay.mOverlayHeight + (bluradjust_y>>2);
-
-    output_overlay->mOverlayPitch = (output_overlay->mOverlayWidth+15)&~15;
-
-    BYTE* blur_plan = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-    //memset(blur_plan, 0, output_overlay->mOverlayPitch * output_overlay->mOverlayHeight);
-
-    const BYTE* plan_input = input_overlay.mfWideOutlineEmpty ? input_overlay.mBody.get() : input_overlay.mBorder.get();    
-    ASSERT(output_overlay->mOverlayWidth>=filter_x.g_w && output_overlay->mOverlayHeight>=filter_y.g_w);
-    xy_gaussian_blur(blur_plan, output_overlay->mOverlayPitch, 
-        plan_input, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight, input_overlay.mOverlayPitch, 
-        filter_x.g_f, filter_x.g_r, filter_x.g_w_ex, 
-        filter_y.g_f, filter_y.g_r, filter_y.g_w_ex);
-    if (input_overlay.mfWideOutlineEmpty)
-    {
-        output_overlay->mBody.reset(blur_plan, xy_free);
+    ASSERT(output_overlay && gaussian_blur_strength > 0);
+    // Keep the last kernel on each worker. Only reuse a successfully allocated table.
+    static thread_local GaussianCoefficients filter_x, filter_y;
+    if (!filter_x.init(gaussian_blur_strength * target_scale_x) ||
+        !filter_y.init(gaussian_blur_strength * target_scale_y)) return false;
+    if (!AllocateBlurOverlay(input_overlay, *output_overlay, filter_x.g_r, filter_y.g_r)) return false;
+    BYTE* dst = input_overlay.mfWideOutlineEmpty ? output_overlay->mBody.get() : output_overlay->mBorder.get();
+    const BYTE* src = input_overlay.mfWideOutlineEmpty ? input_overlay.mBody.get() : input_overlay.mBorder.get();
+    if (!xy_gaussian_blur(dst, output_overlay->mOverlayPitch,
+            src, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight, input_overlay.mOverlayPitch,
+            filter_x.g_f, filter_x.g_r, filter_x.g_w_ex,
+            filter_y.g_f, filter_y.g_r, filter_y.g_w_ex)) {
+        output_overlay->CleanUp();
+        return false;
     }
-    else
-    {
-        output_overlay->mBorder.reset(blur_plan, xy_free);
-
-        BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-        if( body==NULL )
-        {
-            return false;
-        }        
-        output_overlay->mBody.reset(body, xy_free);
-        memset(body, 0, output_overlay->mOverlayPitch * (bluradjust_y>>3));
-        body += (bluradjust_y>>3)*output_overlay->mOverlayPitch;
-        plan_input = input_overlay.mBody.get();
-        ASSERT(plan_input);
-        for (int j=0;j<input_overlay.mOverlayHeight;j++)
-        {
-            memset(body, 0, (bluradjust_x>>3));
-            memcpy(body+(bluradjust_x>>3), plan_input, input_overlay.mOverlayWidth);
-            memset(body+(bluradjust_x>>3)+input_overlay.mOverlayWidth, 0, (bluradjust_x>>3));
-            body += output_overlay->mOverlayPitch;
-            plan_input += input_overlay.mOverlayPitch;
-        }
-        memset(body, 0, output_overlay->mOverlayPitch * (bluradjust_y>>3));
+    if (!input_overlay.mfWideOutlineEmpty) {
+        CopyPaddedPlane(input_overlay, *output_overlay, input_overlay.mBody.get(),
+                        output_overlay->mBody.get(), filter_x.g_r, filter_y.g_r);
     }
     return true;
 }
@@ -1303,81 +1094,31 @@ bool Rasterizer::GaussianBlur( const Overlay& input_overlay, double gaussian_blu
 bool Rasterizer::BeBlur( const Overlay& input_overlay, float be_strength, 
     float target_scale_x, float target_scale_y, SharedPtrOverlay output_overlay )
 {
-    ASSERT(output_overlay);
-    output_overlay->CleanUp();
-    output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
-
-    ASSERT(be_strength>0 && target_scale_x>0 && target_scale_y>0);
-    int bluradjust_x = static_cast<int>( target_scale_x*std::sqrt(be_strength*0.25f)+0.5 );//fix me: rounding err?
-    bluradjust_x *= 8;
-    int bluradjust_y = static_cast<int>(target_scale_y*std::sqrt(be_strength*0.25f)+0.5);//fix me: rounding err?
-    bluradjust_y *= 8;
-
-    output_overlay->mOffsetX       = input_overlay.mOffsetX - bluradjust_x;
-    output_overlay->mOffsetY       = input_overlay.mOffsetY - bluradjust_y;
-    output_overlay->mWidth         = input_overlay.mWidth + (bluradjust_x<<1);
-    output_overlay->mHeight        = input_overlay.mHeight + (bluradjust_y<<1);
-    output_overlay->mOverlayWidth  = input_overlay.mOverlayWidth + (bluradjust_x>>2);
-    output_overlay->mOverlayHeight = input_overlay.mOverlayHeight + (bluradjust_y>>2);
-
-    output_overlay->mOverlayPitch = (output_overlay->mOverlayWidth+15)&~15;
-
-    BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-    if( body==NULL )
-    {
-        return false;
-    }
-    output_overlay->mBody.reset(body, xy_free);
-    memset(body, 0, output_overlay->mOverlayPitch * output_overlay->mOverlayHeight);
-    BYTE* border = NULL;
-    if (!output_overlay->mfWideOutlineEmpty)
-    {
-        border = reinterpret_cast<BYTE*>(xy_malloc(output_overlay->mOverlayPitch * output_overlay->mOverlayHeight));
-        if (border==NULL)
-        {
-            return false;
-        }
-        output_overlay->mBorder.reset(border, xy_free);
-        memset(border, 0, output_overlay->mOverlayPitch * output_overlay->mOverlayHeight);
-    }
-
-    //copy buffer
-    for(int i = 1; i >= 0; i--)
-    {
-        byte* plan_selected = i==0 ? body : border;
-        const byte* plan_input = i==0 ? input_overlay.mBody.get() : input_overlay.mBorder.get();
-
-        plan_selected += (bluradjust_x>>3) + (bluradjust_y>>3)*output_overlay->mOverlayPitch;
-        if ( plan_selected!=NULL && plan_input!=NULL )
-        {
-            for (int j=0;j<input_overlay.mOverlayHeight;j++)
-            {
-                memcpy(plan_selected, plan_input, input_overlay.mOverlayWidth*sizeof(plan_input[0]));
-                plan_selected += output_overlay->mOverlayPitch;
-                plan_input += input_overlay.mOverlayPitch;
-            }
-        }
-    }
-    if (be_strength<=0)
-    {
-        return true;
-    }
+    ASSERT(output_overlay && be_strength > 0 && target_scale_x > 0 && target_scale_y > 0);
+    const float radius = std::sqrt(be_strength * 0.25f);
+    const double x = target_scale_x * radius + 0.5;
+    const double y = target_scale_y * radius + 0.5;
+    if (!(x >= 0 && y >= 0 && x <= INT_MAX / 16 && y <= INT_MAX / 16)) return false;
+    const int pad_x = static_cast<int>(x);
+    const int pad_y = static_cast<int>(y);
+    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad_x, pad_y)) return false;
+    CopyPaddedPlanes(input_overlay, *output_overlay, pad_x, pad_y);
 
     float scaled_be_strength = be_strength * 0.5f * (target_scale_x+target_scale_y);
     int pass_num = static_cast<int>(scaled_be_strength);
     int pitch = output_overlay->mOverlayPitch;
-    byte* blur_plan = output_overlay->mfWideOutlineEmpty ? body : border;
-    std::unique_ptr<unsigned[]> tmp_buf( DEBUG_NEW unsigned[max((output_overlay->mOverlayPitch+1)*(output_overlay->mOverlayHeight+1),0)] );
+    BYTE* blur_plan = output_overlay->mfWideOutlineEmpty
+        ? output_overlay->mBody.get() : output_overlay->mBorder.get();
     for (int pass = 0; pass < pass_num; pass++)
     {
         if(output_overlay->mOverlayWidth >= 3 && output_overlay->mOverlayHeight >= 3)
         {
-            be_blur(blur_plan, tmp_buf.get(), output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch);
+            if (!be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch)) return false;
         }
     }
     if (scaled_be_strength>pass_num)
     {
-        xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch, 
+        return xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch,
             scaled_be_strength-pass_num, scaled_be_strength-pass_num);
     }
 
@@ -1667,6 +1408,8 @@ SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, co
     if(y+h > r.bottom) h = r.bottom-y;
     // Check if there's actually anything to render
     if(w <= 0 || h <= 0) return(result);
+    byte* s_base = static_cast<byte*>(xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight));
+    if (!s_base) return result;
     outputDirtyRect->SetRect(x, y, x+w, y+h);
 
     bool fSingleColor = (switchpts[1]==0xffffffff);
@@ -1674,7 +1417,7 @@ SharedPtrByte Rasterizer::CompositeAlphaMask(const SharedPtrOverlay& overlay, co
     // draw
     // Grab the first colour
     DWORD color = switchpts[0];
-    byte* s_base = (byte*)xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight);
+
     const byte* alpha_mask_data = alpha_mask != NULL ? alpha_mask->data.get() : NULL;
     const int alpha_mask_pitch = alpha_mask != NULL ? alpha_mask->pitch : 0;
     if(alpha_mask_data!=NULL )
@@ -2253,7 +1996,7 @@ void Overlay::FillAlphaMash( byte* outputAlphaMask, bool fBody, bool fBorder, in
 
 Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
 {
-    Overlay* overlay = DEBUG_NEW Overlay();
+    std::unique_ptr<Overlay> overlay(DEBUG_NEW Overlay());
     if(!overlay)
     {
         return NULL;
@@ -2261,14 +2004,15 @@ Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
     xshift &= 7;
     yshift &= 7;
 
+    if (int64_t(mWidth) + xshift > INT_MAX || int64_t(mHeight) + yshift > INT_MAX ||
+        int64_t(mOffsetX) - xshift < INT_MIN || int64_t(mOffsetY) - yshift < INT_MIN) return nullptr;
     overlay->mOffsetX = mOffsetX - xshift;
     overlay->mOffsetY = mOffsetY - yshift;
     overlay->mWidth = mWidth + xshift;
     overlay->mHeight = mHeight + yshift;
 
-    overlay->mOverlayWidth = ((overlay->mWidth+7)>>3) + 1;
-    overlay->mOverlayHeight = ((overlay->mHeight + 7)>>3) + 1;
-    overlay->mOverlayPitch = (overlay->mOverlayWidth+15)&~15;
+    overlay->mOverlayWidth = static_cast<int>((overlay->mWidth + 7LL) >> 3) + 1;
+    overlay->mOverlayHeight = static_cast<int>((overlay->mHeight + 7LL) >> 3) + 1;
     // MOD also uses bilinear subpixel positioning. Preserve its paint origin
     // independently of the shifted coverage bitmap's allocation dimensions.
     overlay->mBodyLeft = mBodyLeft + xshift;
@@ -2281,30 +2025,10 @@ Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
 
     overlay->mfWideOutlineEmpty = mfWideOutlineEmpty;
 
-    if (overlay->mOverlayPitch * overlay->mOverlayHeight<=0)
-    {
-        return NULL;
-    }
+    if (!overlay->AllocatePlanes()) return nullptr;
+    BYTE* body = overlay->mBody.get();
+    BYTE* border = overlay->mBorder.get();
 
-    BYTE* body = reinterpret_cast<BYTE*>(xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight));
-    if( body==NULL )
-    {
-        return NULL;
-    }
-    overlay->mBody.reset(body, xy_free);
-    memset(body, 0, overlay->mOverlayPitch*overlay->mOverlayHeight);
-    BYTE* border = NULL;
-    if (!overlay->mfWideOutlineEmpty)
-    {
-        border = reinterpret_cast<BYTE*>(xy_malloc(overlay->mOverlayPitch * overlay->mOverlayHeight));
-        if (border==NULL)
-        {
-            return NULL;
-        }
-        overlay->mBorder.reset(border, xy_free);
-        memset(border, 0, overlay->mOverlayPitch*overlay->mOverlayHeight);
-    }
-    
     if( overlay->mOverlayPitch==mOverlayPitch && overlay->mOverlayWidth==mOverlayWidth &&
         overlay->mOverlayHeight>=mOverlayHeight )
     {
@@ -2351,14 +2075,11 @@ Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
             }
         }
     }
-    //not equal
-    //  Bilinear(overlay->mpOverlayBuffer.base, overlay->mOverlayWidth, 2*overlay->mOverlayHeight, overlay->mOverlayPitch, xshift, yshift);
-    Bilinear(body, overlay->mOverlayWidth, overlay->mOverlayHeight, overlay->mOverlayPitch, xshift, yshift);
-    if (!overlay->mfWideOutlineEmpty)
-    {
-        Bilinear(border, overlay->mOverlayWidth, overlay->mOverlayHeight, overlay->mOverlayPitch, xshift, yshift);
-    }    
-    return overlay;
+    if (!Bilinear(body, overlay->mOverlayWidth, overlay->mOverlayHeight, overlay->mOverlayPitch, xshift, yshift))
+        return nullptr;
+    if (border && !Bilinear(border, overlay->mOverlayWidth, overlay->mOverlayHeight, overlay->mOverlayPitch, xshift, yshift))
+        return nullptr;
+    return overlay.release();
 }
 
 ///////////////////////////////////////////////////////////////
