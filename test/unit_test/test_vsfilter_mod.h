@@ -8,6 +8,8 @@
 #include "cache_manager.h"
 #include "mod_style.h"
 #include "xy_bitmap.h"
+#include "draw_item.h"
+#include "xy_overlay_paint_machine.h"
 
 namespace
 {
@@ -295,6 +297,41 @@ TEST(VsFilterModTest, SwitchesSemanticsWithoutDiscardingLexicalTagCache)
     const auto word = FindTextWord(again.GetHead().s, 0);
     ASSERT_NE(nullptr, word.get());
     EXPECT_EQ(nullptr, word->m_mod_style.get());
+}
+
+TEST(VsFilterModTest, PendingPaintTransformPreservesTextureAndJitterSeed)
+{
+    ScopedTempPng texture;
+    ASSERT_TRUE(texture.IsValid());
+    ASSERT_TRUE(texture.Write());
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(640, 360);
+    const CRect rect(CPoint(0, 0), size);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    CStringW script;
+    script.Format(L"{\\1img(%s)\\jitter(5,5,5,5,25,11)\\t(1000,2000,\\1vc(FF,FF,FF,FF)\\jitter(5,5,5,5,25,19))}Test",
+        texture.GetPath().GetString());
+    renderer.Add(script, true, 0, 3000);
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    for (int ms : {200, 1200}) {
+        CSubtitle2List subtitles;
+        ASSERT_EQ(S_OK, renderer.ParseScript(ms * 10000LL, 25, &subtitles));
+        ASSERT_FALSE(subtitles.IsEmpty());
+        const auto word = FindTextWord(subtitles.GetHead().s, 0);
+        ASSERT_TRUE(word && word->m_mod_style);
+        const auto& style = *word->m_mod_style;
+        if (ms < 1000) {
+            EXPECT_NE(nullptr, style.paint[0].image.get());
+            EXPECT_EQ(11, style.jitter.seed);
+        } else {
+            EXPECT_EQ(MOD_PAINT_GRADIENT, style.paint[0].mode);
+            EXPECT_EQ(19, style.jitter.seed);
+        }
+    }
 }
 
 TEST(VsFilterModTest, ModModeWithoutModTagsKeepsSidecarsEmpty)
@@ -631,6 +668,42 @@ static std::vector<BYTE> SingleBitmapPixels(IXySubRenderFrame* frame)
     if (!frame || FAILED(frame->GetBitmapCount(&count)) || count != 1) return {};
     CRect bounds;
     return BitmapPixels(frame, 0, bounds);
+}
+
+TEST(VsFilterModTest, PendingKaraokeSyllableIgnoresItsPrimaryColor)
+{
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        CCritSec lock;
+        const CSize size(640, 360);
+        const CRect rect(CPoint(0, 0), size);
+        auto render = [&](const wchar_t* color) {
+            CRenderedTextSubtitle renderer(&lock);
+            renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+            renderer.SetVsFilterCompatibilityMode(mode);
+            renderer.m_dstScreenSize = size;
+            renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+            CStringW line;
+            line.Format(L"{\\an7\\pos(30,50)\\fs48\\bord0\\shad0\\k100}A   {\\k100\\1c&H%s&\\2c&Hff0000&}BBBB", color);
+            renderer.Add(line, true, 0, 3000);
+            std::vector<BYTE> pixels(size.cx * size.cy * 4);
+            SubPicDesc dst;
+            dst.type = MSP_RGB32;
+            dst.w = size.cx;
+            dst.h = size.cy;
+            dst.vidrect = rect;
+            dst.bpp = 32;
+            dst.pitch = size.cx * 4;
+            dst.bits = pixels.data();
+            CRect bounds;
+            EXPECT_EQ(S_OK, renderer.Render(dst, 500000, 25, bounds));
+            EXPECT_FALSE(bounds.IsRectEmpty());
+            EXPECT_TRUE(std::any_of(pixels.begin(), pixels.end(), [](BYTE value) { return value != 0; }));
+            return pixels;
+        };
+        const auto red = render(L"0000ff");
+        ASSERT_FALSE(red.empty());
+        EXPECT_EQ(red, render(L"00ff00"));
+    }
 }
 
 TEST(VsFilterModTest, LegacyRasterDoesNotChangeModOutput)
@@ -1161,6 +1234,42 @@ TEST(VsFilterModTest, DenseLookaheadMatchesColdDrawOnEntry)
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD);
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_XY, true);
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD, true);
+}
+
+TEST(VsFilterModTest, InterpolatedGradientMatchesWholeDrawAcrossBands)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    renderer.m_render_settings.subpixel.SetSubpixelLevel(SubpixelPositionControler::EIGHT_X_EIGHT_INTERPOLATE);
+    const CSize size(240, 240);
+    const CRect rect(CPoint(0, 0), size);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\an7\\pos(10,10.75)\\bord0\\shad0\\1vc(FF,FF,FF0000,FF0000)\\p1}m 0 0 l 200 0 200 200.75 0 200.75",
+        true, 0, 1000);
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(1000000, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    const XySubRenderFrameConfig config(XY_CS_ARGB, rect, rect, renderer.m_render_settings);
+    CompositeDrawItemList items;
+    CRenderedTextSubtitle::RenderOneSubtitle(CSize(size.cx * 8, size.cy * 8), CPoint(0, 0),
+        CRect(0, 0, 0, 0), lines.GetHead(), &items, config);
+    ASSERT_EQ(1u, items.GetCount());
+    const auto& body = items.GetHead().body;
+    ASSERT_TRUE(body && body->mod_paint_source);
+    const auto& overlay = body->overlay_paint_machine->Paint();
+    ASSERT_EQ(overlay->mVsFilterModGradientHeight + 1, overlay->mOverlayHeight);
+
+    XyBitmap whole(rect, XY_CS_ARGB), bands(rect, XY_CS_ARGB);
+    ASSERT_FALSE(DrawItem::Draw(&whole, *body, rect).IsRectEmpty());
+    DrawItem::Draw(&bands, *body, CRect(0, 0, size.cx, 187));
+    DrawItem::Draw(&bands, *body, CRect(0, 187, size.cx, size.cy));
+    for (int y = 0; y < size.cy; ++y) {
+        EXPECT_EQ(0, memcmp(whole.plans[0] + y * whole.pitch, bands.plans[0] + y * bands.pitch, size.cx * 4)) << y;
+    }
 }
 
 TEST(VsFilterModTest, DenseBandsMatchColdDrawAfterMotionEditsAndRewind)

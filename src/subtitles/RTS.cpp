@@ -1501,10 +1501,11 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                 w->m_mod_style && HasVariableModPaint(*w->m_mod_style, 3)
                 ? CreateModPaintSource(*w->m_mod_style, 3, -1, mod_solid, alpha, config)
                 : SharedPtrConstModPaintSource();
-            if(w->m_style.get().borderStyle == 0)
+            const bool shadowBody = w->m_ktype > 0 || !uniformAlpha(0, 0xff);
+            if(w->m_style.get().borderStyle == 0 && (shadowBody || hasOutline))
             {
                 outputItem.shadow = DrawItem::CreateDrawItem(shadow_pm, clipRect, clipper, shadowPos.x, shadowPos.y, sw,
-                    w->m_ktype > 0 || !uniformAlpha(0, 0xff),
+                    shadowBody,
                     hasOutline, mod_paint);
             }
             else if(w->m_style.get().borderStyle == 1)
@@ -1550,7 +1551,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             DWORD sw[6] = {primary, 0, secondary};
             // karaoke
             bool reverse = false;
-            double t;
+            double t = 1.0;
             if(w->m_ktype == 0 || w->m_ktype == 2)
             {
                 t = time < w->m_kstart ? 0 : 1;
@@ -1574,14 +1575,14 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                 }
                 else t = 1.0;
             }
-            if (t >= 1) {
+            const bool pending = time < w->m_kstart;
+            if (pending) sw[0] = sw[2];
+            if (pending || t >= 1) {
                 sw[1] = 0xffffffff;
             } else if (w->m_ktype == 1 && time >= w->m_kstart) {
                 // Sweep the unpadded body, including the divider pixel in the primary color.
                 const auto& overlay = body_pm->Paint();
                 sw[3] = 1 + ((overlay->mBodyLeft + static_cast<int>(t * overlay->mBodyWidth)) >> 3);
-            } else {
-                sw[3] = 1 + (static_cast<int>(w->m_style.get().outlineWidthX * w->m_target_scale_x) >> 3);
             }
             sw[4] = sw[2];
             sw[5] = 0x00ffffff;
@@ -1590,7 +1591,8 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             sw[4] = config.TransColor(sw[4]);
             const DWORD solid[2] = {sw[0], sw[2]};
             const auto mod_paint = w->m_mod_style
-                ? CreateModPaintSource(*w->m_mod_style, reverse ? 1 : 0, reverse ? 0 : 1, solid, alpha, config)
+                ? CreateModPaintSource(*w->m_mod_style, pending || reverse ? 1 : 0,
+                    sw[1] == 0xffffffff ? -1 : (reverse ? 0 : 1), solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             outputItem.body = DrawItem::CreateDrawItem(body_pm, clipRect, clipper,
                     bodyPos.x, bodyPos.y, sw,
@@ -2253,8 +2255,12 @@ void CRenderedTextSubtitle::SetRenderBackend(SubtitleRenderBackend backend)
     if (backend == m_render_backend) return;
     m_render_backend = backend;
     ResetLegacyCache();
-    if (HasEmbeddedAss()) ReplayAssPackets();
-    else m_ass_context.ResetFrameCache();
+    if (HasEmbeddedAss()) {
+        ReplayAssPackets();
+    } else {
+        if (backend == SUBTITLE_RENDER_BACKEND_LIBASS) m_ass_context.EnsureFileTrack();
+        m_ass_context.ResetFrameCache();
+    }
 }
 
 void CRenderedTextSubtitle::ReplayAssPackets()
@@ -2807,9 +2813,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     ModPaintLayerState& layer = mod.paint[i];
                     if (!fAnimate) {
-                        layer.mode = MOD_PAINT_SOLID;
-                        layer.image.reset();
-                        layer.image_id.Empty();
+                        layer = ModPaintLayerState();
                     } else if (layer.mode == MOD_PAINT_GRADIENT) {
                         // Corners stay in ASS BGR until CreateModPaintSource converts them.
                         for (DWORD& color : layer.colors)
@@ -2881,7 +2885,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_3va:
         case CMD_4va:
             {
-                if (params.GetCount() < 4) break;
+                if (params.GetCount() < 4 || (fAnimate && m_time < m_animStart)) break;
                 const bool isAlpha = cmd_type >= CMD_1va;
                 const int i = cmd_type - (isAlpha ? CMD_1va : CMD_1vc);
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
@@ -3183,6 +3187,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_jitter:
             {
+                if (fAnimate && m_time < m_animStart) break;
                 if (params.GetCount() >= 4) {
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                     auto offset = [&](size_t index, double current) {
@@ -3292,7 +3297,6 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     times[0] = static_cast<int>(params[4].value);
                     times[1] = static_cast<int>(params[5].value);
                 }
-                if (!origin) sub->m_dynamicLayout = true;
                 sub->m_animatedOutput = true;
                 break;
             }
@@ -3614,6 +3618,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     else if(tag == L"k" && attribs.GetCount() == 1 && attribs[0] == L"t")
     {
         sub->m_karaoke = true;
+        sub->m_animatedOutput = true;
         m_ktype = 1;
         m_kstart = KaraokeEndMs();
         m_pendingSyllable = true;
@@ -4694,7 +4699,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
 HRESULT CRenderedTextSubtitle::RenderFrame(IXySubRenderFrame** subRenderFrame, int spd_type,
     const RECT& video_rect, const RECT& subtitle_target_rect,
     const SIZE& original_video_size, REFERENCE_TIME rt, double fps, DirectDrawTarget* direct)
-{
+try {
     TRACE_RENDERER_REQUEST("Begin RenderEx rt"<<rt);
     if (!subRenderFrame)
     {
@@ -4828,11 +4833,13 @@ HRESULT CRenderedTextSubtitle::RenderFrame(IXySubRenderFrame** subRenderFrame, i
 
     ShrinkCache();
     prepare();
-    if (direct) return hr;
+    if (direct) return direct->dirty.IsEmpty() ? S_FALSE : S_OK;
 
     TRACE_RENDERER_REQUEST("Finished");
     *subRenderFrame = sub_render_frame.Detach();
     return S_OK;
+} catch (const std::bad_alloc&) {
+    return E_OUTOFMEMORY;
 }
 
 void CRenderedTextSubtitle::DoRender( const SIZECoor2& output_size, 

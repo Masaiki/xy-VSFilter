@@ -1027,6 +1027,33 @@ TEST(LibassFileEncodingTest, DecodesBomMarkedUnicode)
     }
 }
 
+TEST(LibassFileEncodingTest, OpensUtf32WithBothBackendsAndClearsFileTrack)
+{
+    for (bool bigEndian : {false, true}) {
+        auto bytes = EncodeWithBom(EncodingScript(U"text"), 4, bigEndian);
+        CCritSec lock;
+        CRenderedTextSubtitle subtitle(&lock);
+        subtitle.SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+        ASSERT_TRUE(subtitle.Open(reinterpret_cast<BYTE*>(bytes.data()), static_cast<int>(bytes.size()),
+            DEFAULT_CHARSET, L"CSRI memory subtitles"));
+        EXPECT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, subtitle.ActualRenderBackend());
+        subtitle.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        ASSERT_FALSE(subtitle.IsEmpty());
+        EXPECT_STREQ(L"text", subtitle.GetStrW(0).GetString());
+        subtitle.Empty();
+        subtitle.SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+        EXPECT_FALSE(subtitle.HasAssSource());
+        EXPECT_EQ(SUBTITLE_RENDER_BACKEND_VSFILTER, subtitle.ActualRenderBackend());
+
+        subtitle.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        ASSERT_TRUE(subtitle.Open(reinterpret_cast<BYTE*>(bytes.data()), static_cast<int>(bytes.size()),
+            DEFAULT_CHARSET, L"CSRI memory subtitles"));
+        EXPECT_FALSE(subtitle.m_ass_context.m_assloaded);
+        subtitle.SetRenderBackend(SUBTITLE_RENDER_BACKEND_LIBASS);
+        EXPECT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, subtitle.ActualRenderBackend());
+    }
+}
+
 // Invalid text fails to load in libass, so the legacy parser handles it.
 TEST(LibassFileEncodingTest, RejectsInvalidText)
 {

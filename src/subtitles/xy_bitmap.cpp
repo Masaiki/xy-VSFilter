@@ -48,27 +48,36 @@ void XyBitmap::FinishInvertedAlpha(XyColorSpace output)
 
 void XyBitmap::Reset(const CRect& target_rect, XyColorSpace space)
 {
+    const int64_t width = int64_t(target_rect.right) - target_rect.left;
+    const int64_t height = int64_t(target_rect.bottom) - target_rect.top;
+    const int64_t alignedWidth = (width + 15) & ~int64_t(15);
+    // Existing drawing loops use int byte offsets. Keep the whole canvas
+    // representable there as well as in the allocator.
+    if (width <= 0 || height <= 0 || height > INT_MAX || alignedWidth > INT_MAX / 4 / height)
+        throw std::bad_alloc();
+
     const MemLayout layout = space == XY_CS_AYUV_PLANAR ? PLANNA : PACK;
-    type = layout;
-    x = target_rect.left;
-    y = target_rect.top;
-    w = target_rect.Width();
-    h = target_rect.Height();
-    const int w16 = (w + 15) & ~15;
-    const int bytes_per_pixel = layout == PACK ? 4 : 1;
-    pitch = w16 * bytes_per_pixel;
-    const size_t size = size_t(w16) * h * 4;
-    const int shift = (x * bytes_per_pixel) & 15;
+    const int bytesPerPixel = layout == PACK ? 4 : 1;
+    const size_t size = size_t(alignedWidth) * height * 4;
+    const int shift = (target_rect.left & 15) * bytesPerPixel & 15;
     // Keep headroom for small animation changes, but release a full-frame
     // allocation when the slot returns to a much smaller subtitle.
     if (!bits || capacity < size || capacity / 4 > size ||
         (reinterpret_cast<uintptr_t>(bits) & 15) != shift)
     {
+        void* buffer = xy_malloc(size, shift);
+        if (!buffer) throw std::bad_alloc();
         xy_free(bits);
-        bits = xy_malloc(size, shift);
+        bits = buffer;
         capacity = size;
     }
-    plans[0] = reinterpret_cast<BYTE*>(bits);
+    type = layout;
+    x = target_rect.left;
+    y = target_rect.top;
+    w = static_cast<int>(width);
+    h = static_cast<int>(height);
+    pitch = static_cast<int>(alignedWidth) * bytesPerPixel;
+    plans[0] = static_cast<BYTE*>(bits);
     for (int i = 1; i < 4; ++i)
         plans[i] = layout == PLANNA ? plans[i - 1] + pitch * h : nullptr;
     ClearBitmap(this, space != XY_CS_ARGB_F);

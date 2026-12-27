@@ -582,7 +582,7 @@ ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state)
 {
     if (!state) {
         state.reset(DEBUG_NEW ModStyleState());
-    } else if (!state.unique()) {
+    } else if (state.use_count() != 1) {
         state.reset(DEBUG_NEW ModStyleState(*state));
     }
     return *state;
@@ -692,7 +692,7 @@ bool ModPaintSource::operator==(const ModPaintSource& rhs) const
 }
 
 DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, int height,
-    int subpixel_x, int subpixel_y, int image_clip_diff) const
+    int subpixel_x, int subpixel_y, int image_y_from_bottom) const
 {
     if (m_layer_count <= 0) {
         return 0;
@@ -731,7 +731,7 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
 
         const int image_x = WrapCoordinate(x + paint.image_x_offset, image_width);
         const int image_y = WrapCoordinate(
-            y_from_bottom + image_clip_diff + paint.image_y_offset, image_height);
+            image_y_from_bottom + paint.image_y_offset, image_height);
         const int previous_x = image_x > 0 ? image_x - 1 : image_x;
         const int next_y = image_y < image_height - 1 ? image_y + 1 : image_y;
         const BYTE* pixels = paint.image->GetPixels();

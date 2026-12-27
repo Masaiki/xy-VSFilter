@@ -146,9 +146,9 @@ ULONG PathDataCacheKey::UpdateHashValue()
     m_hash_value += (m_hash_value<<5);
     m_hash_value += CStringElementTraits<CString>::Hash(style.fontName);
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += style.fontSize;
+    m_hash_value += hash_value(style.fontSize);
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += style.fontSpacing;
+    m_hash_value += hash_value(style.fontSpacing);
     m_hash_value += (m_hash_value<<5);
     m_hash_value += style.fontWeight;
     m_hash_value += (m_hash_value<<5);
@@ -172,15 +172,15 @@ bool ScanLineData2CacheKey::operator==( const ScanLineData2CacheKey& key ) const
         m_target_scale_x == key.m_target_scale_x && m_target_scale_y == key.m_target_scale_y
         && m_snap_clip == key.m_snap_clip
         && this->m_style.get().borderStyle == key.m_style.get().borderStyle
-        && fabs(this->m_style.get().outlineWidthX - key.m_style.get().outlineWidthX) < 0.000001
-        && fabs(this->m_style.get().outlineWidthY - key.m_style.get().outlineWidthY) < 0.000001
-        && fabs(this->m_style.get().fontScaleX - key.m_style.get().fontScaleX) < 0.000001
-        && fabs(this->m_style.get().fontScaleY - key.m_style.get().fontScaleY) < 0.000001
-        && fabs(this->m_style.get().fontAngleX - key.m_style.get().fontAngleX) < 0.000001
-        && fabs(this->m_style.get().fontAngleY - key.m_style.get().fontAngleY) < 0.000001
-        && fabs(this->m_style.get().fontAngleZ - key.m_style.get().fontAngleZ) < 0.000001
-        && fabs(this->m_style.get().fontShiftX - key.m_style.get().fontShiftX) < 0.000001
-        && fabs(this->m_style.get().fontShiftY - key.m_style.get().fontShiftY) < 0.000001
+        && m_style.get().outlineWidthX == key.m_style.get().outlineWidthX
+        && m_style.get().outlineWidthY == key.m_style.get().outlineWidthY
+        && m_style.get().fontScaleX == key.m_style.get().fontScaleX
+        && m_style.get().fontScaleY == key.m_style.get().fontScaleY
+        && m_style.get().fontAngleX == key.m_style.get().fontAngleX
+        && m_style.get().fontAngleY == key.m_style.get().fontAngleY
+        && m_style.get().fontAngleZ == key.m_style.get().fontAngleZ
+        && m_style.get().fontShiftX == key.m_style.get().fontShiftX
+        && m_style.get().fontShiftY == key.m_style.get().fontShiftY
         && (m_org.x==key.m_org.x) && (m_org.y==key.m_org.y) 
         && PathDataCacheKey::operator==(key); //NOTE: static_cast will call copy constructer to construct a tmp obj
 }
@@ -202,14 +202,12 @@ ULONG ScanLineData2CacheKey::UpdateHashValue()
     m_hash_value += (m_hash_value<<5);
     m_hash_value += style.borderStyle;
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += ((int)style.outlineWidthX<<16) + (int)style.outlineWidthY;
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += ((int)style.fontScaleX<<16) + (int)style.fontScaleY;
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += ((int)style.fontAngleX<<20) + ((int)style.fontAngleY<<10) + ((int)style.fontAngleZ);
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += ((int)style.fontShiftX<<16) + (int)style.fontShiftY;
-    
+    for (double field : {style.outlineWidthX, style.outlineWidthY, style.fontScaleX, style.fontScaleY,
+                         style.fontAngleX, style.fontAngleY, style.fontAngleZ, style.fontShiftX, style.fontShiftY}) {
+        m_hash_value += hash_value(field);
+        m_hash_value += (m_hash_value << 5);
+    }
+
     return  m_hash_value;
 }
 
@@ -244,8 +242,8 @@ ULONG OverlayNoBlurKey::UpdateHashValue()
 bool OverlayKey::operator==( const OverlayKey& key ) const
 {
     AddFuncCalls(OverlayKey_EQUAL);
-    return fabs(this->m_style.get().fGaussianBlur - key.m_style.get().fGaussianBlur) < 0.000001
-        && fabs(this->m_style.get().fBlur - key.m_style.get().fBlur) < 0.000001
+    return m_style.get().fGaussianBlur == key.m_style.get().fGaussianBlur
+        && m_style.get().fBlur == key.m_style.get().fBlur
         && OverlayNoBlurKey::operator==(key);
     //static_cast will call copy constructer to construct a tmp obj
     //return ((CWordCacheKey)(*this)==(CWordCacheKey)key) && (m_p.x==key.m_p.x) && (m_p.y==key.m_p.y) 
@@ -256,7 +254,7 @@ ULONG OverlayKey::UpdateHashValue()
 {
     m_hash_value = __super::UpdateHashValue();
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += *(UINT*)(&m_style.get().fBlur);
+    m_hash_value += hash_value(m_style.get().fBlur);
     m_hash_value += (m_hash_value<<5);
     m_hash_value += hash_value(m_style.get().fGaussianBlur);
     return  m_hash_value;

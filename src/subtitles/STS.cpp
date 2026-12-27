@@ -2293,12 +2293,13 @@ void EmbeddedAssTrack::Prune(long long deadline)
 
 void CSimpleTextSubtitle::Empty()
 {
-    // Embedded backends are views of m_embedded. A file's libass track is
-    // loaded before parsing, and parsing calls Empty(), so keep it here.
-    if (HasEmbeddedAss()) {
-        m_ass_context.UnloadASS();
-    }
+    m_ass_context.UnloadASS();
     m_embedded = {};
+    ClearParsedContent();
+}
+
+void CSimpleTextSubtitle::ClearParsedContent()
+{
     m_dstScreenSize = CSize(0, 0);
     m_layoutRes = CSize(0, 0);
     m_mod_resource_path.Empty();
@@ -3002,7 +3003,6 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, CString* e
 {
     if (error) error->Empty();
     Empty();
-    m_ass_context.UnloadASS();
 
     CWebTextFile f(CTextFile::UTF8);
     if(!f.Open(fn)) return(false);
@@ -3018,13 +3018,16 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, CString* e
     const wchar_t *ext = PathFindExtensionW(fn);
     const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"));
     if (is_ass_ssa)
-        m_ass_context.LoadASSFile(f.GetFilePath());
+        m_ass_context.LoadASSFile(f.GetFilePath(), m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS);
 
     // File-backed tracks can defer the legacy parse. In-memory input loses
     // its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
         m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
-    return(Open(&f, CharSet, name, defer_events, error));
+    const bool opened = Open(&f, CharSet, name, defer_events, error);
+    if (!opened || m_textFormat != SubtitleTextFormat::SubStationAlpha)
+        m_ass_context.UnloadASS();
+    return opened;
 }
 
 static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s)
@@ -3037,13 +3040,12 @@ static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s)
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
+    Empty();
     return Open(f, CharSet, name, false, nullptr);
 }
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events, CString* error)
 {
-    Empty();
-
     ULONGLONG pos = f->GetPosition();
 
     for (const auto& parser : OpenFuncts)
@@ -3064,12 +3066,12 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
                     if (error) *error = message;
                     XY_LOG_WARN(message.GetString());
                 }
-                Empty();
+                ClearParsedContent();
                 break;
             }
 
             f->Seek(pos, CFile::begin);
-            Empty();
+            ClearParsedContent();
             continue;
         }
         XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<parser.name<<" succeeded" );

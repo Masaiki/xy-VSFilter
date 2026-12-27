@@ -66,11 +66,17 @@ namespace
         return NormalizeLibassAllocationRect(rect, color_space);
     }
 
+    bool IsVisibleTile(const ASS_Image& tile)
+    {
+        return tile.w > 0 && tile.h > 0 && (tile.color & 0xff) != 0xff;
+    }
+
     std::vector<LibassTile> CollectLibassTiles(const ASS_Image *images, XyColorSpace color_space)
     {
         std::vector<LibassTile> tiles;
-        for (auto image = images; image != nullptr; image = image->next)
-            tiles.push_back({ image, GetLibassAllocationRect(*image, color_space) });
+        for (auto image = images; image != nullptr; image = image->next) {
+            if (IsVisibleTile(*image)) tiles.push_back({ image, GetLibassAllocationRect(*image, color_space) });
+        }
         return tiles;
     }
 
@@ -605,7 +611,7 @@ XyBitmap& LibassCompositor::Allocate(XySubRenderFrame& frame, size_t index,
 {
     auto& slot = m_current[index];
     // Consumers may still own either of the two most recent sets of canvases.
-    if (!slot || !slot.unique()) slot.reset(DEBUG_NEW XyBitmap());
+    if (!slot || slot.use_count() != 1) slot.reset(DEBUG_NEW XyBitmap());
     slot->Reset(rect, frame.config.xy_color_space);
     frame.AddBitmap(slot);
     return *slot;
@@ -625,13 +631,17 @@ CComPtr<XySubRenderFrame> LibassCompositor::Composite(const ASS_Image* images,
     if (max_bitmap_count <= 1) {
         // Avoid building the overlap graph when a single canvas is required.
         CRect bounds(0, 0, 0, 0);
-        for (auto tile = images; tile; tile = tile->next)
-            bounds |= CRect(tile->dst_x, tile->dst_y, tile->dst_x + tile->w, tile->dst_y + tile->h);
+        for (auto tile = images; tile; tile = tile->next) {
+            if (IsVisibleTile(*tile))
+                bounds |= CRect(tile->dst_x, tile->dst_y, tile->dst_x + tile->w, tile->dst_y + tile->h);
+        }
+        if (bounds.IsRectEmpty()) return newFrame(0);
 
         auto frame = newFrame(1);
         auto& bitmap = Allocate(*frame, 0, NormalizeLibassAllocationRect(bounds, space));
-        for (auto tile = images; tile; tile = tile->next)
-            CompositeTile(bitmap, *tile, cfg);
+        for (auto tile = images; tile; tile = tile->next) {
+            if (IsVisibleTile(*tile)) CompositeTile(bitmap, *tile, cfg);
+        }
         return frame;
     }
 

@@ -141,7 +141,7 @@ class ModPaintSource
 {
 public:
     DWORD GetColor(int layer, int x, int y_from_bottom, int width, int height,
-        int subpixel_x, int subpixel_y, int image_clip_diff) const;
+        int subpixel_x, int subpixel_y, int image_y_from_bottom) const;
     size_t GetHash() const { return m_hash; }
     bool operator==(const ModPaintSource& rhs) const;
 

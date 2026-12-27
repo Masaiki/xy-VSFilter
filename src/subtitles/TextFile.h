@@ -33,7 +33,9 @@ public:
         DEFAULT_ENCODING,
         UTF8,
         LE16,
-        BE16
+        BE16,
+        LE32,
+        BE32
     };
 
 private:
