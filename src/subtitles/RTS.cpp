@@ -3353,6 +3353,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 STSStyle* val;
                 style = (!p.IsEmpty() && m_styles.Lookup(p, val) && val) ? *val : org;
+                NormalizeStyleSpacing(style);
                 mod_style.reset();
                 break;
             }
@@ -3645,6 +3646,12 @@ COLORREF CRenderedTextSubtitle::AnimateColor(COLORREF dst, COLORREF src, bool an
          | (int(CalcAnimation(dst & 0xff0000, src & 0xff0000, animate)) & 0xff0000);
 }
 
+void CRenderedTextSubtitle::NormalizeStyleSpacing(STSStyle& style) const
+{
+    // Only MOD accepts negative spacing in styles. Inline \fsp allows it in both modes.
+    if (!IsVsFilterModMode() && style.fontSpacing < 0) style.fontSpacing = 0;
+}
+
 bool CRenderedTextSubtitle::IsVsFilterModMode() const
 {
     return m_render_backend == SUBTITLE_RENDER_BACKEND_VSFILTER
@@ -3696,6 +3703,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     STSStyle stss, orgstss;
     SharedPtrModStyleState mod_style;
     GetStyle(entry, &stss);
+    NormalizeStyleSpacing(stss);
     // Explicit layout already accounts for the output pixel aspect ratio.
     if (!HasLayoutRes() && stss.fontScaleX == stss.fontScaleY && m_dPARCompensation != 1.0)
     {

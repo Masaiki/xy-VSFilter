@@ -210,7 +210,7 @@ TEST(FontFallbackTest, PreservesFractionalFontOverridesAndNestedTransformClock)
         POSITION pos = words.GetHeadPosition();
         const auto& first = words.GetNext(pos)->m_style.get();
         EXPECT_DOUBLE_EQ(32.9, first.fontSize / 64);
-        EXPECT_DOUBLE_EQ(-0.5, first.fontSpacing / 64);
+        EXPECT_DOUBLE_EQ(mode == VSFILTER_COMPATIBILITY_MOD ? -0.5 : 0.0, first.fontSpacing / 64);
         const auto& larger = words.GetNext(pos)->m_style.get();
         EXPECT_DOUBLE_EQ(38.08, larger.fontSize / 64);
         EXPECT_DOUBLE_EQ(-1.25, larger.fontSpacing / 64);
@@ -221,7 +221,7 @@ TEST(FontFallbackTest, PreservesFractionalFontOverridesAndNestedTransformClock)
         EXPECT_DOUBLE_EQ(48, words.GetNext(pos)->m_style.get().fontSize / 64);
         const auto& named = words.GetNext(pos)->m_style.get();
         EXPECT_DOUBLE_EQ(64, named.fontSize / 64);
-        EXPECT_DOUBLE_EQ(-2.25, named.fontSpacing / 64);
+        EXPECT_DOUBLE_EQ(mode == VSFILTER_COMPATIBILITY_MOD ? -2.25 : 0.0, named.fontSpacing / 64);
         const auto& last = words.GetNext(pos)->m_style.get();
         EXPECT_DOUBLE_EQ(0, last.fontSpacing);
         EXPECT_DOUBLE_EQ(100.000025, last.fontScaleX);

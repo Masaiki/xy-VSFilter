@@ -583,6 +583,7 @@ private:
     double CalcAnimation(double dst, double src, bool fAnimate);
     COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
+    void NormalizeStyleSpacing(STSStyle& style) const;
 
     static bool HasImageTag(const AssTagList& tags);
     struct SubtitleLookup {
