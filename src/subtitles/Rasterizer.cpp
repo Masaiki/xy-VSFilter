@@ -2585,15 +2585,8 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, Curve 
         cy3 = _1div6*(-  y0+3*y1-3*y2+y3);
         cy2 = _1div6*( 3*y0-6*y1+3*y2);
         cy1 = _1div6*(-3*y0     +3*y2);
-        // The reference Release build groups the outer control points first.
-        // A last-bit difference can change the truncated 1/64-pixel coordinate.
-        if (curve == Curve::ModBSpline) {
-            cx0 = (x0 + x2) * _1div6 + x1 * (4.0 / 6.0);
-            cy0 = (y0 + y2) * _1div6 + y1 * (4.0 / 6.0);
-        } else {
-            cx0 = _1div6 * (x0 + 4*x1 + x2);
-            cy0 = _1div6 * (y0 + 4*y1 + y2);
-        }
+        cx0 = _1div6 * (x0 + 4*x1 + x2);
+        cy0 = _1div6 * (y0 + 4*y1 + y2);
     }
     else // bezier
     {
@@ -2637,8 +2630,10 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, Curve 
         double y = cy0 + t*(cy1 + t*(cy2 + t*cy3));
         _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
     }
-    double x = curve == Curve::ModBSpline ? (cx0 + cx1) + (cx2 + cx3) : cx0 + cx1 + cx2 + cx3;
-    double y = curve == Curve::ModBSpline ? (cy0 + cy1) + (cy2 + cy3) : cy0 + cy1 + cy2 + cy3;
+    // A spline endpoint is the next segment's start. Summing the four
+    // coefficients can lose a 1/64-pixel unit when converted to integers.
+    double x = curve == Curve::ModBSpline ? (x1 + 4*x2 + x3) / 6.0 : cx0 + cx1 + cx2 + cx3;
+    double y = curve == Curve::ModBSpline ? (y1 + 4*y2 + y3) / 6.0 : cy0 + cy1 + cy2 + cy3;
     _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
 }
 

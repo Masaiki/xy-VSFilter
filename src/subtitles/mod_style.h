@@ -182,30 +182,30 @@ enum ModEffectFeature : uint32_t
     MOD_EFFECT_MOVING_CLIP = 1u << 2,
 };
 
-enum ModMoveType : uint8_t
+// Keep coordinates and radii in script units until the final sample.
+struct ModPoint
 {
-    MOD_MOVE_NONE = 0,
-    MOD_MOVE_RADIAL,
-    MOD_MOVE_QUADRATIC,
-    MOD_MOVE_CUBIC,
+    double x, y;
+};
+
+struct ModMotion
+{
+    enum Type { Linear, Quadratic, Cubic, Radial } type;
+    ModPoint points[4];
+    double angle[2], radius[2];
 };
 
 struct ModEffectState
 {
-    uint32_t feature_mask;
-    ModMoveType move_type;
-    CPoint move_points[4];
-    double move_angle[2];
-    CPoint move_radius;
-    int move_t[2];
+    uint32_t feature_mask = MOD_EFFECT_NONE;
+    ModMotion move = {};
+    int move_t[2] = { -1, -1 };
 
-    CPoint org_points[2];
-    int org_t[2];
+    ModPoint org_points[2] = {};
+    int org_t[2] = { -1, -1 };
 
-    CPoint clip_points[2];
-    int clip_t[2];
-
-    ModEffectState();
+    ModPoint clip_points[2] = {};
+    int clip_t[2] = { -1, -1 };
 };
 
 typedef std::shared_ptr<ModEffectState> SharedPtrModEffectState;

@@ -640,31 +640,22 @@ void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSS
     static const ModStyleState empty_mod;
     const ModStyleState& mod = m_mod_style ? *m_mod_style : empty_mod;
 
-    // VSFilterMod's hot path performs these calculations in SSE float
-    // precision and uses its historical pi constant.  Keep the trigonometric
-    // values as doubles until _mm_set1_ps performs the same conversion as the
-    // upstream call to _mm_set_ps1(double).
-    const double scalex_double = style.fontScaleX / 100.0;
-    const double scaley_double = style.fontScaleY / 100.0;
-    const double caz_double = cos((3.1415 / 180.0) * style.fontAngleZ);
-    const double saz_double = sin((3.1415 / 180.0) * style.fontAngleZ);
-    const double cax_double = cos((3.1415 / 180.0) * style.fontAngleX);
-    const double sax_double = sin((3.1415 / 180.0) * style.fontAngleX);
-    const double cay_double = cos((3.1415 / 180.0) * style.fontAngleY);
-    const double say_double = sin((3.1415 / 180.0) * style.fontAngleY);
-    const float scalex = static_cast<float>(m_is_opaque_box ? 1.0 : scalex_double);
-    const float scaley = static_cast<float>(m_is_opaque_box ? 1.0 : scaley_double);
-    const float caz = static_cast<float>(caz_double);
-    const float saz = static_cast<float>(saz_double);
-    const float cax = static_cast<float>(cax_double);
-    const float sax = static_cast<float>(sax_double);
-    const float cay = static_cast<float>(cay_double);
-    const float say = static_cast<float>(say_double);
+    // Both the vectorized and scalar projection use the same float inputs.
+    const float scalex = static_cast<float>(m_is_opaque_box ? 1.0 : style.fontScaleX / 100.0);
+    const float scaley = static_cast<float>(m_is_opaque_box ? 1.0 : style.fontScaleY / 100.0);
+    const auto rotation_z = ModRotationAt(style.fontAngleZ);
+    const float caz = static_cast<float>(rotation_z.cosine);
+    const float saz = static_cast<float>(rotation_z.sine);
+    const auto rotation_x = ModRotationAt(style.fontAngleX);
+    const float cax = static_cast<float>(rotation_x.cosine);
+    const float sax = static_cast<float>(rotation_x.sine);
+    const auto rotation_y = ModRotationAt(style.fontAngleY);
+    const float cay = static_cast<float>(rotation_y.cosine);
+    const float say = static_cast<float>(rotation_y.sine);
 
-    // VSFilterMod's normal MOD path is an SSE2 four-point loop.  Keep the
-    // same operation order for common ASS transforms; scalar MOD features
-    // below intentionally retain their separate random/distort handling.
-    if (!(mod.feature_mask & (MOD_FEATURE_Z | MOD_FEATURE_RANDOM | MOD_FEATURE_DISTORT))) {
+    // A constant depth is shared by all four lanes. Only per-point
+    // perturbations need the scalar path below.
+    if (!(mod.feature_mask & (MOD_FEATURE_RANDOM | MOD_FEATURE_DISTORT))) {
         const __m128 xshift = _mm_set1_ps(static_cast<float>(style.fontShiftX));
         const __m128 yshift = _mm_set1_ps(static_cast<float>(style.fontShiftY));
         const __m128 xscale = _mm_set1_ps(scalex);
@@ -675,12 +666,12 @@ void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSS
             static_cast<float>(org.y / m_target_scale_y));
         const __m128 render_org_x = _mm_set1_ps(static_cast<float>(org.x));
         const __m128 render_org_y = _mm_set1_ps(static_cast<float>(org.y));
-        const __m128 caz_vec = _mm_set1_ps(static_cast<float>(caz_double));
-        const __m128 saz_vec = _mm_set1_ps(static_cast<float>(saz_double));
-        const __m128 cax_vec = _mm_set1_ps(static_cast<float>(cax_double));
-        const __m128 sax_vec = _mm_set1_ps(static_cast<float>(sax_double));
-        const __m128 cay_vec = _mm_set1_ps(static_cast<float>(cay_double));
-        const __m128 say_vec = _mm_set1_ps(static_cast<float>(say_double));
+        const __m128 caz_vec = _mm_set1_ps(caz);
+        const __m128 saz_vec = _mm_set1_ps(saz);
+        const __m128 cax_vec = _mm_set1_ps(cax);
+        const __m128 sax_vec = _mm_set1_ps(sax);
+        const __m128 cay_vec = _mm_set1_ps(cay);
+        const __m128 say_vec = _mm_set1_ps(say);
         const __m128 xzoomf = _mm_set1_ps(static_cast<float>(m_mod_scale_x * 20000.0));
         const __m128 yzoomf = _mm_set1_ps(static_cast<float>(m_mod_scale_y * 20000.0));
         const __m128 min_focal = _mm_set1_ps(1000.0f);
@@ -801,10 +792,6 @@ void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSS
     }
     const float width = max_x > min_x ? static_cast<float>(max_x - min_x) : 0.0f;
     const float height = max_y > min_y ? static_cast<float>(max_y - min_y) : 0.0f;
-    const float inverse_width = width > 0
-        ? _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(width))) : 0.0f;
-    const float inverse_height = height > 0
-        ? _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(height))) : 0.0f;
     ModRandomGenerator random(static_cast<uint32_t>(mod.random_seed));
     float random_x[4] = {};
     float random_y[4] = {};
@@ -822,22 +809,18 @@ void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSS
         float z = static_cast<float>(mod.z);
 
         if ((mod.feature_mask & MOD_FEATURE_DISTORT) && width > 0 && height > 0) {
-            const float u = (x - static_cast<float>(min_x)) * inverse_width;
-            const float v = (y - static_cast<float>(min_y)) * inverse_height;
-            const float distort_x0 = static_cast<float>(mod.distort_x[0]);
-            const float distort_x2 = static_cast<float>(mod.distort_x[2]);
-            float distort_x213 = static_cast<float>(mod.distort_x[1]);
-            distort_x213 -= distort_x0;
-            distort_x213 -= distort_x2;
-            const float distort_y0 = static_cast<float>(mod.distort_y[0]);
-            const float distort_y2 = static_cast<float>(mod.distort_y[2]);
-            float distort_y213 = static_cast<float>(mod.distort_y[1]);
-            distort_y213 -= distort_y0;
-            distort_y213 -= distort_y2;
-            x = ((distort_x213 * u * v + distort_x2 * v + distort_x0 * u)
-                * width) + static_cast<float>(min_x);
-            y = ((distort_y213 * u * v + distort_y2 * v + distort_y0 * u)
-                * height) + static_cast<float>(min_y);
+            const float u = (x - static_cast<float>(min_x)) / width;
+            const float v = (y - static_cast<float>(min_y)) / height;
+            const float x1 = static_cast<float>(mod.distort_x[0]);
+            const float x3 = static_cast<float>(mod.distort_x[2]);
+            const float x213 = static_cast<float>(mod.distort_x[1]) - x1 - x3;
+            const float y1 = static_cast<float>(mod.distort_y[0]);
+            const float y3 = static_cast<float>(mod.distort_y[2]);
+            const float y213 = static_cast<float>(mod.distort_y[1]) - y1 - y3;
+            // Interpolate displacements from the unit square so an unchanged
+            // axis never makes a lossy trip through normalized coordinates.
+            x += (x213 * u * v + x3 * v + (x1 - 1.0f) * u) * width;
+            y += (y213 * u * v + (y3 - 1.0f) * v + y1 * u) * height;
         }
 
         if (mod.feature_mask & MOD_FEATURE_RANDOM) {
@@ -1162,7 +1145,7 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
 // CPolygon
 
 CPolygon::CPolygon( const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend 
-    , double scalex, double scaley, int baseline 
+    , double scalex, double scaley, double baseline
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , bool round_to_whole_pixel_after_scale_to_target/*=false*/
     , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
@@ -1197,10 +1180,15 @@ bool CPolygon::Append(const SharedPtrCWord& w)
     return(false);
 }
 
-bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret)
+bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret, double scale)
 {
     LPWSTR s = (LPWSTR)(LPCWSTR)str, e = s;
-    ret = wcstod(str, &e) * 64;
+    // MOD scales script coordinates before snapping to the 1/64-pixel grid.
+    const double value = wcstod(str, &e) * 64;
+    if (m_mod_compatibility_mode)
+        ret = _finite(value) ? static_cast<LONG>(value * scale) : 0;
+    else
+        ret = static_cast<LONG>(static_cast<LONG>(value) * scale);
     str.Delete(0,e-s); 
     TRACE_PARSER(ret);//fix me: use a specific logger for it
     return(e > s);
@@ -1208,7 +1196,7 @@ bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret)
 
 bool CPolygon::GetPOINT(CStringW& str, POINT& ret)
 {
-    return(Get6BitFixedPoint(str, ret.x) && Get6BitFixedPoint(str, ret.y));
+    return Get6BitFixedPoint(str, ret.x, m_scalex) && Get6BitFixedPoint(str, ret.y, m_scaley);
 }
 
 bool CPolygon::ParseStr()
@@ -1329,8 +1317,6 @@ bool CPolygon::ParseStr()
     int minx = INT_MAX, miny = INT_MAX, maxx = -INT_MAX, maxy = -INT_MAX;
     for(size_t i = 0; i < types.GetCount(); i++)
     {
-        points[i].x = (int)(m_scalex * points[i].x);
-        points[i].y = (int)(m_scaley * points[i].y);
         if(minx > points[i].x) minx = points[i].x;
         if(miny > points[i].y) miny = points[i].y;
         if(maxx < points[i].x) maxx = points[i].x;
@@ -1386,8 +1372,9 @@ bool CPolygon::CreatePath(PathData* path_data)
 // CClipper
 
 CClipper::CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, bool inverse
-    , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/)
-    : m_polygon( DEBUG_NEW CPolygon(FwSTSStyle(), str, 0, 0, 0, scalex, scaley, 0, target_scale_x, target_scale_y, true) )
+    , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/, bool mod)
+    : m_polygon( DEBUG_NEW CPolygon(FwSTSStyle(), str, 0, 0, 0, scalex, scaley, 0,
+        target_scale_x, target_scale_y, true, SharedPtrConstModStyleState(), mod) )
     , m_size(size), m_inverse(inverse)
     , m_effectType(-1), m_painted(false)
 {
@@ -2971,7 +2958,7 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                 arg.value = wcstol(text, NULL, 16);
                 break;
             case CMD_an: case CMD_a: case CMD_b: case CMD_fe: case CMD_i: case CMD_p:
-            case CMD_pbo: case CMD_q: case CMD_s: case CMD_u: case CMD_fade: case CMD_fad:
+            case CMD_q: case CMD_s: case CMD_u: case CMD_fade: case CMD_fad:
                 arg.value = wcstol(text, NULL, 10);
                 break;
             case CMD_1vc: case CMD_2vc: case CMD_3vc: case CMD_4vc:
@@ -2988,7 +2975,7 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                     arg.value = 0; // Nested tags or a vector path.
                 else if ((cmd_type == CMD_t && (count == 4 || (mod && count == 3)) && k < 2) ||
                          ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count == 2) ||
-                         (cmd_type == CMD_jitter && k == 5) ||
+                         (cmd_type == CMD_pbo && !mod) || (cmd_type == CMD_jitter && k == 5) ||
                          (cmd_type == CMD_move && k >= 4) || (cmd_type == CMD_moves3 && k >= 6) ||
                          ((cmd_type == CMD_mover || cmd_type == CMD_moves4) && k >= 8))
                     arg.value = wcstol(text, NULL, 10);
@@ -3232,29 +3219,29 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     sub->m_pClipper.reset( DEBUG_NEW CClipper(params[0].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
-                        sub->m_scalex, sub->m_scaley, invert, m_target_scale_x, m_target_scale_y) );
+                        sub->m_scalex, sub->m_scaley, invert, m_target_scale_x, m_target_scale_y, IsVsFilterModMode()) );
                 }
                 else if(params.GetCount() == 2 && !sub->m_pClipper)
                 {
                     int scale = max(static_cast<int>(value), 1);
                     sub->m_pClipper.reset( DEBUG_NEW CClipper(params[1].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
-                        sub->m_scalex/(1<<(scale-1)), sub->m_scaley/(1<<(scale-1)), invert, m_target_scale_x, m_target_scale_y) );
+                        sub->m_scalex/(1<<(scale-1)), sub->m_scaley/(1<<(scale-1)), invert, m_target_scale_x, m_target_scale_y, IsVsFilterModMode()) );
                 }
                 else if(params.GetCount() == 4)
                 {
-                    CRect r;
                     sub->m_clipInverse = invert;
-                    r.SetRect(
-                        params[0].value+0.5,
-                        params[1].value+0.5,
-                        params[2].value+0.5,
-                        params[3].value+0.5);
-                    sub->m_clip.SetRect(
-                        (int)CalcAnimation(sub->m_scalex*r.left  , sub->m_clip.left  , fAnimate),
-                        (int)CalcAnimation(sub->m_scaley*r.top   , sub->m_clip.top   , fAnimate),
-                        (int)CalcAnimation(sub->m_scalex*r.right , sub->m_clip.right , fAnimate),
-                        (int)CalcAnimation(sub->m_scaley*r.bottom, sub->m_clip.bottom, fAnimate));
+                    const bool mod = IsVsFilterModMode();
+                    auto edge = [&](double target, double scale, double current) -> double {
+                        if (mod) return CalcAnimation(scale * target, current, fAnimate);
+                        // Default xy rounds in script space and truncates each animated edge.
+                        return int(CalcAnimation(scale * int(target + 0.5), current, fAnimate));
+                    };
+                    auto& clip = sub->m_clip;
+                    clip.left   = edge(params[0].value, sub->m_scalex, clip.left);
+                    clip.top    = edge(params[1].value, sub->m_scaley, clip.top);
+                    clip.right  = edge(params[2].value, sub->m_scalex, clip.right);
+                    clip.bottom = edge(params[3].value, sub->m_scaley, clip.bottom);
                 }
                 break;
             }
@@ -3489,144 +3476,80 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 }
                 break;
             }
-        // Like \move, MOD curves change placement at draw time. Their control
-        // points and measured text can be retained across frames.
+        case CMD_move:
         case CMD_mover:
-            {
-                if ((params.GetCount() == 8 || params.GetCount() == 10)
-                        && !sub->HasMovement()) {
-                    ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
-                    effect.feature_mask |= MOD_EFFECT_MOVE;
-                    effect.move_type = MOD_MOVE_RADIAL;
-                    effect.move_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * params[0].value * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * params[1].value * MAX_SUB_PIXEL));
-                    effect.move_points[1].SetPoint(
-                        static_cast<int>(sub->m_scalex * params[2].value * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * params[3].value * MAX_SUB_PIXEL));
-                    effect.move_angle[0] =
-                        static_cast<double>(
-                            static_cast<int>(params[4].value * 10000.0)
-                            * 3.141592654f / 1800000);
-                    effect.move_angle[1] =
-                        static_cast<double>(
-                            static_cast<int>(params[5].value * 10000.0)
-                            * 3.141592654f / 1800000);
-                    effect.move_radius.SetPoint(
-                        static_cast<int>(sub->m_scalex * params[6].value * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * params[7].value * MAX_SUB_PIXEL));
-                    if (params.GetCount() == 10) {
-                        effect.move_t[0] = static_cast<int>(params[8].value);
-                        effect.move_t[1] = static_cast<int>(params[9].value);
-                    }
-                    sub->m_animatedOutput = true;
-                }
-                break;
-            }
         case CMD_moves3:
         case CMD_moves4:
             {
-                const bool cubic = cmd_type == CMD_moves4;
-                const size_t pointCount = cubic ? 4 : 3;
-                const size_t coordinateCount = pointCount * 2;
-                const bool hasTimes = params.GetCount() == coordinateCount + 2;
-                if ((params.GetCount() == coordinateCount || hasTimes) && !sub->HasMovement()) {
-                    ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
+                const size_t count = cmd_type == CMD_move ? 4 : cmd_type == CMD_moves3 ? 6 : 8;
+                const bool timed = params.GetCount() == count + 2;
+                if (sub->HasMovement() || (params.GetCount() != count && !timed)) break;
+                if (IsVsFilterModMode()) {
+                    auto& effect = EnsureWritableModEffectState(sub->m_mod_effects);
                     effect.feature_mask |= MOD_EFFECT_MOVE;
-                    effect.move_type = cubic ? MOD_MOVE_CUBIC : MOD_MOVE_QUADRATIC;
-                    for (size_t point = 0; point < pointCount; ++point) {
-                        effect.move_points[point].SetPoint(
-                            static_cast<int>(sub->m_scalex * params[point * 2].value * MAX_SUB_PIXEL),
-                            static_cast<int>(sub->m_scaley * params[point * 2 + 1].value * MAX_SUB_PIXEL));
+                    auto& move = effect.move;
+                    move.type = cmd_type == CMD_mover ? ModMotion::Radial
+                        : cmd_type == CMD_moves3 ? ModMotion::Quadratic
+                        : cmd_type == CMD_moves4 ? ModMotion::Cubic : ModMotion::Linear;
+                    const size_t points = move.type == ModMotion::Radial ? 2 : count / 2;
+                    for (size_t i = 0; i < points; ++i)
+                        move.points[i] = {params[2*i].value, params[2*i+1].value};
+                    if (move.type == ModMotion::Radial) {
+                        move.angle[0] = params[4].value;
+                        move.angle[1] = params[5].value;
+                        move.radius[0] = params[6].value;
+                        move.radius[1] = params[7].value;
                     }
-                    if (hasTimes) {
-                        effect.move_t[0] = static_cast<int>(params[coordinateCount].value);
-                        effect.move_t[1] = static_cast<int>(params[coordinateCount + 1].value);
+                    if (timed) {
+                        effect.move_t[0] = static_cast<int>(params[count].value);
+                        effect.move_t[1] = static_cast<int>(params[count + 1].value);
                     }
-                    sub->m_animatedOutput = true;
+                } else {
+                    // Default xy quantizes each endpoint before interpolating.
+                    Effect* e = DEBUG_NEW Effect;
+                    e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
+                    e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
+                    e->param[2] = (int)(sub->m_scalex*params[2].value*MAX_SUB_PIXEL);
+                    e->param[3] = (int)(sub->m_scaley*params[3].value*MAX_SUB_PIXEL);
+                    e->t[0] = timed ? static_cast<int>(params[4].value) : -1;
+                    e->t[1] = timed ? static_cast<int>(params[5].value) : -1;
+                    sub->m_effects[EF_MOVE] = e;
                 }
+                sub->m_animatedOutput = true;
                 break;
             }
         case CMD_movevc:
+        case CMD_org:
             {
-                if ((params.GetCount() == 2 || params.GetCount() == 4 || params.GetCount() == 6)
-                        && (!sub->m_mod_effects || !(sub->m_mod_effects->feature_mask & MOD_EFFECT_MOVING_CLIP))) {
-                    ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
-                    effect.feature_mask |= MOD_EFFECT_MOVING_CLIP;
-                    effect.clip_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * params[0].value),
-                        static_cast<int>(sub->m_scaley * params[1].value));
-                    effect.clip_points[1] = effect.clip_points[0];
-                    if (params.GetCount() >= 4) {
-                        effect.clip_points[1].SetPoint(
-                            static_cast<int>(sub->m_scalex * params[2].value),
-                            static_cast<int>(sub->m_scaley * params[3].value));
-                    }
-                    if (params.GetCount() == 6) {
-                        effect.clip_t[0] = static_cast<int>(params[4].value);
-                        effect.clip_t[1] = static_cast<int>(params[5].value);
-                    }
-                    sub->m_dynamicLayout = true;
-                    sub->m_animatedOutput = true;
+                const bool origin = cmd_type == CMD_org;
+                if (origin && sub->HasOrigin()) break;
+                if (origin && params.GetCount() == 2) {
+                    Effect* e = DEBUG_NEW Effect;
+                    e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
+                    e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
+                    sub->m_effects[EF_ORG] = e;
+                    break;
                 }
-                break;
-            }
-        case CMD_move: // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3][, t1=t[0], t2=t[1]])}
-            {
-                if((params.GetCount() == 4 || params.GetCount() == 6) && !sub->HasMovement())
-                {
-                    if(Effect* e = DEBUG_NEW Effect)
-                    {
-                        e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
-                        e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
-                        e->param[2] = (int)(sub->m_scalex*params[2].value*MAX_SUB_PIXEL);
-                        e->param[3] = (int)(sub->m_scaley*params[3].value*MAX_SUB_PIXEL);
-                        e->t[0] = e->t[1] = -1;
-                        if(params.GetCount() == 6)
-                        {
-                            for(int i = 0; i < 2; i++)
-                                e->t[i] = static_cast<int>(params[4+i].value);
-                        }
-                        sub->m_effects[EF_MOVE] = e;
-                        sub->m_animatedOutput = true;
-                    }
+                if (!IsVsFilterModMode() || (params.GetCount() != 2 &&
+                        params.GetCount() != 4 && params.GetCount() != 6)) break;
+                auto& effect = EnsureWritableModEffectState(sub->m_mod_effects);
+                if (!origin && (effect.feature_mask & MOD_EFFECT_MOVING_CLIP)) break;
+                effect.feature_mask |= origin ? MOD_EFFECT_MOVING_ORG : MOD_EFFECT_MOVING_CLIP;
+                auto* points = origin ? effect.org_points : effect.clip_points;
+                auto* times = origin ? effect.org_t : effect.clip_t;
+                points[0] = {params[0].value, params[1].value};
+                points[1] = params.GetCount() == 2 ? points[0] : ModPoint{params[2].value, params[3].value};
+                if (params.GetCount() == 6) {
+                    times[0] = static_cast<int>(params[4].value);
+                    times[1] = static_cast<int>(params[5].value);
                 }
-                break;
-            }
-        case CMD_org: // {\org(x=param[0], y=param[1])}
-            {
-                if (sub->HasOrigin()) break;
-                if (params.GetCount() == 2)
-                {
-                    if(Effect* e = DEBUG_NEW Effect)
-                    {
-                        e->param[0] = (int)(sub->m_scalex*params[0].value*MAX_SUB_PIXEL);
-                        e->param[1] = (int)(sub->m_scaley*params[1].value*MAX_SUB_PIXEL);
-                        sub->m_effects[EF_ORG] = e;
-                    }
-                }
-                else if (IsVsFilterModMode()
-                        && (params.GetCount() == 4 || params.GetCount() == 6)) {
-                    ModEffectState& effect = EnsureWritableModEffectState(sub->m_mod_effects);
-                    effect.feature_mask |= MOD_EFFECT_MOVING_ORG;
-                    effect.org_points[0].SetPoint(
-                        static_cast<int>(sub->m_scalex * params[0].value * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * params[1].value * MAX_SUB_PIXEL));
-                    effect.org_points[1].SetPoint(
-                        static_cast<int>(sub->m_scalex * params[2].value * MAX_SUB_PIXEL),
-                        static_cast<int>(sub->m_scaley * params[3].value * MAX_SUB_PIXEL));
-                    if (params.GetCount() == 6) {
-                        effect.org_t[0] = static_cast<int>(params[4].value);
-                        effect.org_t[1] = static_cast<int>(params[5].value);
-                    }
-                    // ParseScript interpolates the origin independently of the style.
-                    sub->m_animatedOutput = true;
-                }
+                if (!origin) sub->m_dynamicLayout = true;
+                sub->m_animatedOutput = true;
                 break;
             }
         case CMD_pbo:
             {
-                m_polygonBaselineOffset = static_cast<int>(value);
+                m_polygonBaselineOffset = value;
                 break;
             }
         case CMD_pos:
@@ -3645,6 +3568,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                         ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                         mod.z = params[2].value * 80.0;
                         if (mod.z != 0) mod.feature_mask |= MOD_FEATURE_Z;
+                        else mod.feature_mask &= ~MOD_FEATURE_Z;
                     }
                 }
                 break;
@@ -4077,7 +4001,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
         }
     }
     orgstss = stss;
-    sub->m_clip.SetRect(0, 0, m_size.cx>>3, m_size.cy>>3);
+    sub->m_clip = {0, 0, double(m_size.cx >> 3), double(m_size.cy >> 3)};
     sub->m_scrAlignment = -stss.scrAlignment;
     sub->m_wrapStyle    = m_defaultWrapStyle;
     sub->m_relativeTo   = stss.relativeTo;
@@ -4502,18 +4426,45 @@ void CRenderedTextSubtitle::PrepareUpcoming(int now, double fps, double elapsedM
     }
 }
 
-static CPoint InterpolateModPosition(const CPoint points[2], int start, int end, int time)
+// All positions are sampled in script space, including the center and
+// radius of a radial move. Scale only the resulting point on each axis.
+struct ModMotionSample
 {
-    if (time <= start || start == end) return points[0];
-    if (time >= end) return points[1];
+    int time, start, end;
 
-    const double progress = (double(time) - start) / (double(end) - start);
-    // Weighting equal coordinates can round just below the integer and lose a unit on truncation.
-    auto interpolate = [progress](int from, int to) {
-        return from == to ? from : static_cast<int>((1.0 - progress) * from + progress * to);
-    };
-    return CPoint(interpolate(points[0].x, points[1].x), interpolate(points[0].y, points[1].y));
-}
+    double Interpolate(double from, double to) const
+    {
+        if (time <= start) return from;
+        if (time >= end) return to;
+        // Multiply by the elapsed milliseconds before dividing. Equal
+        // coordinates stay exact and integer steps don't lose a fraction.
+        return from + (to - from) * (double(time) - start) / (double(end) - start);
+    }
+
+    ModPoint Interpolate(ModPoint a, ModPoint b) const
+    {
+        return {Interpolate(a.x, b.x), Interpolate(a.y, b.y)};
+    }
+
+    ModPoint Position(const ModMotion& move) const
+    {
+        const auto* p = move.points;
+        const ModPoint a = Interpolate(p[0], p[1]);
+        if (move.type == ModMotion::Linear) return a;
+        if (move.type == ModMotion::Radial) {
+            const auto angle = ModRotationAt(Interpolate(move.angle[0], move.angle[1]));
+            const double radius = Interpolate(move.radius[0], move.radius[1]);
+            return {a.x + angle.cosine * radius, a.y - angle.sine * radius};
+        }
+
+        // De Casteljau interpolation for quadratic and cubic Bezier curves.
+        const ModPoint b = Interpolate(p[1], p[2]);
+        const ModPoint ab = Interpolate(a, b);
+        if (move.type == ModMotion::Quadratic) return ab;
+        const ModPoint c = Interpolate(p[2], p[3]);
+        return Interpolate(ab, Interpolate(b, c));
+    }
+};
 
 HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubtitle2List *outputSub2List )
 {
@@ -4598,7 +4549,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 if (next < m_active.until) m_active.until = static_cast<int>(next);
             }
         }
-        CRect clipRect  = s->m_clip & CRect(0,0, (m_size.cx>>3), (m_size.cy>>3));
+        CRect clipRect(0, 0, m_size.cx >> 3, m_size.cy >> 3);
         CRect r         = s->m_rect;
         CSize spaceNeeded = r.Size();
         // apply the effects
@@ -4696,97 +4647,18 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         }
         if (s->m_mod_effects) {
             const ModEffectState& effect = *s->m_mod_effects;
+            auto sample = [&](const int times[2], const ModPoint points[2], bool curved = false) {
+                const bool moving = curved || points[0].x != points[1].x || points[0].y != points[1].y;
+                const auto interval = motionInterval(times, moving);
+                return ModMotionSample{m_time, interval.first, interval.second};
+            };
+            auto layoutPoint = [&](ModPoint p) {
+                return CPoint(int(p.x * s->m_scalex * MAX_SUB_PIXEL), int(p.y * s->m_scaley * MAX_SUB_PIXEL));
+            };
             if (effect.feature_mask & MOD_EFFECT_MOVE) {
-                const auto interval = motionInterval(effect.move_t, true);
-                const int t1 = interval.first, t2 = interval.second;
-                CPoint point;
-                switch (effect.move_type) {
-                case MOD_MOVE_RADIAL:
-                    {
-                        const CPoint first(
-                            static_cast<int>(effect.move_points[0].x
-                                + cos(effect.move_angle[0]) * effect.move_radius.x),
-                            static_cast<int>(effect.move_points[0].y
-                                - sin(effect.move_angle[0]) * effect.move_radius.x));
-                        const CPoint second(
-                            static_cast<int>(effect.move_points[1].x
-                                + cos(effect.move_angle[1]) * effect.move_radius.y),
-                            static_cast<int>(effect.move_points[1].y
-                                - sin(effect.move_angle[1]) * effect.move_radius.y));
-                        if (m_time <= t1) {
-                            point = first;
-                        } else if (t1 < m_time && m_time < t2) {
-                            const double progress =
-                                static_cast<double>(m_time - t1) / (t2 - t1);
-                            const double angle = (1.0 - progress) * effect.move_angle[0]
-                                + progress * effect.move_angle[1];
-                            const double radius = (1.0 - progress) * effect.move_radius.x
-                                + progress * effect.move_radius.y;
-                            point.x = static_cast<int>(
-                                (1.0 - progress) * effect.move_points[0].x
-                                + progress * effect.move_points[1].x);
-                            point.y = static_cast<int>(
-                                (1.0 - progress) * effect.move_points[0].y
-                                + progress * effect.move_points[1].y);
-                            point.x += static_cast<int>(cos(angle) * radius);
-                            point.y -= static_cast<int>(sin(angle) * radius);
-                        } else {
-                            point = second;
-                        }
-                    }
-                    break;
-                case MOD_MOVE_QUADRATIC:
-                    {
-                        if (m_time <= t1) {
-                            point = effect.move_points[0];
-                        } else if (t1 < m_time && m_time < t2) {
-                            const double progress =
-                                static_cast<double>(m_time - t1) / (t2 - t1);
-                            const double one_minus = 1.0 - progress;
-                            point.x = static_cast<int>(
-                                one_minus * one_minus * effect.move_points[0].x
-                                + 2.0 * progress * one_minus * effect.move_points[1].x
-                                + progress * progress * effect.move_points[2].x);
-                            point.y = static_cast<int>(
-                                one_minus * one_minus * effect.move_points[0].y
-                                + 2.0 * progress * one_minus * effect.move_points[1].y
-                                + progress * progress * effect.move_points[2].y);
-                        } else {
-                            point = effect.move_points[2];
-                        }
-                    }
-                    break;
-                case MOD_MOVE_CUBIC:
-                    {
-                        if (m_time <= t1) {
-                            point = effect.move_points[0];
-                        } else if (t1 < m_time && m_time < t2) {
-                            const double progress =
-                                static_cast<double>(m_time - t1) / (t2 - t1);
-                            const double one_minus = 1.0 - progress;
-                            point.x = static_cast<int>(
-                                one_minus * one_minus * one_minus * effect.move_points[0].x
-                                + 3.0 * progress * one_minus * one_minus
-                                    * effect.move_points[1].x
-                                + 3.0 * progress * progress * one_minus
-                                    * effect.move_points[2].x
-                                + progress * progress * progress * effect.move_points[3].x);
-                            point.y = static_cast<int>(
-                                one_minus * one_minus * one_minus * effect.move_points[0].y
-                                + 3.0 * progress * one_minus * one_minus
-                                    * effect.move_points[1].y
-                                + 3.0 * progress * progress * one_minus
-                                    * effect.move_points[2].y
-                                + progress * progress * progress * effect.move_points[3].y);
-                        } else {
-                            point = effect.move_points[3];
-                        }
-                    }
-                    break;
-                default:
-                    point = effect.move_points[0];
-                    break;
-                }
+                const auto& move = effect.move;
+                const auto at = sample(effect.move_t, move.points, move.type != ModMotion::Linear);
+                const CPoint point = layoutPoint(at.Position(move));
                 const int x = (s->m_scrAlignment%3) == 1 ? point.x
                     : (s->m_scrAlignment%3) == 0 ? point.x - spaceNeeded.cx
                     : point.x - (spaceNeeded.cx+1)/2;
@@ -4796,15 +4668,15 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 fPosOverride = true;
             }
             if (effect.feature_mask & MOD_EFFECT_MOVING_ORG) {
-                const auto interval = motionInterval(effect.org_t, effect.org_points[0] != effect.org_points[1]);
-                org2 = InterpolateModPosition(effect.org_points, interval.first, interval.second, m_time);
+                const auto* p = effect.org_points;
+                org2 = layoutPoint(sample(effect.org_t, p).Interpolate(p[0], p[1]));
                 fOrgOverride = true;
             }
             if (effect.feature_mask & MOD_EFFECT_MOVING_CLIP) {
-                const auto interval = motionInterval(effect.clip_t, effect.clip_points[0] != effect.clip_points[1]);
-                mod_clip_offset = InterpolateModPosition(effect.clip_points, interval.first, interval.second, m_time);
-                mod_clip_offset.x = static_cast<int>(mod_clip_offset.x * s->m_target_scale_x);
-                mod_clip_offset.y = static_cast<int>(mod_clip_offset.y * s->m_target_scale_y);
+                const auto* p = effect.clip_points;
+                const auto offset = sample(effect.clip_t, p).Interpolate(p[0], p[1]);
+                mod_clip_offset.x = static_cast<int>(offset.x * s->m_scalex * s->m_target_scale_x);
+                mod_clip_offset.y = static_cast<int>(offset.y * s->m_scaley * s->m_target_scale_y);
             }
         }
         if(!fPosOverride && !fOrgOverride && !s->m_dynamicLayout)
@@ -4818,13 +4690,16 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                                            : r.top;
         if(!fOrgOverride) org2 = org;
         CPoint p2(0, r.top);
-        // Rectangles for inverse clip
-
-        CRectCoor2 clipRect_coor2;
-        clipRect_coor2.left   = clipRect.left   * m_target_scale_x;
-        clipRect_coor2.right  = clipRect.right  * m_target_scale_x;
-        clipRect_coor2.top    = clipRect.top    * m_target_scale_y;
-        clipRect_coor2.bottom = clipRect.bottom * m_target_scale_y;
+        // The rectangular clip can still have fractional edges after chained
+        // transforms. Quantize once, in output pixels, before intersecting it
+        // with the visible region and any banner/scroll restrictions.
+        const auto& clip = s->m_clip;
+        CRectCoor2 clipRect_coor2(
+            int(floor(clip.left * m_target_scale_x)), int(floor(clip.top * m_target_scale_y)),
+            int(floor(clip.right * m_target_scale_x)), int(floor(clip.bottom * m_target_scale_y)));
+        clipRect_coor2 &= CRect(
+            int(clipRect.left * m_target_scale_x), int(clipRect.top * m_target_scale_y),
+            int(clipRect.right * m_target_scale_x), int(clipRect.bottom * m_target_scale_y));
         // The ATL overload taking an element copies it. Move into a default-constructed node.
         outputSub2List->GetAt(outputSub2List->AddTail()) = {
             s, clipRect_coor2, org, org2, p2, alpha, m_time, mod_clip_offset, rt, std::move(lookup.temporary)

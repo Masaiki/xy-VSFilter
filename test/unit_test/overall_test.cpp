@@ -265,7 +265,7 @@ vector<unsigned char> RenderModBox(const string& tags, double time, int width = 
 }
 }
 
-TEST(OverallTest, ModSplineRoundsControlPointsAndEndpointsLikeReference)
+TEST(OverallTest, ModSplineUsesTheNextSegmentsStartAsItsEndpoint)
 {
     auto check = [](const string& path, int x, int y, int xy, int mod) {
         auto sample = [&](const string& renderer) {
@@ -275,7 +275,7 @@ TEST(OverallTest, ModSplineRoundsControlPointsAndEndpointsLikeReference)
         EXPECT_EQ(mod, sample("vsfilter_textsub_mod"));
         EXPECT_EQ(xy, sample("vsfilter_textsub"));
     };
-    check("m 4.1875 9.015625 s 2.453125 0.546875 6.90625 2.890625 4.4375 1.046875 c", 43, 42, 195, 197);
+    check("m 4.1875 9.015625 s 2.453125 0.546875 6.90625 2.890625 4.4375 1.046875 c", 43, 42, 195, 195);
     check("m 0.859375 8.484375 s 1.703125 0.15625 7.828125 4.5625 7.296875 10 c", 46, 44, 199, 201);
 }
 
@@ -362,6 +362,66 @@ TEST(OverallTest, ModEdgeBlurRoundsOnlyTheFinalPassCount)
     EXPECT_EQ(twice, RenderModBox(animated, 0.8));
     EXPECT_EQ(twice, RenderModBox(animated, 1.0));
     EXPECT_EQ(once, RenderModBox(base + "\\be0.49\\t(0,1000,\\be0.53)", .5));
+}
+
+TEST(OverallTest, ModEquivalentAnglesAndIdentityDistortionPreserveCoverage)
+{
+    const string base = "\\pos(30,60)\\org(140,105)";
+    for (const string& tag : {"\\frz", "\\frx", "\\fry"}) {
+        EXPECT_EQ(RenderModBox(base + tag + "10", .5), RenderModBox(base + tag + "370", .5));
+    }
+    const string turn = base + "\\t(0,2000,\\frz720)";
+    EXPECT_EQ(RenderModBox(base + "\\frz90", 0), RenderModBox(turn, .25));
+    EXPECT_NE(RenderModBox(base, 0), RenderModBox(turn, .25));
+    EXPECT_EQ(RenderModBox(base, 0), RenderModBox(turn, 1));
+    for (const string& tag : {"\\frz10", "\\frz10\\frx30\\fry15", "\\frz10\\z5"}) {
+        EXPECT_EQ(RenderModBox(base + tag, 0),
+                  RenderModBox(base + tag + "\\distort(1,0,1,1,0,1)", 0));
+    }
+}
+
+TEST(OverallTest, ModMotionPreservesStationaryAxesAndConstantRadii)
+{
+    const string line = "\\move(30,60,210,60,0,1000)";
+    for (double time : {.007, .014, .042, .049, .35, .5, .994}) {
+        const auto expected = RenderModBox(line, time, 40, 20);
+        for (int x = 0; x < 640; ++x)
+            ASSERT_EQ(128, expected[(59 * 640 + x) * 4]) << time;
+        for (const string& curve : {"\\moves3(30,60,120,60,210,60,0,1000)",
+                                    "\\moves4(30,60,90,60,150,60,210,60,0,1000)",
+                                    "\\mover(30,60,210,60,0,0,0,0,0,1000)"})
+            EXPECT_EQ(expected, RenderModBox(curve, time, 40, 20)) << curve << time;
+    }
+    for (const string& angle : {"45", "90", "135"}) {
+        const string fixed = "\\mover(100,100,100,100," + angle + "," + angle + ",20,20,0,1000)";
+        EXPECT_EQ(RenderModBox(fixed, 0), RenderModBox(fixed, .5));
+        EXPECT_EQ(RenderModBox(fixed, 1), RenderModBox(fixed, .5));
+    }
+}
+
+TEST(OverallTest, ModClipAndDrawingScaleBeforeQuantization)
+{
+    const string box = "m 0 0 l 40 0 40 20 0 20";
+    auto render = [&](const string& tags, const string& path, int scale) {
+        return RenderDrawing("\\pos(0,0)" + tags, path, .5, {}, "vsfilter_textsub_mod", scale);
+    };
+    for (const string& clip : {"\\clip", "\\iclip"}) {
+        const auto pixels = render(clip + "(20.5,0,40,20)", box, 4);
+        EXPECT_EQ(pixels, render(clip + "(m 20.5 0 l 40 0 40 20 20.5 20)", box, 4));
+        EXPECT_NE(pixels[4 * (640 + 81)], pixels[4 * (640 + 82)]);
+    }
+    const string fine = "m 1.03 0 l 40 0 40 20 1.03 20";
+    const string large = "m 10.3 0 l 400 0 400 200 10.3 200";
+    EXPECT_EQ(render("", large, 1), render("", fine, 10));
+    EXPECT_EQ(render("", large, 1), render("\\clip(" + fine + ")", box, 10));
+
+    const string mask = "\\pos(0,0)\\clip(m 50 10 l 120 10 120 40 50 40)";
+    const string moving = mask + "\\movevc(0,0,1.9,0,0,1000)";
+    EXPECT_EQ(RenderModBox(mask, 0), RenderModBox(moving, .526));
+    EXPECT_EQ(RenderModBox(mask + "\\movevc(1,0)", 0), RenderModBox(moving, .527));
+    const string step = mask + "\\movevc(0,0,12,0,500,500)";
+    EXPECT_EQ(RenderModBox(mask, 0), RenderModBox(step, .500));
+    EXPECT_EQ(RenderModBox(mask + "\\movevc(12,0)", 0), RenderModBox(step, .501));
 }
 
 TEST(OverallTest, ModRandomRangesAreQuantizedAfterInterpolation)
