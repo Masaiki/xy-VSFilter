@@ -578,6 +578,17 @@ ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state)
     return *state;
 }
 
+// GDI measures and draws in tenths of a degree. Reduce full turns only
+// after interpolation and truncation so the animated endpoints stay intact.
+static int GdiOrientation(double degrees)
+{
+    if (!(fabs(degrees) <= INT_MAX / 10.0)) return 0;
+    const int tenths = static_cast<int>(degrees * 10) % 3600;
+    if (tenths > 1800) return tenths - 3600;
+    if (tenths <= -1800) return tenths + 3600;
+    return tenths;
+}
+
 SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state)
 {
     if (!state) return {};
@@ -585,6 +596,9 @@ SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state)
     // Words share a path and a gradient when their sampled values agree.
     // Keep fractional overrides in the parser for subsequent transforms.
     auto& word = EnsureWritableModStyleState(state);
+    word.font_orientation = GdiOrientation(word.font_orientation) / 10.0;
+    if (word.font_orientation != 0) word.feature_mask |= MOD_FEATURE_SYMBOL_ROTATION;
+    else word.feature_mask &= ~MOD_FEATURE_SYMBOL_ROTATION;
     if (word.feature_mask & MOD_FEATURE_RANDOM) {
         auto amplitude = [](double v) { return v > 0 && v < INT_MAX / 200 + 1 ? trunc(v) : 0; };
         word.random_x = amplitude(word.random_x);
