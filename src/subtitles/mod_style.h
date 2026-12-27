@@ -42,6 +42,8 @@ public:
     int GetHeight() const { return m_height; }
     const BYTE* GetPixels() const { return m_pixels.empty() ? NULL : &m_pixels[0]; }
     size_t GetByteCount() const { return m_pixels.size(); }
+    bool IsOpaque() const { return m_opaque; }
+    bool IsTransparent() const { return m_transparent; }
     size_t GetHash() const { return m_hash; }
     const CStringW& GetResourceId() const { return m_resource_id; }
 
@@ -49,6 +51,8 @@ private:
     int m_width;
     int m_height;
     std::vector<BYTE> m_pixels;
+    bool m_opaque = true;
+    bool m_transparent = true;
     size_t m_hash;
     CStringW m_resource_id;
 };

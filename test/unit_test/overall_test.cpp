@@ -712,6 +712,29 @@ Q*Q4)-[*<C$V(Q"E1"18,^>;IA!!!!"*25Z%LE*AAA
                               "\\t(0,1000,\\1img(art\\a.png,1.5,-1.5))"));
 }
 
+TEST(OverallTest, ModImageSwitchesAtTransformStartAndKeepsTheOutlineHollow)
+{
+    // A fully transparent 4x4 PNG. A solid outline must not fill its interior.
+    const string path = R"ass(m 0 0 l 60 0 60 30 0 30
+
+[Graphics]
+filename: flat.png
+C6"/2QU+'AI!!!!.35B%5A!!!!1!!!!%#!9!!!#J]:Z_!!!!$%F%162YH'.AI"Q!!!"%!!(8YUD^!!!!
+!%F&4E3O1G##
+)ass";
+    auto draw = [&](const string& paint, double time) {
+        return RenderDrawing("\\pos(40,40)\\bord3\\3c&HFF&" + paint, path, time, {}, "vsfilter_textsub_mod");
+    };
+    const string image = "\\1img(flat.png,0,0)";
+    const string change = "\\t(1000,2000," + image + ")";
+    const auto transparent = draw("\\1va(FF,FF,FF,FF)", 0);
+    EXPECT_NE(draw("", 0), transparent);
+    EXPECT_EQ(transparent, draw(image, 0));
+    EXPECT_EQ(draw("", 0), draw(change, .999));
+    EXPECT_EQ(transparent, draw(change, 1));
+    EXPECT_EQ(transparent, draw(change, 1.5));
+}
+
 TEST(OverallTest, ModBlendMatchesReferenceOnGray)
 {
     for (int width : {16, 97}) {

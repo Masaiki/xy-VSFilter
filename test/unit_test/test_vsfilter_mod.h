@@ -188,6 +188,24 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
     EXPECT_NE(gradient->GetHash(), changed_gradient->GetHash());
 }
 
+TEST(VsFilterModTest, ImageRowsStayAlignedAtTheFirstColumn)
+{
+    const BYTE rows[] = {
+        240, 0, 0, 64, 240, 0, 0, 64,
+        0, 0, 240, 192, 0, 0, 240, 192,
+    };
+    ModStyleState state;
+    state.paint[0].mode = MOD_PAINT_IMAGE;
+    state.paint[0].image.reset(new ModImageResource(2, 2, rows, sizeof(rows), L"rows.png"));
+    const DWORD solid[2] = {0xffffffff, 0};
+    const auto image = CreateModPaintSource(state, 0, -1, solid, 0, {});
+    ASSERT_TRUE(image);
+    for (int y = 0; y < 8; ++y) {
+        EXPECT_EQ(image->GetColor(0, 1, 0, 2, 2, 0, y, 0),
+                  image->GetColor(0, 0, 0, 2, 2, 0, y, 0));
+    }
+}
+
 TEST(VsFilterModTest, PaintOnlyStateDoesNotFragmentPathCache)
 {
     ModStyleState plain_state;
