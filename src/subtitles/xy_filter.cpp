@@ -871,38 +871,36 @@ void xy_float_2_byte_transpose_sse(UINT8 *dst, int dst_width, int dst_stride,
 /****
  * To Do: decent CPU capability check
  **/
-void xy_gaussian_blur(PUINT8 dst, int dst_stride,
+bool xy_gaussian_blur(PUINT8 dst, int dst_stride,
     PCUINT8 src, int width, int height, int stride, 
     const float *gt_x, int r_x, int gt_ex_width_x, 
     const float *gt_y, int r_y, int gt_ex_width_y)
 {
-    ASSERT(width<=stride && width+2*r_x<=dst_stride);
-    int ex_mask_width_x = ((r_x*2+1)+3)&~3;
-    ASSERT(ex_mask_width_x<=gt_ex_width_x);
-    if (ex_mask_width_x>gt_ex_width_x)
-    {
-        int o=0;
-        o=o/o;
-        exit(-1);
-    }
+    if (!dst || !src || !gt_x || !gt_y || width <= 0 || height <= 0 ||
+        r_x < 0 || r_y < 0 || width > stride || width + 2LL * r_x > dst_stride) return false;
 
-    int ex_mask_width_y = ((r_y*2+1)+3)&~3;
-    ASSERT(ex_mask_width_y<=gt_ex_width_y);
-    if (ex_mask_width_y>gt_ex_width_y)
-    {
-        int o=0;
-        o=o/o;
-        exit(-1);
-    }
+    // Both passes use signed byte offsets. Include SIMD padding and the
+    // transposed plane before narrowing any stride or allocating scratch.
+    const int64_t mask_x = (2LL * r_x + 4) & ~3LL;
+    const int64_t mask_y = (2LL * r_y + 4) & ~3LL;
+    if (mask_x > gt_ex_width_x || mask_y > gt_ex_width_y) return false;
+    const int64_t cols = ((width + 3LL) & ~3LL) + mask_x;
+    const int64_t rows = ((height + 3LL) & ~3LL) + mask_y;
+    if (cols > INT_MAX / sizeof(float) || rows > INT_MAX / sizeof(float)) return false;
 
+    const int fstride = static_cast<int>(cols * sizeof(float));
+    const int fstride_ver = static_cast<int>(rows * sizeof(float));
+    const int64_t horizontal_bytes = int64_t(height) * fstride;
+    const int64_t bytes = horizontal_bytes + cols * fstride_ver;
+    if (bytes > INT_MAX) return false;
 
-    int fwidth = (width+3)&~3;
-    int fstride = (fwidth + ex_mask_width_x)*sizeof(float);
-    int fheight = (height+3)&~3;
-    int fstride_ver = (fheight+ex_mask_width_y)*sizeof(float);
+    PUINT8 buff_base = static_cast<PUINT8>(xy_malloc(static_cast<size_t>(bytes)));
+    if (!buff_base) return false;
+    const int fwidth = (width + 3) & ~3;
+    const int fheight = (height + 3) & ~3;
+    const int ex_mask_width_x = static_cast<int>(mask_x);
+    const int ex_mask_width_y = static_cast<int>(mask_y);
 
-    PUINT8 buff_base = reinterpret_cast<PUINT8>(xy_malloc(height*fstride + (fwidth + ex_mask_width_x)*fstride_ver));
-    
     float *hor_buff_base = reinterpret_cast<float*>(buff_base);
     float *hor_buff = hor_buff_base + ex_mask_width_x;    
 
@@ -915,7 +913,7 @@ void xy_gaussian_blur(PUINT8 dst, int dst_stride,
 
 
     // transpose
-    float *ver_buff_base = reinterpret_cast<float*>(buff_base + height*fstride);
+    float *ver_buff_base = reinterpret_cast<float*>(buff_base + horizontal_bytes);
     float *ver_buff = ver_buff_base + ex_mask_width_y;
 
     int true_width = width+r_x*2;
@@ -933,6 +931,7 @@ void xy_gaussian_blur(PUINT8 dst, int dst_stride,
     // TODOX64 : fixme!
     _mm_empty();
 #endif
+    return true;
 }
 
 
@@ -1338,7 +1337,7 @@ void xy_byte_2_byte_transpose_c(UINT8 *dst, int dst_width, int dst_stride,
  *   VSFilter's simple implementation. Vertical blocky artifact can be observe with big pass value 
  *   (and @pass_x==@pass_y). So it is only used for filtering of fractional part of \be strength.
  **/
-void xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, float pass_y)
+bool xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, float pass_y)
 {
     //ASSERT(pass_x>0 && pass_y>0);
 
@@ -1350,7 +1349,7 @@ void xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, flo
 
     int stride_ver = height;
     PUINT8 tmp = reinterpret_cast<PUINT8>(xy_malloc(width*height));
-    ASSERT(tmp);
+    if (!tmp) return false;
     // horizontal pass
     int pass_x_int = static_cast<int>(pass_x);
     for (int i=0; i<pass_x_int; i++)
@@ -1384,5 +1383,5 @@ void xy_be_blur(PUINT8 src, int width, int height, int stride, float pass_x, flo
     xy_byte_2_byte_transpose_c(src, width, stride, tmp, height, width, stride_ver);
 
     xy_free(tmp);
-    return;
+    return true;
 }

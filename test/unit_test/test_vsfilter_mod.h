@@ -713,6 +713,37 @@ TEST(VsFilterModTest, StaticModPaintReusesFramesAndAnimatedPaintTracksTime)
     EXPECT_EQ(rotated, SingleBitmapPixels(draw(800)));
 }
 
+TEST(VsFilterModTest, OverlayChecksAlignedDimensionsBeforeAllocatingPlanes)
+{
+    Overlay overlay;
+    overlay.mOverlayWidth = 17;
+    overlay.mOverlayHeight = 3;
+    ASSERT_TRUE(overlay.AllocatePlanes());
+    EXPECT_EQ(32, overlay.mOverlayPitch);
+    ASSERT_TRUE(overlay.mBody && overlay.mBorder);
+    EXPECT_EQ(0, overlay.mBody.get()[0]);
+    EXPECT_EQ(0, overlay.mBorder.get()[95]);
+
+    // Both planes and the dimensions must be cleared if the layout is rejected.
+    for (CSize size : {CSize(0, 1), CSize(1, -1), CSize(INT_MAX, 1),
+                       CSize(17, INT_MAX / 32 + 1)}) {
+        overlay.mOverlayWidth = size.cx;
+        overlay.mOverlayHeight = size.cy;
+        EXPECT_FALSE(overlay.AllocatePlanes());
+        EXPECT_FALSE(overlay.mBody || overlay.mBorder);
+        EXPECT_EQ(0, overlay.mOverlayPitch);
+        EXPECT_EQ(0, overlay.mOverlayWidth);
+        EXPECT_EQ(0, overlay.mOverlayHeight);
+    }
+
+    overlay.mOverlayWidth = 16;
+    overlay.mOverlayHeight = 1;
+    overlay.mfWideOutlineEmpty = true;
+    EXPECT_TRUE(overlay.AllocatePlanes());
+    EXPECT_TRUE(overlay.mBody);
+    EXPECT_FALSE(overlay.mBorder);
+}
+
 TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
 {
     Overlay input;
