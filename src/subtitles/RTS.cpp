@@ -149,17 +149,6 @@ inline CStringW::PCXSTR FindChar(CStringW::PCXSTR start, CStringW::PCXSTR end, W
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 
-// GDI measures and draws in tenths of a degree. Reduce full turns only
-// after interpolation and truncation so the animated endpoints stay intact.
-static int GdiOrientation(double degrees)
-{
-    if (!(fabs(degrees) <= INT_MAX / 10.0)) return 0;
-    const int tenths = static_cast<int>(degrees * 10) % 3600;
-    if (tenths > 1800) return tenths - 3600;
-    if (tenths <= -1800) return tenths + 3600;
-    return tenths;
-}
-
 // CMyFont
 
 CMyFont::CMyFont(const STSStyleBase& style, double orientation)
@@ -3241,16 +3230,24 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     sub->m_clipInverse = invert;
                     const bool mod = IsVsFilterModMode();
-                    auto edge = [&](double target, double scale, double current) -> double {
-                        if (mod) return CalcAnimation(scale * target, current, fAnimate);
+                    auto edge = [&](int i, double current) -> double {
+                        const bool x = i % 2 == 0;
+                        const double target = params[i].value;
+                        if (mod) {
+                            // Multiply before dividing to preserve exact pixel boundaries.
+                            const int extent = (x ? m_size.cx : m_size.cy) >> 3;
+                            const int res = x ? m_dstScreenSize.cx : m_dstScreenSize.cy;
+                            return CalcAnimation(res > 0 ? target * extent / res : target, current, fAnimate);
+                        }
                         // Default xy rounds in script space and truncates each animated edge.
+                        const double scale = x ? sub->m_scalex : sub->m_scaley;
                         return int(CalcAnimation(scale * int(target + 0.5), current, fAnimate));
                     };
                     auto& clip = sub->m_clip;
-                    clip.left   = edge(params[0].value, sub->m_scalex, clip.left);
-                    clip.top    = edge(params[1].value, sub->m_scaley, clip.top);
-                    clip.right  = edge(params[2].value, sub->m_scalex, clip.right);
-                    clip.bottom = edge(params[3].value, sub->m_scaley, clip.bottom);
+                    clip.left   = edge(0, clip.left);
+                    clip.top    = edge(1, clip.top);
+                    clip.right  = edge(2, clip.right);
+                    clip.bottom = edge(3, clip.bottom);
                 }
                 break;
             }
@@ -3330,13 +3327,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_frs:
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                m_fontOrientation = p.IsEmpty() ? 0 : CalcAnimation(value, m_fontOrientation, fAnimate);
-                mod.font_orientation = GdiOrientation(m_fontOrientation) / 10.0;
-                if (mod.font_orientation != 0) {
-                    mod.feature_mask |= MOD_FEATURE_SYMBOL_ROTATION;
-                } else {
-                    mod.feature_mask &= ~MOD_FEATURE_SYMBOL_ROTATION;
-                }
+                mod.font_orientation = p.IsEmpty() ? 0 : CalcAnimation(value, mod.font_orientation, fAnimate);
                 break;
             }
         case CMD_frx:
@@ -3637,7 +3628,6 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 style = (!p.IsEmpty() && m_styles.Lookup(p, val) && val) ? *val : org;
                 NormalizeStyleSpacing(style);
                 mod_style.reset();
-                m_fontOrientation = 0;
                 break;
             }
         case CMD_shad:
@@ -3918,6 +3908,9 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
         if(m_time < s) dst = src;
         else if(s <= m_time && m_time < e)
         {
+            // A linear edge at an exact integer must survive subsequent flooring.
+            if (IsVsFilterModMode() && m_animAccel == 1)
+                return src + (dst - src) * (double(m_time) - s) / (double(e) - s);
             double t = pow(1.0 * (m_time - s) / (e - s), m_animAccel);
             dst = (1 - t) * src + t * dst;
         }
@@ -4028,7 +4021,6 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     m_ktype = m_kstart = 0;
     m_kEndTicks = 0;
     m_pendingSyllable = false;
-    m_fontOrientation = 0;
     m_nPolygon              = 0;
     m_polygonBaselineOffset = 0;
     ParseEffect(sub, m_entries.GetAt(entry).effect);

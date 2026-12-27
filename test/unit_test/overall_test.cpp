@@ -461,6 +461,26 @@ TEST(OverallTest, ModClipAndDrawingScaleBeforeQuantization)
     EXPECT_EQ(RenderModBox(mask + "\\movevc(12,0)", 0), RenderModBox(step, .501));
 }
 
+TEST(OverallTest, ModClipKeepsExactPixelEdges)
+{
+    const string moving = "\\pos(0,0)\\clip(0,0,100,60)\\t(0,1000,\\clip(100,0,200,60))";
+    EXPECT_EQ(RenderModBox("\\pos(0,0)\\clip(29,0,129,60)", .29, 240, 60),
+              RenderModBox(moving, .29, 240, 60));
+
+    // 640 / 303 * 303 falls just short of 640 in binary floating point.
+    auto render = [](const string& clip) {
+        const string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 303\nPlayResY: 360\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an7\\pos(0,0)\\p1\\bord0\\shad0" +
+            clip + "}m 0 0 l 310 0 310 40 0 40\n";
+        auto* renderer = csri_renderer_byname((string("vsfilter_textsub_mod") + suffix).c_str(), nullptr);
+        return RenderSample(csri_open_mem(renderer, script.data(), script.size(), nullptr));
+    };
+    const auto whole = render("");
+    ASSERT_NE(0, whole[(640 * 20 + 639) * 4]);
+    EXPECT_EQ(whole, render("\\clip(0,0,303,360)"));
+}
+
 TEST(OverallTest, ModRandomRangesAreQuantizedAfterInterpolation)
 {
     const string seed = "\\pos(60,60)\\rnds32";

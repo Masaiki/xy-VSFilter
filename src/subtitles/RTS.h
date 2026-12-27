@@ -531,7 +531,6 @@ private:
     REFERENCE_TIME           m_kEndTicks;
     bool                     m_pendingSyllable;
     int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
-    double                   m_fontOrientation; // degrees before GDI quantization
     int                      m_nPolygon;
     double                   m_polygonBaselineOffset;
     std::array<SharedPtrCPolygon, 4> m_recentPolygons;
