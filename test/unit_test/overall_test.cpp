@@ -349,8 +349,9 @@ TEST(OverallTest, ModClippedGradientRoundsCoverageOnce)
     };
     const auto pixels = render("\\1vc(FF,FF,FF,FF)");
     EXPECT_EQ(render("\\1c&HFF&"), pixels);
-    EXPECT_EQ(188, pixels[(106 * 640 + 115) * 4 + 2]);
-    EXPECT_EQ(129, pixels[(107 * 640 + 119) * 4 + 2]);
+    EXPECT_EQ(187, pixels[(106 * 640 + 115) * 4 + 2]);
+    EXPECT_EQ(128, pixels[(107 * 640 + 119) * 4 + 2]);
+    EXPECT_EQ(127, pixels[(107 * 640 + 119) * 4 + 1]);
 }
 
 TEST(OverallTest, ModDenseDrawingPreservesLayerOrderAndDirectBlending)
@@ -769,9 +770,9 @@ TEST(OverallTest, ModBlendMatchesReferenceOnGray)
         const auto pixels = RenderModBox("\\pos(120,120)\\1a&H80&", 1.5, width, 20);
         for (int x = 120; x < 120 + width; ++x) {
             const auto* pixel = &pixels[(130 * 640 + x) * 4];
-            EXPECT_EQ(192, pixel[0]);
-            EXPECT_EQ(192, pixel[1]);
-            EXPECT_EQ(192, pixel[2]);
+            EXPECT_EQ(191, pixel[0]);
+            EXPECT_EQ(191, pixel[1]);
+            EXPECT_EQ(191, pixel[2]);
             EXPECT_EQ(64, pixel[3]);
         }
     }

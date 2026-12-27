@@ -163,8 +163,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
                     bitmap->plans[2] + pos, bitmap->plans[3] + pos, color, alpha);
             } else {
                 BYTE* dst = bitmap->plans[0] + offset + 4 * (left + column);
-                if (bitmap->type == XyBitmap::MOD_RGB32) SubtitleBlend::ModPixel(dst, color, alpha);
-                else SubtitleBlend::PackedPixel(dst, color, alpha);
+                SubtitleBlend::PackedPixel(dst, color, alpha);
             }
         }
     }

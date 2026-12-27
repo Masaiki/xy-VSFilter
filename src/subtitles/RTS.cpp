@@ -4741,7 +4741,7 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx(SubPicDesc& spd, REFERENCE_TIME rt,
         if (!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return E_INVALIDARG;
         // Blend each layer into the caller's RGB32 plane to avoid rounding twice.
         // Leave the owned allocation (bits) empty for this borrowed surface.
-        direct.type = XyBitmap::MOD_RGB32;
+        direct.type = XyBitmap::PACK;
         direct.w = spd.w;
         direct.h = spd.h;
         direct.pitch = spd.pitch;

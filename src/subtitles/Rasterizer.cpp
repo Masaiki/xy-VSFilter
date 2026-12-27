@@ -1366,8 +1366,7 @@ CRect Rasterizer::DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip
             const BYTE alpha = static_cast<BYTE>((shape * (color >> 24) + 32) >> 6);
             if (target.type != XyBitmap::PLANNA) {
                 BYTE* pixel = target.plans[0] + dst + 4 * (x - target.x);
-                if (target.type == XyBitmap::MOD_RGB32) SubtitleBlend::ModPixel(pixel, color, alpha);
-                else SubtitleBlend::PackedPixel(pixel, color, alpha);
+                SubtitleBlend::PackedPixel(pixel, color, alpha);
             } else {
                 const int off = dst + x - target.x;
                 SubtitleBlend::PlanarPixel(target.plans[0] + off, target.plans[1] + off,
@@ -1505,10 +1504,7 @@ void Rasterizer::Draw(XyBitmap* bitmap, SharedPtrOverlay overlay, const CRect& c
                     bitmap->plans[2] + pos, bitmap->plans[3] + pos, alpha, end - start, sw[0]);
             } else {
                 BYTE* dst = bitmap->plans[0] + offset + 4 * (left + start);
-                if (bitmap->type == XyBitmap::MOD_RGB32)
-                    SubtitleBlend::PackedRow<true>(dst, alpha, end - start, sw[0]);
-                else
-                    SubtitleBlend::PackedRow(dst, alpha, end - start, sw[0]);
+                SubtitleBlend::PackedRow(dst, alpha, end - start, sw[0]);
             }
         }
         start = end;
