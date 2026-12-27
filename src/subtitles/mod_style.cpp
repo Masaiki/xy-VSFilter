@@ -190,9 +190,9 @@ SharedPtrConstModImageResource DecodeWicMemory(const BYTE* data, size_t byte_cou
     return DecodeWicImage(factory, decoder, resource_id);
 }
 
-BYTE Div255(uint32_t value)
+BYTE CombineOpacity(int first, int second)
 {
-    return static_cast<BYTE>((value + 1 + ((value + 1) >> 8)) >> 8);
+    return static_cast<BYTE>((first * second + 127) / 255);
 }
 
 int WrapCoordinate(int value, int size)
@@ -211,16 +211,13 @@ DWORD ReverseColor(DWORD color)
         | ((color & 0xff0000) >> 16);
 }
 
-BYTE InterpolateByte(BYTE bottom_left, BYTE bottom_right, BYTE top_left, BYTE top_right,
-    double x, double y)
+BYTE InterpolateByte(double top_left, double top_right, double bottom_left, double bottom_right,
+    double x, double y_from_bottom)
 {
-    // Match the reference DLL's evaluation order. Rounding the first
-    // horizontal interpolation separately matters before truncation to a byte.
-    const double value =
-        (bottom_left * (1.0 - x) + bottom_right * x) * y
-        + top_left * (1.0 - y) * (1.0 - x)
-        + top_right * x * (1.0 - y);
-    return static_cast<BYTE>(static_cast<int>(value) & 0xff);
+    // Interpolate differences so equal endpoints stay exact. Truncate only once.
+    const double top = top_left + (top_right - top_left) * x;
+    const double bottom = bottom_left + (bottom_right - bottom_left) * x;
+    return static_cast<BYTE>(bottom + (top - bottom) * y_from_bottom);
 }
 
 bool SameImage(const SharedPtrConstModImageResource& lhs,
@@ -435,7 +432,7 @@ ModPaintLayerState::ModPaintLayerState()
     ZeroMemory(alpha, sizeof(alpha));
 }
 
-void ModPaintLayerState::BeginGradient(DWORD color, BYTE opacity)
+void ModPaintLayerState::BeginGradient(DWORD color, BYTE transparency)
 {
     if (mode == MOD_PAINT_GRADIENT) return;
     mode = MOD_PAINT_GRADIENT;
@@ -443,8 +440,15 @@ void ModPaintLayerState::BeginGradient(DWORD color, BYTE opacity)
     image_id.Empty();
     for (int i = 0; i < 4; ++i) {
         colors[i] = color;
-        alpha[i] = opacity;
+        alpha[i] = transparency;
     }
+}
+
+bool ModPaintLayerState::HasUniformAlpha(BYTE solid_alpha, BYTE expected) const
+{
+    if (mode != MOD_PAINT_GRADIENT) return solid_alpha == expected;
+    return alpha[0] == expected && alpha[1] == expected
+        && alpha[2] == expected && alpha[3] == expected;
 }
 
 bool ModPaintLayerState::operator==(const ModPaintLayerState& rhs) const
@@ -509,7 +513,6 @@ ModStyleState::ModStyleState()
     , random_z(0)
     , random_seed(0)
     , font_orientation(0)
-    , body_gradient_alpha(false)
 {
     distort_x[0] = 1;
     distort_y[0] = 0;
@@ -528,8 +531,7 @@ bool ModStyleState::operator==(const ModStyleState& rhs) const
         && paint[0] == rhs.paint[0]
         && paint[1] == rhs.paint[1]
         && paint[2] == rhs.paint[2]
-        && paint[3] == rhs.paint[3]
-        && body_gradient_alpha == rhs.body_gradient_alpha;
+        && paint[3] == rhs.paint[3];
 }
 
 uint32_t ModStyleState::PathFeatures() const
@@ -603,6 +605,11 @@ SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state)
         jitter.up = distance(jitter.up);
         jitter.down = distance(jitter.down);
         jitter.period_100ns = static_cast<double>(jitter.Period());
+    }
+    for (auto& paint : word.paint) {
+        if (paint.mode != MOD_PAINT_IMAGE || !paint.image) continue;
+        paint.image_x_offset = trunc(fmod(paint.image_x_offset, paint.image->GetWidth()));
+        paint.image_y_offset = trunc(fmod(paint.image_y_offset, paint.image->GetHeight()));
     }
     word.RecomputePathHash();
     return state;
@@ -678,10 +685,10 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
                 gradient_x, gradient_y);
             color |= static_cast<DWORD>(value) << shift;
         }
-        const BYTE alpha = InterpolateByte(paint.gradient_alpha[0], paint.gradient_alpha[1],
-            paint.gradient_alpha[2], paint.gradient_alpha[3], gradient_x, gradient_y);
-        const BYTE opacity = static_cast<BYTE>(
-            (((0xff - alpha) * (0xff - paint.gradient_fade_alpha)) & 0xff00) >> 8);
+        const auto& a = paint.gradient_alpha;
+        const BYTE alpha = a[0] == a[1] && a[0] == a[2] && a[0] == a[3]
+            ? a[0] : InterpolateByte(a[0], a[1], a[2], a[3], gradient_x, gradient_y);
+        const BYTE opacity = CombineOpacity(255 - alpha, 255 - paint.gradient_fade_alpha);
         color |= static_cast<DWORD>(opacity) << 24;
         return color;
     }
@@ -728,7 +735,7 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
             rgba[channel] = static_cast<BYTE>(value);
         }
 
-        const BYTE opacity = Div255(static_cast<uint32_t>(rgba[3]) * paint.image_opacity);
+        const BYTE opacity = CombineOpacity(rgba[3], paint.image_opacity);
         const DWORD argb = (static_cast<DWORD>(opacity) << 24)
             | (static_cast<DWORD>(rgba[0]) << 16)
             | (static_cast<DWORD>(rgba[1]) << 8)
@@ -784,8 +791,8 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
         } else if (input.mode == MOD_PAINT_IMAGE && input.image) {
             output.image = input.image;
             output.image_opacity = static_cast<BYTE>(solid_colors[source_index] >> 24);
-            output.image_x_offset = input.image_x_offset;
-            output.image_y_offset = input.image_y_offset;
+            output.image_x_offset = static_cast<int>(input.image_x_offset);
+            output.image_y_offset = static_cast<int>(input.image_y_offset);
         } else {
             output.mode = MOD_PAINT_SOLID;
         }
