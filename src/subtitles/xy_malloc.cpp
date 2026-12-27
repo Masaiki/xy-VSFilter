@@ -5,6 +5,7 @@
 #include "xy_malloc.h"
 #include <stdint.h>
 #include <malloc.h>
+#include <limits>
 #include <string.h>
 
 std::atomic<std::size_t> g_xy_malloc_used_size{0};
@@ -19,14 +20,15 @@ void *xy_malloc( std::size_t i_size, int align_shift )
     const int MASK = ALIGNMENT - 1;
     uint8_t * buf;
     uint8_t * align_buf;
+    constexpr size_t overhead = MASK + sizeof(void*) + sizeof(i_size);
+    if (i_size > (std::numeric_limits<size_t>::max)() - overhead) return nullptr;
     align_shift &= MASK;
-    buf = (uint8_t *) malloc( i_size + MASK + sizeof( void ** ) +
-              sizeof( i_size ) );
+    buf = static_cast<uint8_t*>(malloc(i_size + overhead));
     if (!buf)
     {
         return NULL;
     }
-    align_buf = buf + MASK + sizeof( void ** ) + sizeof( i_size );
+    align_buf = buf + overhead;
     align_buf -= (ALIGNMENT + ((intptr_t) align_buf & MASK) - align_shift) & MASK;
     *( (void **) ( align_buf - sizeof( void ** ) ) ) = buf;
     *( (std::size_t *) ( align_buf - sizeof( void ** ) - sizeof( i_size ) ) ) = i_size;

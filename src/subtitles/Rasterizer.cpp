@@ -452,12 +452,13 @@ bool Rasterizer::Blur(const Overlay& input, float be_strength, double gaussian_b
     if (!input.mBody || (!input.mfWideOutlineEmpty && !input.mBorder)) return false;
 
     bool ok;
+    const bool gaussianEnabled = IsItReallyBlur(0, gaussian_blur_strength);
     try {
-        if (gaussian_blur_strength > 0 && be_strength > 0) {
+        if (gaussianEnabled && be_strength > 0) {
             Overlay gaussian;
             ok = GaussianBlur(input, gaussian, gaussian_blur_strength, target_scale_x, target_scale_y)
                 && BeBlur(gaussian, *output, be_strength, target_scale_x, target_scale_y);
-        } else if (gaussian_blur_strength > 0) {
+        } else if (gaussianEnabled) {
             ok = GaussianBlur(input, *output, gaussian_blur_strength, target_scale_x, target_scale_y);
         } else {
             ok = BeBlur(input, *output, be_strength, target_scale_x, target_scale_y);

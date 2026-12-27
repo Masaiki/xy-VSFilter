@@ -354,6 +354,7 @@ public:
     friend bool OpenSami(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
     friend bool OpenMicroDVD(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
 private:
+    void ClearParsedContent();
     bool Open(CTextFile* f, int CharSet, CString name, bool defer_events, CString* error);
     bool CopyStyles(const CSTSStyleMap& styles, bool fAppend = false);
     bool m_legacy_events_deferred;
@@ -367,7 +368,7 @@ protected:
 
 public:
     bool HasEmbeddedAss() const { return !m_embedded.header.IsEmpty(); }
-    bool HasAssSource() const { return HasEmbeddedAss() || m_ass_context.m_assloaded; }
+    bool HasAssSource() const { return HasEmbeddedAss() || m_ass_context.HasFileSource(); }
     ASS_Context m_ass_context{m_defaultStyle};
     SubtitleRenderBackend m_render_backend;
     TextRendererMode m_text_renderer_mode;

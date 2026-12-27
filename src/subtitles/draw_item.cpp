@@ -50,6 +50,7 @@ CRectCoor2 DrawItem::GetDirtyRect()
 
 CRectCoor2 DrawItem::Draw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect )
 {
+    if (!draw_item.fBody && !draw_item.fBorder) return CRect(0, 0, 0, 0);
     if (draw_item.mod_paint_source) {
         return ModPaintDraw(bitmap, draw_item, clip_rect);
     }
@@ -86,7 +87,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     draw_item.clipper->Paint(&alpha_mask);
 
     const auto& overlay = draw_item.overlay_paint_machine->Paint();
-    if (!overlay || (!draw_item.fBody && !draw_item.fBorder) || (draw_item.fBorder && !overlay->mBorder))
+    if (!overlay || (draw_item.fBorder && !overlay->mBorder))
         return CRect(0, 0, 0, 0);
 
     const int overlay_x = (draw_item.xsub + overlay->mOffsetX + 4) >> 3;
@@ -115,8 +116,6 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     // image coordinates are clipped by the subtitle clip, not by that transient
     // destination tile, so keep paint coordinates stable across partial draws.
     const int mod_visible_bottom = min(mod_bottom, draw_item.clip_rect.bottom);
-    const int mod_y_offset = max(0, mod_visible_bottom - result.bottom);
-    const int image_clip_diff = max(0, mod_bottom - mod_visible_bottom);
 
     ASSERT(result.left >= bitmap->x && result.top >= bitmap->y
         && result.right <= bitmap->x + bitmap->w
@@ -126,7 +125,9 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     const int left = result.left - bitmap->x;
     for (int row = 0; row < height; ++row) {
         const int offset = (result.top - bitmap->y + row) * bitmap->pitch;
-        const int paint_y = height - row - 1 + mod_y_offset;
+        const int y = result.top + row;
+        const int paint_y = max(0, mod_visible_bottom - 1 - y);
+        const int image_y = mod_bottom - 1 - y;
         const int src = (yo + row) * overlay->mOverlayPitch + xo;
         const BYTE* mask = alpha_mask && alpha_mask->data
             ? alpha_mask->data.get() + (result.top + row - alpha_mask->left_top.y) * alpha_mask->pitch
@@ -141,7 +142,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
             const int layer = single_layer || paint_x < switch_x ? 0 : 1;
             const DWORD color = draw_item.mod_paint_source->GetColor(
                 layer, paint_x, paint_y, mod_gradient_width, mod_gradient_height,
-                subpixel_x, subpixel_y, image_clip_diff);
+                subpixel_x, subpixel_y, image_y);
             // Both coverages are in [0, 64]. Round once after applying paint
             // opacity, without allocating an intermediate mask per band.
             const int clip = mask ? mask[column] : 64;

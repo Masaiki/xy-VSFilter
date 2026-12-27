@@ -73,45 +73,32 @@ bool CTextFile::InitRead()
 	m_offset = 0;
 	m_bufferPos = m_bufferCount = 0;
 
-	if(GetLength() >= 2)
-	{
-		WORD w;
-		if(sizeof(w) != ReadBytes(&w, sizeof(w)))
-			return false;
-
-		if(w == 0xfeff)
-		{
-			m_encoding = LE16;
-			m_offset = 2;
-		}
-		else if(w == 0xfffe)
-		{
-			m_encoding = BE16;
-			m_offset = 2;
-		}
-		else if(w == 0xbbef && GetLength() >= 3)
-		{
-			BYTE b;
-			if(sizeof(b) != ReadBytes(&b, sizeof(b)))
-				return false;
-
-			if(b == 0xbf)
-			{
-				m_encoding = UTF8;
-				m_offset = 3;
-			}
-		}
+	BYTE bom[4] = {};
+	const size_t count = ReadBytes(bom, sizeof(bom));
+	if (count == 4 && bom[0] == 0xff && bom[1] == 0xfe && !bom[2] && !bom[3]) {
+		m_encoding = LE32;
+		m_offset = 4;
+	} else if (count == 4 && !bom[0] && !bom[1] && bom[2] == 0xfe && bom[3] == 0xff) {
+		m_encoding = BE32;
+		m_offset = 4;
+	} else if (count >= 2 && bom[0] == 0xff && bom[1] == 0xfe) {
+		m_encoding = LE16;
+		m_offset = 2;
+	} else if (count >= 2 && bom[0] == 0xfe && bom[1] == 0xff) {
+		m_encoding = BE16;
+		m_offset = 2;
+	} else if (count >= 3 && bom[0] == 0xef && bom[1] == 0xbb && bom[2] == 0xbf) {
+		m_encoding = UTF8;
+		m_offset = 3;
 	}
-
-	if (m_offset == 0) { // No BOM detected, ensure the file is read from the beginning
-		Seek(0, begin);
-	}
+	Seek(0, begin);
 
 	return true;
 }
 
 bool CTextFile::Save(LPCTSTR lpszFileName, enc e)
 {
+	if (e == LE32 || e == BE32) return false;
 	if(!__super::Open(lpszFileName, modeCreate|modeWrite|shareDenyWrite|(e==DEFAULT_ENCODING?typeText:typeBinary)))
 		return(false);
 
@@ -319,6 +306,18 @@ int CTextFile::NextChar() {
 		unsigned char c1 = m_readbuffer[m_bufferPos++];
 		unsigned char c2 = m_readbuffer[m_bufferPos++];
 		return (c1 << 8) + c2;
+	}
+
+	if (m_encoding == LE32 || m_encoding == BE32) {
+		if (m_bufferCount - m_bufferPos < 4) return CHARERR_NEED_MORE;
+		const BYTE* bytes = m_readbuffer + m_bufferPos;
+		m_bufferPos += 4;
+		const bool littleEndian = m_encoding == LE32;
+		DWORD scalar = 0;
+		for (int i = 0; i < 4; ++i)
+			scalar = (scalar << 8) | bytes[littleEndian ? 3 - i : i];
+		return scalar <= 0x10ffff && (scalar < 0xd800 || scalar > 0xdfff)
+			? static_cast<int>(scalar) : CHARERR_REOPEN;
 	}
 
 	return CHARERR_REOPEN;

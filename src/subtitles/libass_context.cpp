@@ -309,14 +309,19 @@ bool ASS_Context::BuildTrack()
     return true;
 }
 
-bool ASS_Context::LoadASSFile(CString path)
+bool ASS_Context::LoadASSFile(CString path, bool buildTrack)
 {
     UnloadASS();
     if (path.IsEmpty()) return false;
     FILE* fp = _wfopen(path.GetString(), L"rb");
     if (!fp) return false;
     m_source = read_file_bytes(fp, &m_source_size);
-    return m_source && BuildTrack();
+    return m_source && (!buildTrack || BuildTrack());
+}
+
+bool ASS_Context::EnsureFileTrack()
+{
+    return m_assloaded || (m_source && BuildTrack());
 }
 
 bool ASS_Context::LoadASSTrack(const EmbeddedAssTrack& source)
@@ -374,7 +379,11 @@ HRESULT ASS_Context::RenderSubtitleFrame(IXySubRenderFrame** output, long long t
     const ASS_Image* images = RenderImages(time_ms);
     // libass tracks its images, not the consumer's geometry or color conversion.
     if (!m_last_frame || m_last_storage != storage || !(m_last_frame->config == config)) {
-        m_last_frame = m_compositor.Composite(images, config, m_max_bitmap_count);
+        try {
+            m_last_frame = m_compositor.Composite(images, config, m_max_bitmap_count);
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        }
         m_last_storage = storage;
     }
     return m_last_frame.QueryInterface(output);
@@ -405,11 +414,12 @@ void ASS_Context::ReleaseRenderer()
 void ASS_Context::LoadASSFont()
 {
     m_fonts_loaded = true;
-    if (!m_options.use_embedded_fonts || !m_embedded->graph || !m_embedded->pin) return;
+    if (!m_options.use_embedded_fonts || !m_embedded || !m_embedded->graph || !m_embedded->pin) return;
 
     // Try to load fonts in the container
     CComPtr<IAMGraphStreams> graphStreams;
     CComPtr<IDSMResourceBag> bag;
+    bool addedFont = false;
     if (SUCCEEDED(m_embedded->graph->QueryInterface(IID_PPV_ARGS(&graphStreams))) &&
         SUCCEEDED(graphStreams->FindUpstreamInterface(m_embedded->pin, IID_PPV_ARGS(&bag), AM_INTF_SEARCH_FILTER)))
     {
@@ -418,20 +428,23 @@ void ASS_Context::LoadASSFont()
             _bstr_t name, desc, mime;
             BYTE *pData = nullptr;
             DWORD len = 0;
-            if (SUCCEEDED(bag->ResGet(i, &name.GetBSTR(), &desc.GetBSTR(), &mime.GetBSTR(), &pData, &len, nullptr)))
+            const HRESULT hr = bag->ResGet(i, &name.GetBSTR(), &desc.GetBSTR(), &mime.GetBSTR(), &pData, &len, nullptr);
+            const BSTR type = mime.GetBSTR();
+            const BSTR fileName = name.GetBSTR();
+            if (SUCCEEDED(hr) && type && fileName && *fileName && pData && len > 0 && len <= INT_MAX &&
+                (_wcsicmp(type, L"application/x-truetype-font") == 0 ||
+                 _wcsicmp(type, L"application/vnd.ms-opentype") == 0 ||
+                 _wcsnicmp(type, L"application/font-", 17) == 0 ||
+                 _wcsnicmp(type, L"font/", 5) == 0))
             {
-                if (wcscmp(mime.GetBSTR(), L"application/x-truetype-font") == 0 ||
-                    wcscmp(mime.GetBSTR(), L"application/vnd.ms-opentype") == 0 ||
-                    wcsncmp(mime.GetBSTR(), L"application/font-", 17) == 0 ||
-                    wcsncmp(mime.GetBSTR(), L"font/", 5) == 0) // TODO: more mimes?
-                {
-                    auto utf8_name = UTF16To8(name.GetBSTR());
-                    ass_add_font(m_ass.get(), utf8_name.GetString(), (char *)pData, len);
-                    // TODO: clear these fonts somewhere?
-                }
-                CoTaskMemFree(pData);
+                const auto utf8Name = UTF16To8(fileName);
+                ass_add_font(m_ass.get(), utf8Name.GetString(), reinterpret_cast<const char*>(pData), static_cast<int>(len));
+                addedFont = true;
             }
+            CoTaskMemFree(pData);
         }
     }
-    ass_set_fonts(m_renderer.get(), NULL, NULL, ASS_FONTPROVIDER_DIRECTWRITE, NULL, NULL);
+    if (addedFont) {
+        ass_set_fonts(m_renderer.get(), nullptr, nullptr, ASS_FONTPROVIDER_DIRECTWRITE, nullptr, 0);
+    }
 }

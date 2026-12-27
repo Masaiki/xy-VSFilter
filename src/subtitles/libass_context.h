@@ -37,7 +37,9 @@ struct ASS_Context
     void ApplyRenderOptions(const LibassRenderOptions& opts);
     void ApplyDefaultStyle();
     void SetExtraStyleOverrides(std::vector<CStringA> extra);
-    bool LoadASSFile(CString path);
+    bool LoadASSFile(CString path, bool buildTrack = true);
+    bool HasFileSource() const { return m_source != nullptr; }
+    bool EnsureFileTrack();
     bool LoadASSTrack(const EmbeddedAssTrack& source);
     void ReleaseRenderer();
     void ProcessPacket(const AssPacket& packet);
