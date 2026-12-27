@@ -525,7 +525,10 @@ private:
     int                      m_time, m_delay;
     int                      m_animStart, m_animEnd;
     double                   m_animAccel;
-    int                      m_ktype, m_kstart, m_kend;
+    int                      m_ktype, m_kstart;
+    REFERENCE_TIME           m_kEndTicks;
+    int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
+    double                   m_fontOrientation; // degrees before GDI quantization
     int                      m_nPolygon;
     int                      m_polygonBaselineOffset;
     std::array<SharedPtrCPolygon, 4> m_recentPolygons;

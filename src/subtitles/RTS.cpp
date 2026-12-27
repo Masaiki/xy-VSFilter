@@ -149,6 +149,17 @@ inline CStringW::PCXSTR FindChar(CStringW::PCXSTR start, CStringW::PCXSTR end, W
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 
+// GDI measures and draws in tenths of a degree. Reduce full turns only
+// after interpolation and truncation so the animated endpoints stay intact.
+static int GdiOrientation(double degrees)
+{
+    if (!(fabs(degrees) <= INT_MAX / 10.0)) return 0;
+    const int tenths = static_cast<int>(degrees * 10) % 3600;
+    if (tenths > 1800) return tenths - 3600;
+    if (tenths <= -1800) return tenths + 3600;
+    return tenths;
+}
+
 // CMyFont
 
 CMyFont::CMyFont(const STSStyleBase& style, double orientation)
@@ -232,7 +243,8 @@ CWord::~CWord()
 bool CWord::Append(const SharedPtrCWord& w)
 {
     if (m_style != w->m_style ||
-          m_mod_style.get() != w->m_mod_style.get() ||
+          (m_mod_style != w->m_mod_style &&
+              (!m_mod_style || !w->m_mod_style || !(*m_mod_style == *w->m_mod_style))) ||
           m_fLineBreak || w->m_fLineBreak || 
           w->m_kstart != w->m_kend || m_ktype != w->m_ktype)
           return(false);
@@ -599,6 +611,29 @@ void CWord::Transform(PathData* path_data, const CPointCoor2 &org, const STSStyl
     }
 }
 
+static constexpr double ModPi = 3.14159265358979323846;
+
+struct ModRotation
+{
+    double cosine, sine;
+};
+
+static ModRotation ModRotationAt(double degrees)
+{
+    // Reduce only the sampled angle. Animation endpoints can span many turns.
+    if (degrees > 180.0 || degrees < -180.0) {
+        degrees = fmod(degrees, 360.0);
+        if (degrees > 180.0) degrees -= 360.0;
+        if (degrees < -180.0) degrees += 360.0;
+    }
+    // Exact quarter turns keep a stationary axis on its subpixel boundary.
+    if (degrees == 0) return {1.0, 0.0};
+    if (fabs(degrees) == 90.0) return {0.0, degrees < 0 ? -1.0 : 1.0};
+    if (fabs(degrees) == 180.0) return {-1.0, 0.0};
+    const double angle = degrees * (ModPi / 180.0);
+    return {cos(angle), sin(angle)};
+}
+
 void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSStyle& style)
 {
     ASSERT(path_data);
@@ -775,11 +810,10 @@ void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSS
     float random_y[4] = {};
     float random_z[4] = {};
     const auto random_offset = [&random](double amplitude) -> float {
+        if (!amplitude) return 0;
         const double scaled = amplitude * 100.0;
         const int range = static_cast<int>(scaled * 2.0 + 1.0);
-        return scaled > 0.0 && range > 0
-            ? static_cast<float>(scaled - random.Next() % range) * 0.01f
-            : 0.0f;
+        return static_cast<float>(scaled - random.Next() % range) * 0.01f;
     };
 
     for (ptrdiff_t i = 0; i < path_data->mPathPoints; ++i) {
@@ -1098,7 +1132,7 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
     output->m_descent = font.Get().m_descent;
     if (!font.IsSelected()) return;
 
-    const double orientation_radians = font_orientation * M_PI / 180.0;
+    const auto orientation = ModRotationAt(font_orientation);
     if(style.get().fontSpacing || (long)GetVersion() < 0)
     {
         bool bFirstPath = true;
@@ -1108,8 +1142,8 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
             GdiTextRenderer text_renderer(g_hDC, s, 1, text_renderer_mode);
             if(!text_renderer.GetExtent(&extent)) {ASSERT(0); return;}
             output->m_width += static_cast<int>(
-                extent.cx * fabs(cos(orientation_radians))
-                + extent.cy * fabs(sin(orientation_radians))
+                extent.cx * fabs(orientation.cosine)
+                + extent.cy * fabs(orientation.sine)
                 + style.get().fontSpacing);
         }
         //          m_width -= (int)m_style.get().fontSpacing; // TODO: subtract only at the end of the line
@@ -1120,8 +1154,8 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
         GdiTextRenderer text_renderer(g_hDC, str, str.GetLength(), text_renderer_mode);
         if(!text_renderer.GetExtent(&extent)) {ASSERT(0); return;}
         output->m_width += static_cast<int>(
-            extent.cx * fabs(cos(orientation_radians))
-            + extent.cy * fabs(sin(orientation_radians)));
+            extent.cx * fabs(orientation.cosine)
+            + extent.cy * fabs(orientation.sine));
     }
 }
 
@@ -2637,16 +2671,23 @@ void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, const CStringW& str)
     }
 }
 
+// ASS uses centiseconds. Accumulate at the playback clock's 100 ns
+// resolution so decimal syllables share their fractional milliseconds.
+static REFERENCE_TIME KaraokeTicks(double centiseconds)
+{
+    return fabs(centiseconds) <= INT_MAX / 10.0 ? llround(centiseconds * 100000) : 0;
+}
+
 void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, const FwSTSStyle& style,
     const SharedPtrConstModStyleState& mod_style)
 {
     if(!sub) return;
     const bool mod = IsVsFilterModMode();
     auto append = [&](const CStringW& text) {
-        sub->m_words.AddTail(std::make_shared<CText>(style, text, m_ktype, m_kstart, m_kend,
+        sub->m_words.AddTail(std::make_shared<CText>(style, text, m_ktype, m_kstart, KaraokeEndMs(),
             m_target_scale_x, m_target_scale_y, m_text_renderer_mode, mod_style,
             sub->m_scalex, sub->m_scaley, mod));
-        m_kstart = m_kend;
+        m_kstart = KaraokeEndMs();
     };
     str.Replace(L"\\N", L"\n");
     str.Replace(L"\\n", (sub->m_wrapStyle < 2 || sub->m_wrapStyle == 3) ? L" " : L"\n");
@@ -2693,17 +2734,17 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
         w->m_mod_style = mod_style;
         w->m_ktype = m_ktype;
         w->m_kstart = m_kstart;
-        w->m_kend = m_kend;
+        w->m_kend = KaraokeEndMs();
         sub->m_words.AddTail(w);
     }
     else
     {
         std::rotate(recent.begin(), recent.end() - 1, recent.end());
-        recent.front() = std::make_shared<CPolygon>(style, str, m_ktype, m_kstart, m_kend, sx, sy,
+        recent.front() = std::make_shared<CPolygon>(style, str, m_ktype, m_kstart, KaraokeEndMs(), sx, sy,
             m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y, false, mod_style, IsVsFilterModMode());
         sub->m_words.AddTail(recent.front());
     }
-    m_kstart = m_kend;
+    m_kstart = KaraokeEndMs();
 }
 
 bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& str )
@@ -2760,9 +2801,14 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
             }
             j += pc-str_start;
             str_start = pc;
-            while( *pc && *pc != L')' )
-            {
-                pc++;
+            // A parenthesized modifier inside \t must not end the transform.
+            const bool transform = mod && cmd == L"t";
+            const bool image = mod && (cmd == L"1img" || cmd == L"2img" || cmd == L"3img" || cmd == L"4img");
+            int depth = 1;
+            while (*pc) {
+                if ((transform || image) && *pc == L'(') ++depth;
+                if (*pc == L')' && --depth == 0) break;
+                ++pc;
             }
             j += pc-str_start;
             if (pc-str_start>0)
@@ -2778,7 +2824,8 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                 param_start = SkipWhiteSpaceLeft(param_start, param_end);
 
                 CStringW::PCXSTR newstart = FindChar(param_start, param_end, L',');
-                CStringW::PCXSTR newend = FindChar(param_start, param_end, L'\\');
+                // A backslash in an image filename separates directories, not nested tags.
+                CStringW::PCXSTR newend = image ? param_end : FindChar(param_start, param_end, L'\\');
                 if(newstart < newend)
                 {
                     if(newstart > param_start)
@@ -2913,9 +2960,8 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
 
         params.SetCount(count);
         assTag.cmdType = cmd_type;
-        // Preserve the original conversion for each argument. In particular,
-        // three-argument transforms accept fractional times, four-argument
-        // transforms use decimal integers, and MOD scales are integers.
+        // MOD uses decimal integer milliseconds in both explicit forms of \t.
+        // Preserve the legacy three-argument conversion outside MOD.
         for (size_t k = 0; k < count; ++k) {
             auto& arg = params[k];
             const auto& text = arg.text;
@@ -2926,7 +2972,6 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                 break;
             case CMD_an: case CMD_a: case CMD_b: case CMD_fe: case CMD_i: case CMD_p:
             case CMD_pbo: case CMD_q: case CMD_s: case CMD_u: case CMD_fade: case CMD_fad:
-            case CMD_jitter:
                 arg.value = wcstol(text, NULL, 10);
                 break;
             case CMD_1vc: case CMD_2vc: case CMD_3vc: case CMD_4vc:
@@ -2941,14 +2986,16 @@ bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& st
                 if ((cmd_type == CMD_t && k + 1 == count) ||
                     ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count < 3 && k + 1 == count))
                     arg.value = 0; // Nested tags or a vector path.
-                else if ((cmd_type == CMD_t && count == 4 && k < 2) ||
+                else if ((cmd_type == CMD_t && (count == 4 || (mod && count == 3)) && k < 2) ||
                          ((cmd_type == CMD_clip || cmd_type == CMD_iclip) && count == 2) ||
-                         (cmd_type == CMD_be && mod) ||
+                         (cmd_type == CMD_jitter && k == 5) ||
                          (cmd_type == CMD_move && k >= 4) || (cmd_type == CMD_moves3 && k >= 6) ||
                          ((cmd_type == CMD_mover || cmd_type == CMD_moves4) && k >= 8))
                     arg.value = wcstol(text, NULL, 10);
                 else
                     arg.value = wcstod(text, NULL);
+                // wcstod accepts nonfinite literals. Treat them like other invalid numbers.
+                if (mod && !_finite(arg.value)) arg.value = 0;
                 break;
             }
         }
@@ -3166,11 +3213,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_be:
             {
-                // MOD parses the target as an integer, then rounds each
-                // interpolation before the next transform reads the style.
-                const double blur = CalcAnimation(value, style.fBlur, fAnimate);
-                style.fBlur = p.IsEmpty() ? org.fBlur :
-                    IsVsFilterModMode() ? static_cast<int>(blur + 0.5) : blur;
+                style.fBlur = p.IsEmpty() ? org.fBlur : CalcAnimation(value, style.fBlur, fAnimate);
                 break;
             }
         case CMD_b:
@@ -3291,9 +3334,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
         case CMD_frs:
             {
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                mod.font_orientation = !p.IsEmpty()
-                    ? CalcAnimation(value, mod.font_orientation, fAnimate)
-                    : 0;
+                m_fontOrientation = p.IsEmpty() ? 0 : CalcAnimation(value, m_fontOrientation, fAnimate);
+                mod.font_orientation = GdiOrientation(m_fontOrientation) / 10.0;
                 if (mod.font_orientation != 0) {
                     mod.feature_mask |= MOD_FEATURE_SYMBOL_ROTATION;
                 } else {
@@ -3404,17 +3446,16 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 if (params.GetCount() >= 4) {
                     ModStyleState& mod = EnsureWritableModStyleState(mod_style);
-                    mod.jitter.left = static_cast<int>(CalcAnimation(
-                        abs(static_cast<int>(params[0].value)) * MAX_SUB_PIXEL, mod.jitter.left, fAnimate));
-                    mod.jitter.right = static_cast<int>(CalcAnimation(
-                        abs(static_cast<int>(params[1].value)) * MAX_SUB_PIXEL, mod.jitter.right, fAnimate));
-                    mod.jitter.up = static_cast<int>(CalcAnimation(
-                        abs(static_cast<int>(params[2].value)) * MAX_SUB_PIXEL, mod.jitter.up, fAnimate));
-                    mod.jitter.down = static_cast<int>(CalcAnimation(
-                        abs(static_cast<int>(params[3].value)) * MAX_SUB_PIXEL, mod.jitter.down, fAnimate));
+                    auto offset = [&](size_t index, double current) {
+                        return CalcAnimation(fabs(params[index].value) * MAX_SUB_PIXEL, current, fAnimate);
+                    };
+                    mod.jitter.left = offset(0, mod.jitter.left);
+                    mod.jitter.right = offset(1, mod.jitter.right);
+                    mod.jitter.up = offset(2, mod.jitter.up);
+                    mod.jitter.down = offset(3, mod.jitter.down);
                     if (params.GetCount() >= 5) {
-                        mod.jitter.period_100ns = max(1, static_cast<int>(CalcAnimation(
-                            static_cast<int>(params[4].value) * 10000.0, mod.jitter.period_100ns, fAnimate)));
+                        mod.jitter.period_100ns = CalcAnimation(
+                            params[4].value * 10000.0, mod.jitter.period_100ns, fAnimate);
                     }
                     if (params.GetCount() >= 6) {
                         mod.jitter.seed = static_cast<int>(params[5].value);
@@ -3435,11 +3476,16 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 sub->m_karaoke = true;
                 sub->m_animatedOutput = true;
                 if (cmd_type == CMD_kt) {
-                    m_kstart = m_kend = p.IsEmpty() ? 0 : value * 10;
+                    m_kEndTicks = IsVsFilterModMode() ? KaraokeTicks(value) : static_cast<int>(value * 10) * 10000LL;
+                    m_kstart = KaraokeEndMs();
                 } else {
                     m_ktype = cmd_type == CMD_k ? 0 : cmd_type == CMD_ko ? 2 : 1;
-                    m_kstart = m_kend;
-                    m_kend += p.IsEmpty() ? 1000 : value * 10;
+                    m_kstart = KaraokeEndMs();
+                    const double duration = p.IsEmpty() ? 100 : value;
+                    if (IsVsFilterModMode())
+                        m_kEndTicks += KaraokeTicks(duration);
+                    else
+                        m_kEndTicks = static_cast<int>(m_kstart + duration * 10) * 10000LL;
                 }
                 break;
             }
@@ -3636,16 +3682,13 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 const double amplitude = value * MAX_SUB_PIXEL;
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndx) {
-                    // VSFilterMod's MOD_RANDOM fields are integers. Preserve
-                    // that truncation after animated tags so the random
-                    // sequence and resulting offsets use the same amplitude.
-                    mod.random_x = static_cast<int>(CalcAnimation(amplitude, mod.random_x, fAnimate));
+                    mod.random_x = CalcAnimation(amplitude, mod.random_x, fAnimate);
                 }
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndy) {
-                    mod.random_y = static_cast<int>(CalcAnimation(amplitude, mod.random_y, fAnimate));
+                    mod.random_y = CalcAnimation(amplitude, mod.random_y, fAnimate);
                 }
                 if (cmd_type == CMD_rnd || cmd_type == CMD_rndz) {
-                    mod.random_z = static_cast<int>(CalcAnimation(amplitude, mod.random_z, fAnimate));
+                    mod.random_z = CalcAnimation(amplitude, mod.random_z, fAnimate);
                 }
                 if (mod.random_x != 0 || mod.random_y != 0 || mod.random_z != 0) {
                     mod.feature_mask |= MOD_FEATURE_RANDOM;
@@ -3660,6 +3703,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 style = (!p.IsEmpty() && m_styles.Lookup(p, val) && val) ? *val : org;
                 NormalizeStyleSpacing(style);
                 mod_style.reset();
+                m_fontOrientation = 0;
                 break;
             }
         case CMD_shad:
@@ -3685,6 +3729,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             }
         case CMD_t: // \t([<t1>,<t2>,][<accel>,]<style modifiers>)
             {
+                const int outerStart = m_animStart, outerEnd = m_animEnd;
+                const double outerAccel = m_animAccel;
                 m_animStart = m_animEnd = 0;
                 m_animAccel = 1;
                 if(params.GetCount() == 2)
@@ -3731,6 +3777,11 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     }
                 }
                 ParseSSATag(sub, assTag.embeded, style, org, mod_style, true);
+                if (fAnimate && IsVsFilterModMode()) {
+                    m_animStart = outerStart;
+                    m_animEnd = outerEnd;
+                    m_animAccel = outerAccel;
+                }
                 sub->m_dynamicLayout = true;
                 sub->m_animatedOutput = true;
                 break;
@@ -3915,8 +3966,8 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     {
         sub->m_karaoke = true;
         m_ktype = 1;
-        m_kstart = m_kend;
-        m_kend += wcstol(params[0], NULL, 10);
+        m_kstart = KaraokeEndMs();
+        m_kEndTicks += wcstol(params[0], NULL, 10) * 10000LL; // HTML uses milliseconds.
     }
     else
         return(false);
@@ -3927,7 +3978,7 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
 {
     const int s = m_animStart;
     const int e = AnimationEnd();
-    if(fabs(dst-src) >= 0.0001 && fAnimate)
+    if (fAnimate && (IsVsFilterModMode() ? dst != src : fabs(dst - src) >= 0.0001))
     {
         if(m_time < s) dst = src;
         else if(s <= m_time && m_time < e)
@@ -4039,9 +4090,9 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     m_animStart             =
     m_animEnd               = 0;
     m_animAccel             = 1;
-    m_ktype                 = 
-    m_kstart                = 
-    m_kend                  = 0;
+    m_ktype = m_kstart = 0;
+    m_kEndTicks = 0;
+    m_fontOrientation = 0;
     m_nPolygon              = 0;
     m_polygonBaselineOffset = 0;
     ParseEffect(sub, m_entries.GetAt(entry).effect);
@@ -4098,6 +4149,9 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
             i++;
         }
         STSStyle tmp       = stss;
+        // Only the word style is quantized. Later transforms still see the fractional value.
+        if (IsVsFilterModMode())
+            tmp.fBlur = tmp.fBlur > 0 && tmp.fBlur < INT_MAX ? round(tmp.fBlur) : 0;
         tmp.fontSpacing   *=                 sub->m_scalex * 64;
         tmp.fontSize      *=                 sub->m_scaley * 64;
         tmp.outlineWidthX *= (m_fScaledBAS ? sub->m_scalex : 1) * MAX_SUB_PIXEL;
@@ -4105,7 +4159,8 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
         tmp.shadowDepthX  *= (m_fScaledBAS ? sub->m_scalex : 1) * MAX_SUB_PIXEL;
         tmp.shadowDepthY  *= (m_fScaledBAS ? sub->m_scaley : 1) * MAX_SUB_PIXEL;
         FwSTSStyle fw_tmp(tmp);
-        const SharedPtrConstModStyleState frozen_mod_style = FreezeModStyleState(mod_style);
+        const auto frozen_mod_style = FreezeModStyleState(
+            i == str.GetLength() ? std::move(mod_style) : mod_style);
         if(m_nPolygon)
         {
             ParsePolygon(sub, str.Left(i), fw_tmp, frozen_mod_style);
@@ -4534,7 +4589,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
             for (POSITION pos = s->m_words.GetHeadPosition(); pos; ) {
                 const auto& mod = s->m_words.GetNext(pos)->m_mod_style;
                 if (!mod || !(mod->feature_mask & MOD_FEATURE_JITTER)) continue;
-                const int period = mod->jitter.period_100ns;
+                const auto period = mod->jitter.Period();
                 if (rt < 0 || period < 10000 || period % 10000) {
                     m_active.until = t;
                     break;

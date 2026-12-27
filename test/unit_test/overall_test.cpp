@@ -347,17 +347,45 @@ TEST(OverallTest, ModSmallBlurPreservesGradientPaddingAndEdgeCoverage)
               RenderDrawing(pos + "\\blur0.33", path, 1, {}, "vsfilter_textsub"));
 }
 
-TEST(OverallTest, ModEdgeBlurParsesIntegerTargetsBeforeInterpolation)
+TEST(OverallTest, ModEdgeBlurRoundsOnlyTheFinalPassCount)
 {
     const string base = "\\pos(60,60)";
     const auto once = RenderModBox(base + "\\be1", 1);
     const auto twice = RenderModBox(base + "\\be2", 1);
     EXPECT_NE(once, twice);
-    EXPECT_EQ(once, RenderModBox(base + "\\be1.9", 1));
-    EXPECT_EQ(RenderModBox(base, 1), RenderModBox(base + "\\be0.5", 1));
+    EXPECT_EQ(RenderModBox(base, 1), RenderModBox(base + "\\be0.49", 1));
+    EXPECT_EQ(once, RenderModBox(base + "\\be0.5", 1));
+    EXPECT_EQ(twice, RenderModBox(base + "\\be1.5", 1));
+    EXPECT_EQ(twice, RenderModBox(base + "\\be1.9", 1));
     const string animated = base + "\\be0\\t(0,2000,\\be3.8)";
-    EXPECT_EQ(once, RenderModBox(animated, 0.8));
+    EXPECT_EQ(once, RenderModBox(animated, 0.78));
+    EXPECT_EQ(twice, RenderModBox(animated, 0.8));
     EXPECT_EQ(twice, RenderModBox(animated, 1.0));
+    EXPECT_EQ(once, RenderModBox(base + "\\be0.49\\t(0,1000,\\be0.53)", .5));
+}
+
+TEST(OverallTest, ModRandomRangesAreQuantizedAfterInterpolation)
+{
+    const string seed = "\\pos(60,60)\\rnds32";
+    const auto shape = RenderModBox(seed + "\\rnd1.1\\t(0,1000,\\rnd1.2)", .5);
+    EXPECT_EQ(RenderModBox(seed + "\\rnd1.125", .5), shape);
+    EXPECT_NE(RenderModBox(seed + "\\rnd1", .5), shape);
+    const string jitter = "\\pos(60,60)\\jitter(1.9,1.9,1.9,1.9,33.9,42)";
+    const auto initial = RenderModBox(jitter, 0);
+    EXPECT_EQ(initial, RenderModBox(jitter, .0338999));
+    EXPECT_NE(initial, RenderModBox(jitter, .0339));
+    EXPECT_EQ(initial, RenderModBox(jitter, .0338999, 160, 50, {.0339, .5}));
+    const string slow = "\\pos(60,60)\\jitter(10,10,10,10,300000,42)";
+    EXPECT_EQ(RenderModBox(slow, 0), RenderModBox(slow, .1));
+}
+
+TEST(OverallTest, ModNonfiniteOverridesUseTheInvalidNumberDefault)
+{
+    const string base = "\\pos(60,60)";
+    const auto plain = RenderModBox(base, 0);
+    EXPECT_EQ(plain, RenderModBox(base + "\\frznan", 0));
+    EXPECT_EQ(plain, RenderModBox(base + "\\fsvp-inf", 0));
+    EXPECT_EQ(plain, RenderModBox(base + "\\fsvp1e999", 0));
 }
 
 TEST(OverallTest, ModCurvesMoveWithCoincidentFirstTwoPoints)
