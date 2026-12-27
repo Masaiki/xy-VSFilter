@@ -441,6 +441,40 @@ TEST_F(BaseVideoFilterTest, CentersNv12AndCropsLumaAndChromaIndependently)
     }
 }
 
+TEST_F(BaseVideoFilterTest, PadsTheEntireNv12FrameWithAsymmetricBorders)
+{
+    CMediaType mt = MakeP010VideoType(0);
+    mt.subtype = MEDIASUBTYPE_NV12;
+    auto& bmi = reinterpret_cast<VIDEOINFOHEADER2*>(mt.Format())->bmiHeader;
+    bmi.biWidth = 16;
+    bmi.biHeight = 4;
+    bmi.biBitCount = 12;
+    bmi.biCompression = mt.subtype.Data1;
+    bmi.biSizeImage = 16 * 6;
+    mt.SetSampleSize(bmi.biSizeImage);
+    filter->outputSize = {22, 8};
+    ASSERT_NO_FATAL_FAILURE(ConnectInput(mt));
+
+    HRESULT hr = S_OK;
+    CBaseVideoInputAllocator allocator(&hr);
+    BYTE source[16 * 6];
+    memset(source, 0x55, sizeof(source));
+    CMediaSample sample(NAME("NV12"), &allocator, &hr, source, sizeof(source));
+    ASSERT_EQ(S_OK, hr);
+    BYTE scratch[22 * 12];
+    memset(scratch, 0xcc, sizeof(scratch));
+    BYTE* bits = nullptr;
+    ASSERT_EQ(S_OK, filter->PrepareVideoFrame(&sample, bmi, scratch, bits));
+    ASSERT_EQ(scratch, bits);
+    for (int y = 0; y < 12; ++y) {
+        const bool sourceRow = (y >= 2 && y < 6) || y == 9 || y == 10;
+        for (int x = 0; x < 22; ++x) {
+            const BYTE expected = sourceRow && x >= 2 && x < 18 ? 0x55 : y < 8 ? 0x10 : 0x80;
+            EXPECT_EQ(expected, bits[y * 22 + x]) << x << ',' << y;
+        }
+    }
+}
+
 TEST_F(VideoConnectionTest, RejectsTruncatedP010BeforeBorrowingSample)
 {
     const CMediaType mt = MakeP010VideoType(0);
@@ -681,6 +715,34 @@ TEST(HighDepthYuvTest, ArgbConversionKeepsEachMatrixAndRangeIndependent)
     EXPECT_EQ(0, pixels[5]);
     EXPECT_EQ(matrix, ColorConvTable::GetDefaultYUVType());
     EXPECT_EQ(range, ColorConvTable::GetDefaultRangeType());
+}
+
+TEST(HighDepthYuvTest, BitmapSubtitleConversionPreservesInverseAlpha)
+{
+    BYTE argb[] = {0, 0, 0, 128};
+    SubPicDesc src;
+    src.type = MSP_RGBA;
+    src.w = src.h = 1;
+    src.bpp = 32;
+    src.pitch = sizeof(argb);
+    src.bits = new BYTE[sizeof(argb)];
+    memcpy(src.bits, argb, sizeof(argb));
+    CMemSubPic bitmap(src, MSP_AYUV);
+    const CRect rect(0, 0, 1, 1);
+    CAtlList<CRect> dirty;
+    dirty.AddTail(rect);
+    ASSERT_EQ(S_OK, bitmap.UnlockEx(&dirty));
+    EXPECT_EQ(128, src.bits[3]);
+
+    WORD pixel[] = {0x8000, 0xeb00, 0x8000, 0xcafe};
+    SubPicDesc dst;
+    dst.type = MSP_Y416;
+    dst.w = dst.h = 1;
+    dst.pitch = sizeof(pixel);
+    dst.bits = reinterpret_cast<BYTE*>(pixel);
+    ASSERT_EQ(S_OK, bitmap.AlphaBlt(&rect, &rect, &dst));
+    EXPECT_EQ(0x7d80, pixel[1]);
+    EXPECT_EQ(0xcafe, pixel[3]);
 }
 
 TEST(HighDepthYuvTest, PreservesPackedAlphaAndBlendsAtNativePrecision)

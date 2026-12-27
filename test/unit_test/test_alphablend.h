@@ -4,6 +4,8 @@
 #include <array>
 #include <random>
 #include "MemSubPic.h"
+#include "SimpleSubpicImpl.h"
+#include "xy_bitmap.h"
 
 TEST(AlphaBlendTest, Transparent420OverlayPreservesZeroAndNonzeroSamples)
 {
@@ -196,6 +198,38 @@ TEST(AlphaBlendTest, Yuy2MatchesScalarAcrossPairsBlocksAndTails)
             }
             CMemSubPic::AlphaBlt_YUY2(w, 1, dst.data() + offset, 2 * width, src + offset, 4 * width);
             ASSERT_EQ(expected, dst) << "width " << w << ", offset " << offset;
+        }
+    }
+}
+
+TEST(AlphaBlendTest, ClipsAlignedYuy2BitmapToOddHeightInBothOrientations)
+{
+    const CRect video(0, 0, 2, 3);
+    const XySubRenderFrameConfig config(XY_CS_AUYV, video, video);
+    CComPtr<XySubRenderFrame> frame = new XySubRenderFrame(config, 1);
+    auto bitmap = std::make_shared<XyBitmap>(CRect(0, 2, 2, 4), XY_CS_AUYV);
+    for (int y = 0; y < 2; ++y) {
+        const DWORD pair[] = {0x0080eb80, 0x0080eb80};
+        memcpy(bitmap->plans[0] + y * bitmap->pitch, pair, sizeof(pair));
+    }
+    frame->AddBitmap(bitmap);
+    SimpleSubpic subpic(frame, MSP_YUY2);
+    for (int height : {3, -3}) {
+        std::array<BYTE, 20> data;
+        data.fill(0xcc);
+        SubPicDesc dst;
+        dst.type = MSP_YUY2;
+        dst.w = 2;
+        dst.h = height;
+        dst.bpp = 16;
+        dst.pitch = 4;
+        dst.bits = data.data() + 4;
+        ASSERT_EQ(S_OK, subpic.AlphaBlt(&dst));
+        const int row_start = height > 0 ? 12 : 4;
+        for (int i = 0; i < data.size(); ++i) {
+            BYTE expected = 0xcc;
+            if (i >= row_start && i < row_start + 4) expected = i % 2 ? 128 : 235;
+            EXPECT_EQ(expected, data[i]) << "height " << height << ", byte " << i;
         }
     }
 }
