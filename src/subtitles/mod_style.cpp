@@ -246,6 +246,11 @@ ModImageResource::ModImageResource(int width, int height, const BYTE* rgba,
     HashValue(m_hash, m_height);
     if (!m_pixels.empty()) {
         HashBytes(m_hash, &m_pixels[0], m_pixels.size());
+        // Classify once so outlines and shadows use the effective fill.
+        for (size_t i = 3; i < m_pixels.size() && (m_opaque || m_transparent); i += 4) {
+            m_opaque &= m_pixels[i] == 255;
+            m_transparent &= m_pixels[i] == 0;
+        }
     }
 }
 
@@ -446,6 +451,10 @@ void ModPaintLayerState::BeginGradient(DWORD color, BYTE transparency)
 
 bool ModPaintLayerState::HasUniformAlpha(BYTE solid_alpha, BYTE expected) const
 {
+    if (mode == MOD_PAINT_IMAGE && image) {
+        if (solid_alpha == 255 || image->IsTransparent()) return expected == 255;
+        return image->IsOpaque() && solid_alpha == expected;
+    }
     if (mode != MOD_PAINT_GRADIENT) return solid_alpha == expected;
     return alpha[0] == expected && alpha[1] == expected
         && alpha[2] == expected && alpha[3] == expected;
@@ -733,20 +742,11 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
             const int upper = pixel(image_x, next_y, channel);
             const int upper_left = pixel(previous_x, next_y, channel);
 
-            int value = current;
-            if (previous_x != image_x && next_y == image_y) {
-                value = (current * (8 - subpixel_x) + left * subpixel_x) >> 3;
-            } else if (previous_x == image_x && next_y != image_y) {
-                value = (current * subpixel_y + upper * (8 - subpixel_y)) >> 3;
-            } else if (previous_x != image_x && next_y != image_y) {
-                const int upper_row =
-                    (upper * (8 - subpixel_x) + upper_left * subpixel_x) >> 3;
-                const int current_row =
-                    (current * (8 - subpixel_x) + left * subpixel_x) >> 3;
-                value = (upper_row * subpixel_y
-                    + current_row * (8 - subpixel_y)) >> 3;
-            }
-            rgba[channel] = static_cast<BYTE>(value);
+            // At the boundary the clamped neighbour is the current pixel.
+            const int upper_row = (upper * (8 - subpixel_x) + upper_left * subpixel_x) >> 3;
+            const int current_row = (current * (8 - subpixel_x) + left * subpixel_x) >> 3;
+            rgba[channel] = static_cast<BYTE>((current_row * (8 - subpixel_y)
+                + upper_row * subpixel_y) >> 3);
         }
 
         const BYTE opacity = CombineOpacity(rgba[3], paint.image_opacity);

@@ -3097,6 +3097,8 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                       cmd_type == CMD_1img ? 0
                     : cmd_type == CMD_2img ? 1
                     : cmd_type == CMD_3img ? 2 : 3;
+                // Image selection is discrete. Only offsets interpolate.
+                if (fAnimate && m_time < m_animStart) break;
                 if (!params.IsEmpty() && !params[0].text.IsEmpty()) {
                     const SharedPtrConstModImageResource image =
                         m_mod_image_cache.Resolve(params[0].text, m_path, m_mod_resource_path);
