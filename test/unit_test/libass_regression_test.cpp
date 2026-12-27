@@ -874,6 +874,25 @@ protected:
     }
 };
 
+TEST_F(SubtitleFileTest, ReportsIncompleteDialogueAndClearsErrorOnRetry)
+{
+    const std::string valid =
+        "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+        "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello\n";
+    Write(valid + "Dialogue: 0,0:00:04.00,\n");
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    CString error;
+    EXPECT_FALSE(file.Open(path, DEFAULT_CHARSET, CString(), &error));
+    EXPECT_NE(-1, error.Find(L"line 5"));
+    EXPECT_TRUE(file.IsEmpty());
+
+    Write(valid);
+    ASSERT_TRUE(file.Open(path, DEFAULT_CHARSET, CString(), &error));
+    EXPECT_TRUE(error.IsEmpty());
+    EXPECT_FALSE(file.IsEmpty());
+}
+
 TEST_F(SubtitleFileTest, FrameBoundariesAndDefaultRateGaps)
 {
     int64_t ticks;

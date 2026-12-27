@@ -1617,12 +1617,14 @@ bool XySubFilter::Open(bool reload)
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
-            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), !reload) && pRTS->GetStreamCount() > 0)
+            CString error;
+            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), reload ? nullptr : &error) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
                 const CString style = path + _T(".style");
                 files.emplace(style, SubtitleFileWatcher::LastWrite(style));
             }
+            else if (!error.IsEmpty()) AfxMessageBox(error, MB_OK | MB_ICONERROR);
         }
 
         if (pSubStream) {
