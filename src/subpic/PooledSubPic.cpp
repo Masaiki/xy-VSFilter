@@ -56,7 +56,6 @@ bool STDMETHODCALLTYPE CPooledSubPicAllocator::InitPool( int capacity )
         temp = DoAlloc();
         if (!temp)
         {
-            ASSERT(0);
             XY_LOG_FATAL("Failed to allocate item");
             return(false);
         }
@@ -121,6 +120,10 @@ bool CPooledSubPicAllocator::AllocEx( bool fStatic, ISubPicEx** ppSubPic )
                 item->_pool = NULL;
                 item->Release();
                 item = DoAlloc();
+                if (!item) {
+                    --_capacity;
+                    return false;
+                }
                 item->AddRef();
             }
             _using.AddTail(item);
@@ -133,7 +136,6 @@ bool CPooledSubPicAllocator::AllocEx( bool fStatic, ISubPicEx** ppSubPic )
             CPooledSubPic *item = DoAlloc();
             if (!item)
             {
-                ASSERT(0);
                 XY_LOG_FATAL("Failed to allocate item");
                 return(false);
             }
@@ -216,33 +218,15 @@ CPooledSubPic* CPooledSubPicAllocator::DoAlloc()
     spd.type = _type;
     spd.w = _maxsize.cx;
     spd.h = _maxsize.cy;
-    //spd.bpp = 32;
-    spd.bpp = (_type == MSP_AYUV_PLANAR) ? 8 : 32;
-    spd.pitch = (spd.w*spd.bpp)>>3;
+    // Both layouts store four bytes per pixel across all planes.
+    if (spd.w <= 0 || spd.h <= 0 || spd.w > INT_MAX / 4 / spd.h) return nullptr;
+    spd.bpp = _type == MSP_AYUV_PLANAR ? 8 : 32;
+    spd.pitch = spd.w * (spd.bpp / 8);
+    spd.bits = static_cast<BYTE*>(xy_malloc(size_t(spd.w) * spd.h * 4));
+    if (!spd.bits) return nullptr;
 
-    //if(!(spd.bits = new BYTE[spd.pitch*spd.h]))
-    if(_type == MSP_AYUV_PLANAR)
-    {
-        spd.bits = reinterpret_cast<BYTE*>(xy_malloc(spd.pitch*spd.h*4));
-    }
-    else
-    {
-        spd.bits = reinterpret_cast<BYTE*>(xy_malloc(spd.pitch*spd.h));
-    }
-    if(!spd.bits)
-    {
-        ASSERT(0);
-        return(NULL);
-    }
-    CPooledSubPic* temp = NULL;
-    temp = DEBUG_NEW CPooledSubPic(spd, _alpha_blt_dst_type, this);
-    if(!temp)
-    {
-        xy_free(spd.bits);
-        ASSERT(0);
-        TRACE_ALLOCATOR("Failed to allocate memory.");
-        return(NULL);
-    }
+    auto* temp = new (std::nothrow) CPooledSubPic(spd, _alpha_blt_dst_type, this);
+    if (!temp) xy_free(spd.bits);
     return temp;
 }
 

@@ -80,12 +80,13 @@ bool ValidHighDepthLayout(const CMediaType& mt, LONG capacity = LONG_MAX)
     BITMAPINFOHEADER bmi;
     if(!ExtractBIH(&mt, &bmi)) return false;
     const int bytes = mt.subtype == MEDIASUBTYPE_Y416 ? 8 : 4;
-    if(bmi.biWidth <= 0 || bmi.biHeight <= 0 || bmi.biCompression != mt.subtype.Data1
+    const auto height = abs(LONGLONG(bmi.biHeight));
+    if(bmi.biWidth <= 0 || height == 0 || bmi.biCompression != mt.subtype.Data1
     || bmi.biBitCount != bytes * 8 || (IsPlanar422(mt.subtype) && (bmi.biWidth & 1))
-    || bmi.biWidth > capacity / bytes / bmi.biHeight)
+    || bmi.biWidth > capacity / bytes / height)
         return false;
 
-    return !bmi.biSizeImage || bmi.biSizeImage >= DWORD(bmi.biWidth * bmi.biHeight * bytes);
+    return !bmi.biSizeImage || bmi.biSizeImage >= DWORD(bmi.biWidth * height * bytes);
 }
 
 bool IsHighDepthYuv(const GUID& subtype)
@@ -387,20 +388,9 @@ HRESULT CBaseVideoFilter::UpdateColorInfo(IMediaSample* sample)
 
 HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 {
-	int w_org = m_w;
-	int h_org = m_h;
-
-	bool fForceReconnection = false;
-	if(w != m_w || h != m_h)
-	{
-		fForceReconnection = true;
-		m_w = w;
-		m_h = h;
-	}
-
 	HRESULT hr = S_OK;
 
-	if(fForceReconnection || m_w != m_wout || m_h != m_hout || m_arx != m_arxout || m_ary != m_aryout)
+	if(w != m_w || h != m_h || w != m_wout || h != m_hout || m_arx != m_arxout || m_ary != m_aryout)
 	{
 		if(GetCLSID(m_pOutput->GetConnected()) == CLSID_VideoRenderer)
 		{
@@ -420,17 +410,17 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 		if(mt.formattype == FORMAT_VideoInfo)
 		{
 			VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)mt.Format();
-			SetRect(&vih->rcSource, 0, 0, m_w, m_h);
-			SetRect(&vih->rcTarget, 0, 0, m_w, m_h);
+			SetRect(&vih->rcSource, 0, 0, w, h);
+			SetRect(&vih->rcTarget, 0, 0, w, h);
 			bmi = &vih->bmiHeader;
-			bmi->biXPelsPerMeter = m_w * m_ary;
-			bmi->biYPelsPerMeter = m_h * m_arx;
+			bmi->biXPelsPerMeter = w * m_ary;
+			bmi->biYPelsPerMeter = h * m_arx;
 		}
 		else if(mt.formattype == FORMAT_VideoInfo2)
 		{
 			VIDEOINFOHEADER2* vih = (VIDEOINFOHEADER2*)mt.Format();
-			SetRect(&vih->rcSource, 0, 0, m_w, m_h);
-			SetRect(&vih->rcTarget, 0, 0, m_w, m_h);
+			SetRect(&vih->rcSource, 0, 0, w, h);
+			SetRect(&vih->rcTarget, 0, 0, w, h);
 			bmi = &vih->bmiHeader;
 			vih->dwPictAspectRatioX = m_arx;
 			vih->dwPictAspectRatioY = m_ary;
@@ -442,9 +432,9 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
             }
 		}
 
-		bmi->biWidth = m_w;
-		bmi->biHeight = m_h;
-        const LONGLONG size = LONGLONG(m_w) * m_h * bmi->biBitCount / 8;
+		bmi->biWidth = w;
+		bmi->biHeight = h;
+        const LONGLONG size = LONGLONG(w) * h * bmi->biBitCount / 8;
         if(size <= 0 || size > LONG_MAX) return VFW_E_TYPE_NOT_ACCEPTED;
         bmi->biSizeImage = static_cast<DWORD>(size);
         mt.SetSampleSize(bmi->biSizeImage);
@@ -459,11 +449,7 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
         if(hr == S_OK)
             hr = m_pOutput->GetDeliveryBuffer(&sample, NULL, NULL, 0);
         if(hr != S_OK)
-        {
-            m_w = w_org;
-            m_h = h_org;
             return FAILED(hr) ? hr : VFW_E_TYPE_NOT_ACCEPTED;
-        }
 
         AM_MEDIA_TYPE* stride = nullptr;
         hr = sample->GetMediaType(&stride);
@@ -484,13 +470,15 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
         hr = m_pOutput->SetMediaType(&mt);
         if(FAILED(hr)) return hr;
 
-		m_wout = m_w;
-		m_hout = m_h;
+        m_w = w;
+        m_h = h;
+		m_wout = w;
+		m_hout = h;
 		m_arxout = m_arx;
 		m_aryout = m_ary;
 
 		// some renderers don't send this
-		NotifyEvent(EC_VIDEO_SIZE_CHANGED, MAKELPARAM(m_w, m_h), 0);
+		NotifyEvent(EC_VIDEO_SIZE_CHANGED, MAKELPARAM(w, h), 0);
 
 		return S_OK;
 	}
@@ -498,28 +486,32 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int w, int h)
 	return S_FALSE;
 }
 
-// Center one legacy plane, preserving the existing even horizontal alignment
-// and the DWORD padding pattern for each pixel format.
-static void CopyCenteredPlane(BYTE* dst, CSize out, const BYTE* src, CSize in, int bytes, DWORD black)
+// The black pattern repeats every four bytes, including the final partial word.
+static void FillBorder(BYTE* dst, int bytes, DWORD black)
+{
+    memsetd(dst, black, bytes);
+    if (bytes % 4) memcpy(dst + (bytes & ~3), &black, bytes % 4);
+}
+
+static void CopyCenteredPlane(BYTE* dst, CSize out, const BYTE* src, CSize in,
+                              int bytes, DWORD black, int left)
 {
     const int srcPitch = in.cx * bytes;
     const int dstPitch = out.cx * bytes;
-    const int margin = out.cx - in.cx;
-    const int left = (margin / 2) & ~1;
     const int leftBytes = left * bytes;
-    const int rightBytes = (left + (margin & 1)) * bytes;
+    const int rightBytes = dstPitch - srcPitch - leftBytes;
     const int top = (out.cy - in.cy) / 2;
     for(int y = 0; y < out.cy; ++y, dst += dstPitch)
     {
         const int srcY = y - top;
         if(srcY < 0 || srcY >= in.cy)
         {
-            memsetd(dst, black, leftBytes + srcPitch + rightBytes);
+            FillBorder(dst, dstPitch, black);
             continue;
         }
-        memsetd(dst, black, leftBytes);
+        FillBorder(dst, leftBytes, black);
         memcpy(dst + leftBytes, src + srcY * srcPitch, srcPitch);
-        memsetd(dst + leftBytes + srcPitch, black, rightBytes);
+        FillBorder(dst + leftBytes + srcPitch, rightBytes, black);
     }
 }
 
@@ -549,23 +541,24 @@ HRESULT CBaseVideoFilter::PrepareVideoFrame(IMediaSample* sample, const BITMAPIN
     const bool planar = type == MEDIASUBTYPE_YV12 || type == MEDIASUBTYPE_I420 || type == MEDIASUBTYPE_IYUV;
     const bool nv = type == MEDIASUBTYPE_NV12 || type == MEDIASUBTYPE_NV21;
     const bool p01x = type == MEDIASUBTYPE_P010 || type == MEDIASUBTYPE_P016;
+    const int left = ((out.cx - in.cx) / 2) & ~1;
     if(!planar && !nv && !p01x)
     {
-        CopyCenteredPlane(bits, out, src, in, input.biBitCount / 8, input.biCompression == '2YUY' ? 0x80108010 : 0);
+        CopyCenteredPlane(bits, out, src, in, input.biBitCount / 8, input.biCompression == '2YUY' ? 0x80108010 : 0, left);
         return S_OK;
     }
 
     // The chroma planes have half the luma height. Interleaved UV retains
     // the luma pitch, while separate U and V planes each have half the pitch.
     const int bytes = p01x ? 2 : 1;
-    CopyCenteredPlane(bits, out, src, in, bytes, p01x ? 0x10001000 : 0x10101010);
+    CopyCenteredPlane(bits, out, src, in, bytes, p01x ? 0x10001000 : 0x10101010, left);
     const CSize chromaIn(planar ? in.cx / 2 : in.cx, in.cy / 2);
     const CSize chromaOut(planar ? out.cx / 2 : out.cx, out.cy / 2);
     BYTE* dstUV = bits + out.cx * out.cy * bytes;
     const BYTE* srcUV = src + in.cx * in.cy * bytes;
     for(int plane = 0; plane < (planar ? 2 : 1); ++plane)
     {
-        CopyCenteredPlane(dstUV, chromaOut, srcUV, chromaIn, bytes, p01x ? 0x80008000 : 0x80808080);
+        CopyCenteredPlane(dstUV, chromaOut, srcUV, chromaIn, bytes, p01x ? 0x80008000 : 0x80808080, planar ? left / 2 : left);
         dstUV += chromaOut.cx * chromaOut.cy * bytes;
         srcUV += chromaIn.cx * chromaIn.cy * bytes;
     }
@@ -640,7 +633,7 @@ HRESULT CBaseVideoFilter::CopyBuffer(BYTE* pOut, BYTE* pIn, int w, int h, int pi
     {
         BITMAPINFOHEADER out;
         if(!ExtractBIH(&m_pOutput->CurrentMediaType(), &out)
-        || out.biCompression != subtype.Data1 || out.biWidth < w || out.biHeight != abs_h)
+        || out.biCompression != subtype.Data1 || out.biWidth < w || abs(LONGLONG(out.biHeight)) != abs_h)
             return VFW_E_TYPE_NOT_ACCEPTED;
         // P21x has two full-height planes. Flip each plane independently.
         const int planes = IsPlanar422(subtype) ? 2 : 1;
@@ -1170,7 +1163,7 @@ UINT CBaseVideoFilter::SelectOutputFormats(ColorSpaceId* order, UINT count)
 
     CComPtr<IEnumMediaTypes> types;
     if(SUCCEEDED(m_pInput->GetConnected()->EnumMediaTypes(&types))
-    && SUCCEEDED(types->Reset()))
+    && types && SUCCEEDED(types->Reset()))
     {
         AM_MEDIA_TYPE* mt = nullptr;
         ULONG fetched = 0;
@@ -1180,6 +1173,8 @@ UINT CBaseVideoFilter::SelectOutputFormats(ColorSpaceId* order, UINT count)
             DeleteMediaType(mt);
         }
     }
+
+    if (next == 1) record(input);
 
     UINT enabled = 0;
     for(UINT i = 0; i < count; ++i)

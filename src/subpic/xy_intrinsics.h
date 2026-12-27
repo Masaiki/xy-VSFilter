@@ -265,9 +265,10 @@ static inline void hleft_vmid_subsample_and_interlace_2_line_c(
     BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch, int last_src_id = 0)
 {
     using namespace SubPicBlend;
+    if (w < 2) return;
     int lastU = Vertical(u + last_src_id, pitch);
     int lastV = Vertical(v + last_src_id, pitch);
-    for (int x = 0; x < w; x += 2) {
+    for (int x = 0; x + 2 <= w; x += 2) {
         const int nextU = Vertical(u + x + 1, pitch);
         const int nextV = Vertical(v + x + 1, pitch);
         const int centerU = Vertical(u + x, pitch);
@@ -283,6 +284,7 @@ static inline void hleft_vmid_subsample_and_interlace_2_line_sse2(
     BYTE* dst, const BYTE* u, const BYTE* v, int w, int pitch)
 {
     using namespace SubPicBlend;
+    if (w < 2) return;
     const int end = w & ~15;
     if (end != w) {
         // Process the tail first, while its left neighbor is still available.

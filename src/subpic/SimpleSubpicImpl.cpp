@@ -14,7 +14,7 @@ SimpleSubpic::SimpleSubpic( IXySubRenderFrame*sub_render_frame, int alpha_blt_ds
     , m_sub_render_frame(sub_render_frame)
     , m_alpha_blt_dst_type(alpha_blt_dst_type)
 {
-    ConvertColorSpace();
+    m_conversion_result = ConvertColorSpace();
 }
 
 SimpleSubpic::~SimpleSubpic()
@@ -32,7 +32,9 @@ STDMETHODIMP SimpleSubpic::NonDelegatingQueryInterface( REFIID riid, void** ppv 
 
 STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
 {
-    ASSERT(target!=NULL);
+    if (!target) return E_POINTER;
+    if (FAILED(m_conversion_result)) return m_conversion_result;
+    HRESULT result = S_FALSE;
     HRESULT hr = S_FALSE;
     int colorSpace = 0;
     if(IsHighDepth422Or444(target->type))
@@ -41,6 +43,7 @@ STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
         if(FAILED(hr)) return hr;
         if(colorSpace != XY_CS_AYUV && colorSpace != XY_CS_ARGB) return E_INVALIDARG;
     }
+    const CRect targetRect(0, 0, target->w, abs(target->h));
     int count = m_bitmap.GetCount();
     for(int i=0;i<count;i++)
     {
@@ -51,104 +54,67 @@ STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
                 static_cast<const BYTE*>(bitmap.pixels), bitmap.pitch,
                 colorSpace == XY_CS_ARGB ? ColorConvTable::PreMulArgb2Ayuv : nullptr);
         }
-        else switch(target->type)
+        else
         {
-        case MSP_NV12:
-        case MSP_NV21:
-            hr = AlphaBltAnv12_Nv12(target, m_bitmap.GetAt(i));
-            break;
-        case MSP_P010:
-        case MSP_P016:
-            hr = AlphaBltAnv12_P010(target, m_bitmap.GetAt(i));
-            break;
-        default:
-            hr = AlphaBlt(target, m_bitmap.GetAt(i));
-            break;
+            Bitmap bitmap = m_bitmap.GetAt(i);
+            const CRect rect(bitmap.pos, bitmap.size);
+            const CRect clip = rect & targetRect;
+            if (clip.IsRectEmpty()) continue;
+
+            const CSize offset = clip.TopLeft() - rect.TopLeft();
+            bitmap.pos = clip.TopLeft();
+            bitmap.size = clip.Size();
+            const bool highDepth = target->type == MSP_P010 || target->type == MSP_P016;
+            const bool semiPlanar = highDepth || target->type == MSP_NV12 || target->type == MSP_NV21;
+            if (semiPlanar || target->type == MSP_YV12 || target->type == MSP_IYUV)
+            {
+                // Rendered 4:2:0 bitmaps start on the chroma grid.
+                ASSERT((offset.cx & 1) == 0 && (offset.cy & 1) == 0);
+                for (int plane = 0; plane < (semiPlanar ? 3 : 4); ++plane)
+                {
+                    const int row = semiPlanar && plane == 2 ? offset.cy / 2 : offset.cy;
+                    bitmap.extra.plans[plane] = static_cast<const BYTE*>(bitmap.extra.plans[plane])
+                        + row * bitmap.pitch + offset.cx;
+                }
+            }
+            else
+            {
+                ASSERT(target->type != MSP_YUY2 || (offset.cx & 1) == 0);
+                bitmap.pixels = static_cast<const BYTE*>(bitmap.pixels) + offset.cy * bitmap.pitch + 4 * offset.cx;
+            }
+            hr = semiPlanar ? AlphaBltAnv12(target, bitmap, highDepth) : AlphaBlt(target, bitmap);
         }
         
-        if (FAILED(hr))
-        {
-            return hr;
-        }
+        if (FAILED(hr)) return hr;
+        if (hr == S_OK) result = S_OK;
     }
 
-    return hr;
+    return result;
 }
 
-HRESULT SimpleSubpic::AlphaBltAnv12_P010( SubPicDesc* target, const Bitmap& src )
+HRESULT SimpleSubpic::AlphaBltAnv12(SubPicDesc* target, const Bitmap& src, bool highDepth)
 {
-    //fix me: check colorspace and log error
-    SubPicDesc dst = *target; // copy, because we might modify it
-
-    CRect rd(src.pos, src.size);
-    if(dst.h < 0)
+    const int height = abs(target->h);
+    const bool flipped = target->h < 0;
+    const int y = flipped ? height - 1 - src.pos.y : src.pos.y;
+    const int pitch = target->pitch;
+    const int step = flipped ? -pitch : pitch;
+    const int left = src.pos.x * (highDepth ? 2 : 1);
+    const int w = src.size.cx, h = src.size.cy;
+    BYTE* dstY = target->bits + pitch * y + left;
+    BYTE* dstUV = nullptr;
+    if (w >= 2 && h >= 2)
     {
-        dst.h = -dst.h;
-        rd.bottom = dst.h - rd.bottom;
-        rd.top = dst.h - rd.top;
+        const int uvY = flipped ? height / 2 - 1 - src.pos.y / 2 : src.pos.y / 2;
+        dstUV = target->bits + pitch * height + pitch * uvY + left;
     }
-
-    int w = src.size.cx, h = src.size.cy;
-    bool bottom_down = rd.top > rd.bottom;
-
-    BYTE* d = NULL;
-    BYTE* dUV = NULL;
-    if(!bottom_down)
-    {
-        d = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*rd.top + rd.left*2;
-        dUV = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*dst.h + dst.pitch*rd.top/2 + rd.left*2;
-    }
-    else
-    {
-        d = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*(rd.top-1) + rd.left*2;
-        dUV = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*dst.h + dst.pitch*(rd.top/2-1) + rd.left*2;
-        dst.pitch = -dst.pitch;
-    }
-    ASSERT(dst.pitchUV==0 || dst.pitchUV==abs(dst.pitch));
-
-    enum PLANS{A=0,Y,UV};
-    const BYTE* sa = reinterpret_cast<const BYTE*>(src.extra.plans[A]);
-    const BYTE* sy = reinterpret_cast<const BYTE*>(src.extra.plans[Y]);
-    const BYTE* s_uv = reinterpret_cast<const BYTE*>(src.extra.plans[UV]);
-    return CMemSubPic::AlphaBltAnv12_P010(sa, sy, s_uv, src.pitch, d, dUV, dst.pitch, w, h);
-}
-
-HRESULT SimpleSubpic::AlphaBltAnv12_Nv12( SubPicDesc* target, const Bitmap& src )
-{
-    //fix me: check colorspace and log error
-    SubPicDesc dst = *target; // copy, because we might modify it
-
-    CRect rd(src.pos, src.size);
-    if(dst.h < 0)
-    {
-        dst.h = -dst.h;
-        rd.bottom = dst.h - rd.bottom;
-        rd.top = dst.h - rd.top;
-    }
-
-    int w = src.size.cx, h = src.size.cy;
-    bool bottom_down = rd.top > rd.bottom;
-
-    BYTE* d = NULL;
-    BYTE* dUV = NULL;
-    if (!bottom_down)
-    {
-        d = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*rd.top + rd.left;
-        dUV = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*dst.h + dst.pitch*rd.top/2 + rd.left;
-    }
-    else
-    {
-        d = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*(rd.top-1) + rd.left;
-        dUV = reinterpret_cast<BYTE*>(dst.bits) + dst.pitch*dst.h + dst.pitch*(rd.top/2-1) + rd.left;
-        dst.pitch = -dst.pitch;
-    }
-    ASSERT(dst.pitchUV==0 || dst.pitchUV==abs(dst.pitch));
-
-    enum PLANS{A=0,Y,UV};
-    const BYTE* sa = reinterpret_cast<const BYTE*>(src.extra.plans[A]);
-    const BYTE* sy = reinterpret_cast<const BYTE*>(src.extra.plans[Y]);
-    const BYTE* s_uv = reinterpret_cast<const BYTE*>(src.extra.plans[UV]);
-    return CMemSubPic::AlphaBltAnv12_Nv12(sa, sy, s_uv, src.pitch, d, dUV, dst.pitch, w, h);
+    ASSERT(target->pitchUV == 0 || target->pitchUV == pitch);
+    using Blend = HRESULT (*)(const BYTE*, const BYTE*, const BYTE*, int, BYTE*, BYTE*, int, int, int);
+    const Blend blend = highDepth ? static_cast<Blend>(CMemSubPic::AlphaBltAnv12_P010)
+                                 : static_cast<Blend>(CMemSubPic::AlphaBltAnv12_Nv12);
+    return blend(static_cast<const BYTE*>(src.extra.plans[0]),
+        static_cast<const BYTE*>(src.extra.plans[1]), static_cast<const BYTE*>(src.extra.plans[2]),
+        src.pitch, dstY, dstUV, step, w, h);
 }
 
 HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
@@ -305,7 +271,11 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
     case MSP_IYUV:
         {
             //dst.pitch = abs(dst.pitch);
-            int h2 = h/2;
+            const BYTE* sa = static_cast<const BYTE*>(src.extra.plans[0]);
+            const BYTE* sy = static_cast<const BYTE*>(src.extra.plans[1]);
+            CMemSubPic::AlphaBltYv12Luma(d, dst.pitch, w, h, sy, sa, src.pitch);
+            const int h2 = h / 2;
+            if (w < 2 || h2 == 0) break;
             if(!dst.pitchUV)
             {
                 dst.pitchUV = abs(dst.pitch)/2;
@@ -313,7 +283,7 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
             if(!dst.bitsU || !dst.bitsV)
             {
                 dst.bitsU = reinterpret_cast<BYTE*>(dst.bits) + abs(dst.pitch)*dst.h;
-                dst.bitsV = dst.bitsU + dst.pitchUV*dst.h/2;
+                dst.bitsV = dst.bitsU + dst.pitchUV*(dst.h/2);
                 if(dst.type == MSP_YV12)
                 {
                     BYTE* p = dst.bitsU;
@@ -322,8 +292,8 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
                 }
             }
             BYTE* dd[2];
-            dd[0] = dst.bitsU + dst.pitchUV*rd.top/2 + rd.left/2;
-            dd[1] = dst.bitsV + dst.pitchUV*rd.top/2 + rd.left/2;
+            dd[0] = dst.bitsU + dst.pitchUV*(rd.top/2) + rd.left/2;
+            dd[1] = dst.bitsV + dst.pitchUV*(rd.top/2) + rd.left/2;
             if(rd.top > rd.bottom)
             {
                 dd[0] = dst.bitsU + dst.pitchUV*(rd.top/2-1) + rd.left/2;
@@ -331,12 +301,8 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
                 dst.pitchUV = -dst.pitchUV;
             }
 
-            enum PLANS{A=0,Y,U,V};
-            const BYTE* sa = reinterpret_cast<const BYTE*>(src.extra.plans[A]);
-            const BYTE* sy = reinterpret_cast<const BYTE*>(src.extra.plans[Y]);
-            const BYTE* su = reinterpret_cast<const BYTE*>(src.extra.plans[U]);
-            const BYTE* sv = reinterpret_cast<const BYTE*>(src.extra.plans[V]);
-            CMemSubPic::AlphaBltYv12Luma( d, dst.pitch, w, h, sy, sa, src.pitch );
+            const BYTE* su = static_cast<const BYTE*>(src.extra.plans[2]);
+            const BYTE* sv = static_cast<const BYTE*>(src.extra.plans[3]);
             CMemSubPic::AlphaBltYv12Chroma( dd[0], dst.pitchUV, w, h2, su, sa, src.pitch);
             CMemSubPic::AlphaBltYv12Chroma( dd[1], dst.pitchUV, w, h2, sv, sa, src.pitch);
         }
@@ -365,10 +331,9 @@ HRESULT SimpleSubpic::ConvertColorSpace()
     }
     m_bitmap.SetCount(count);
     m_buffers.SetCount(count);
+    for (int i = 0; i < count; ++i) m_buffers.GetAt(i) = nullptr;
     for (int i=0;i<count;i++)
     {
-        m_buffers.GetAt(i) = NULL;//safe
-
         Bitmap &bitmap = m_bitmap.GetAt(i);
         hr = m_sub_render_frame->GetBitmap(i, &bitmap.id, &bitmap.pos, &bitmap.size, &bitmap.pixels, &bitmap.pitch);
         if (FAILED(hr))
@@ -397,6 +362,7 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             ASSERT(xy_color_space==XY_CS_ARGB);
 
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
+            if (!dst) return E_OUTOFMEMORY;
             m_buffers.GetAt(i) = dst;
             bitmap.pixels = dst;
             for(; top < bottom ; top += bitmap.pitch, dst += bitmap.pitch)
@@ -416,6 +382,7 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             ASSERT(xy_color_space==XY_CS_ARGB);
             
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
+            if (!dst) return E_OUTOFMEMORY;
             m_buffers.GetAt(i) = dst;
             bitmap.pixels = dst;
             for(; top < bottom; top += bitmap.pitch, dst += bitmap.pitch)
@@ -435,13 +402,14 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             ASSERT(xy_color_space==XY_CS_AUYV);
 
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
+            if (!dst) return E_OUTOFMEMORY;
             m_buffers.GetAt(i) = dst;            
             memcpy(dst, bitmap.pixels, bitmap.pitch*h);
             bitmap.pixels = dst;
             for(BYTE* tempTop=dst; tempTop < dst+bitmap.pitch*h ; tempTop += bitmap.pitch)
             {
                 BYTE* s = tempTop;
-                BYTE* e = s + w*4;
+                BYTE* e = s + (w & ~1)*4;
                 BYTE last_v = s[0], last_u=s[2];
                 for(; s < e; s+=8) // AUYV AUYV -> AxYU AxYV
                 {
@@ -463,18 +431,20 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             || m_alpha_blt_dst_type == MSP_NV12 )
         {
             ASSERT(xy_color_space==XY_CS_AYUV_PLANAR);
-            SubsampleAndInterlace(i, &bitmap, true);
+            hr = SubsampleAndInterlace(i, &bitmap, true);
+            if (FAILED(hr)) return hr;
         }
         else if( m_alpha_blt_dst_type == MSP_NV21 )
         {
             ASSERT(xy_color_space==XY_CS_AYUV_PLANAR);
-            SubsampleAndInterlace(i, &bitmap, false);
+            hr = SubsampleAndInterlace(i, &bitmap, false);
+            if (FAILED(hr)) return hr;
         }
     }
     return S_OK;
 }
 
-void SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first )
+HRESULT SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first )
 {
     ASSERT(bitmap!=NULL);
     int w = bitmap->size.cx, h = bitmap->size.cy;
@@ -483,6 +453,7 @@ void SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first
     const BYTE* v_start = reinterpret_cast<const BYTE*>(bitmap->extra.plans[3]);
 
     BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap->pitch*h/2, bitmap->pos.x&15));
+    if (!dst) return E_OUTOFMEMORY;
     m_buffers.GetAt(index) = dst;
     bitmap->extra.plans[2] = dst;
 
@@ -494,4 +465,5 @@ void SimpleSubpic::SubsampleAndInterlace( int index, Bitmap*bitmap, bool u_first
     }
 
     CMemSubPic::SubsampleAndInterlace(dst, u_start, v_start, h, w, bitmap->pitch);
+    return S_OK;
 }

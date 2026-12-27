@@ -458,7 +458,7 @@ SubtitleYuv ReadSubtitle(const BYTE* pixel, ColorConvTable::PreMulArgbToAyuv con
     if(!convert)
         return {pixel[0], pixel[1], pixel[2], pixel[3]};
     DWORD ayuv = convert(pixel[3], pixel[2], pixel[1], pixel[0]);
-    return {BYTE(ayuv), BYTE(ayuv >> 8), BYTE(ayuv >> 16), pixel[3]};
+    return {BYTE(ayuv), BYTE(ayuv >> 8), BYTE(ayuv >> 16), BYTE(ayuv >> 24)};
 }
 
 WORD Blend16(WORD background, int color, int alpha)
@@ -1240,6 +1240,7 @@ HRESULT BlendSemiPlanar420(const BYTE* alpha, const BYTE* luma, const BYTE* uv, 
                            BYTE* dstY, BYTE* dstUV, int dstPitch, int w, int h)
 {
     BlendLuma<Sample>(dstY, dstPitch, w, h, luma, alpha, pitch);
+    if (w < 2 || h < 2) return S_OK;
     // UV has already been subsampled. Each pair shares one filtered alpha.
     for (int y = 0; y < h / 2; ++y, dstUV += dstPitch, uv += pitch, alpha += 2 * pitch) {
         auto* row = reinterpret_cast<Sample*>(dstUV);
@@ -1248,7 +1249,7 @@ HRESULT BlendSemiPlanar420(const BYTE* alpha, const BYTE* luma, const BYTE* uv, 
             const auto a = Chroma8(alpha, x, pitch);
             Mix16(row + x, Load16(uv + x), _mm_unpacklo_epi8(a, a));
         }
-        for (; x < w; x += 2) {
+        for (; x + 2 <= w; x += 2) {
             const BYTE a = Chroma(alpha, x, pitch);
             row[x] = Mix(row[x], uv[x], a);
             row[x + 1] = Mix(row[x + 1], uv[x + 1], a);
@@ -1275,7 +1276,7 @@ void CMemSubPic::AlphaBltYv12Chroma(BYTE* dst, int dstPitch, int w, int h,
             const auto mixed = MixBytes(_mm_loadl_epi64(p), Chroma8(src, x, pitch), Chroma8(alpha, x, pitch));
             _mm_storel_epi64(p, mixed);
         }
-        for (; x < w; x += 2)
+        for (; x + 2 <= w; x += 2)
             dst[x / 2] = Mix(dst[x / 2], Chroma(src, x, pitch), Chroma(alpha, x, pitch));
     }
 }
@@ -1294,7 +1295,7 @@ HRESULT CMemSubPic::AlphaBltAnv12_Nv12(const BYTE* alpha, const BYTE* luma, cons
 
 void CMemSubPic::SubsampleAndInterlace( BYTE* dst, const BYTE* u, const BYTE* v, int h, int w, int pitch )
 {
-    for (int i=0;i<h;i+=2)
+    for (int i = 0; i + 2 <= h; i += 2)
     {
         hleft_vmid_subsample_and_interlace_2_line_sse2(dst, u, v, w, pitch);
         u += 2*pitch;
@@ -1306,7 +1307,7 @@ void CMemSubPic::SubsampleAndInterlace( BYTE* dst, const BYTE* u, const BYTE* v,
 void CMemSubPic::AlphaBlt_YUY2(int w, int h, BYTE* dst, int dstPitch, PCUINT8 src, int srcPitch)
 {
     using namespace SubPicBlend;
-    if (w <= 0) return;
+    if (w < 2) return;
     for (int y = 0; y < h; ++y, src += srcPitch, dst += dstPitch) {
         const BYTE* s = src;
         BYTE* d = dst;
@@ -1332,7 +1333,7 @@ void CMemSubPic::AlphaBlt_YUY2(int w, int h, BYTE* dst, int dstPitch, PCUINT8 sr
             Mix16(d, yUV, _mm_or_si128(a, pair));
         }
         int lastAlpha = _mm_cvtsi128_si32(previous);
-        for (; x < w; x += 2, s += 8, d += 4) {
+        for (; x + 2 <= w; x += 2, s += 8, d += 4) {
             const BYTE alpha = static_cast<BYTE>((lastAlpha + 2 * s[3] + s[7]) >> 2);
             lastAlpha = s[7];
             d[0] = Mix(d[0], s[1], s[3]);
@@ -1409,14 +1410,16 @@ bool CMemSubPicAllocator::AllocEx(bool fStatic, ISubPicEx** ppSubPic)
     spd.w = m_maxsize.cx;
     spd.h = m_maxsize.cy;
     spd.bpp = 32;
-    spd.pitch = (spd.w*spd.bpp)>>3;
+    if (spd.w <= 0 || spd.h <= 0 || spd.w > INT_MAX / 4 / spd.h) return false;
+    spd.pitch = spd.w * 4;
     spd.type = m_type;
-    spd.bits = DEBUG_NEW BYTE[spd.pitch*spd.h];
+    spd.bits = new (std::nothrow) BYTE[size_t(spd.pitch) * spd.h];
     if(!spd.bits) {
         return false;
     }    
-    *ppSubPic = DEBUG_NEW CMemSubPic(spd, m_alpha_blt_dst_type);
+    *ppSubPic = new (std::nothrow) CMemSubPic(spd, m_alpha_blt_dst_type);
     if(!(*ppSubPic)) {
+        delete[] spd.bits;
         return false;
     }
     (*ppSubPic)->AddRef();
