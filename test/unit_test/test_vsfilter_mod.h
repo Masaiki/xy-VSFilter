@@ -302,6 +302,32 @@ TEST(VsFilterModTest, ModModeWithoutModTagsKeepsSidecarsEmpty)
     }
 }
 
+TEST(VsFilterModTest, ModClipPreservesExactEdgesAtOutputSize)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    renderer.m_dstScreenSize = CSize(854, 480);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"Unclipped", true, 0, 1000);
+    renderer.Add(L"{\\clip(427,0,854,480)}Right half", true, 1000, 2000);
+    renderer.Sort();
+    const CRect output(0, 0, 1920, 1080);
+    ASSERT_TRUE(renderer.Init(output, output, CSize(854, 480)));
+    CSubtitle2List subtitles;
+    ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &subtitles));
+    ASSERT_FALSE(subtitles.IsEmpty());
+    EXPECT_EQ(1920, subtitles.GetHead().clipRect.right);
+    EXPECT_EQ(1080, subtitles.GetHead().clipRect.bottom);
+
+    CSubtitle2List clipped;
+    ASSERT_EQ(S_OK, renderer.ParseScript(1000 * 10000i64, 25.0, &clipped));
+    ASSERT_FALSE(clipped.IsEmpty());
+    EXPECT_EQ(960, clipped.GetHead().clipRect.left);
+    EXPECT_EQ(1920, clipped.GetHead().clipRect.right);
+}
+
 TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
 {
     CCritSec lock;
