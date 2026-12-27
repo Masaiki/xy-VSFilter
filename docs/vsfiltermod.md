@@ -18,6 +18,10 @@ Both VSFilter modes use the same renderer for standard ASS, including
 Drawing precision (`\p1`, `\p2`, etc.) and opaque boxes no longer change
 the camera distance.
 
+MOD also accepts negative `Spacing` in styles. The default mode treats
+it as zero. Use an inline override such as `\fsp-4` to tighten spacing
+in both modes.
+
 Set both `LayoutResX` and `LayoutResY` in `[Script Info]` to keep the
 same perspective when resizing a video. Missing or invalid pairs use
 the original video size. Keep `PlayResX` and `PlayResY` for script

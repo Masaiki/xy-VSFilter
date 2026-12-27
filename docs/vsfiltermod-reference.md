@@ -5,7 +5,7 @@
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
 The x64 Release comparison below uses fork revision
-`9a5eb3e006793e845abbf94399bfdb19f0a9d0af`. Record the exact revisions
+`1837efae13e789c9bab901022ba8984508ef4d6b`. Record the exact revisions
 of both DLLs. Different builds can share a version number.
 
 ## What the compatibility switch controls
@@ -19,6 +19,15 @@ The switch selects the tag dialect, including alternate argument lists
 for `\pos` and `\org`. In xy mode, `\rnd20` resets to style `nd20`. In MOD
 mode it sets random displacement. Keep parsed tags separated by dialect
 even when other caches can share entries.
+
+Style `Spacing` below zero is a MOD extension. Default xy treats it as
+zero, including after a named `\r` reset. Both modes accept negative
+inline `\fsp`. For example, `\fsp-4` tightens text in either mode.
+
+Both modes and the fork match parentheses inside `\t`. With a starting
+scale of 100%, `\t(0,1000,\clip(0,0,640,360)\fscx200)` reaches 150%
+at 500 ms. libass 0.17.5 gives 200% there. Put the clip last for the
+same interpolation in all three renderers.
 
 ## Projection and layout
 
@@ -63,7 +72,7 @@ At 1920x1080 layout the `\fry50` example gives (0, 8, 367, 464) in both
 modes and the fork. libass gives (0, 0, 367, 480).
 
 For old xy screenshots, check thick outlines, overlapping translucent
-layers, negative spacing, fractional positions and karaoke timing. For
+layers, fractional positions and karaoke timing. For
 old MOD screenshots, check blurred edges and translucent fills. The
 rasterization checks below describe the shared rules.
 
@@ -188,6 +197,13 @@ as does the six-argument form of `\org`.
 - **Clipped gradients and images.** Multiply the shape coverage, clip
   coverage and paint opacity before rounding. Rounding the two masks first
   changes pixels where the path and clip both partially cover an edge.
+- **Thin outlines.** At 1:1 scale, `\bord0.01\shad3` casts the same
+  shadow as `\bord0\shad3`. When both outline radii round to zero the
+  shadow uses the body mask.
+- **Signed zero.** `Te{\fax-0}st` must match `Test`. A negative zero
+  cannot split the text into separate runs with independent blur.
+- **Clip edges.** With layout 1916x1916, a shape covering the canvas at
+  320x240 must still paint column 319 and row 239.
 - **Text scale.** For a measured width of 3120, a 115% scale gives 449
   eighth-pixels in either mode. Cache the unscaled measurements and
   multiply before dividing.
@@ -214,14 +230,14 @@ comparisons used `3531836`. The previous baseline was `d7e24cb`.
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach 9a5eb3e006793e845abbf94399bfdb19f0a9d0af
+git switch --detach 1837efae13e789c9bab901022ba8984508ef4d6b
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
 Use `bin/x64/VSFilter/Release (MOD)/VSFilterMod.dll` as the reference.
 From the xy-VSFilter root, run
 `python test/pixel_regression/regression.py generate` with Pillow installed.
-Use the 45 ASS files in `bin/pixel-regression/fixtures` and render from
+Use the 48 ASS files in `bin/pixel-regression/fixtures` and render from
 that directory so both DLLs can find `texture.png`.
 
 Select `vsfilter_textsub_mod` in xy-VSFilter and the default CSRI renderer
@@ -235,8 +251,8 @@ with byte 128, byte 0 or the repeating sequence 0 through 255. Start a
 fresh instance for each script, size and background. Request 0, 0.01,
 0.333, 0.5, 1, 1.999, 2, 0.5, 0.5, 0.333 and 0 seconds in that order.
 
-On x64 Release, all 2,970 synthetic frames matched byte for byte. Of
-these, 2,664 changed the background. The sample includes repeated requests
+On x64 Release, all 3,168 synthetic frames matched byte for byte. Of
+these, 2,844 changed the background. The sample includes repeated requests
 and backward seeks.
 
 For the 34 ASS files under `test/`, use `event_times` from the same Python
@@ -245,9 +261,10 @@ first three requests at the end. At 640x360, all 874 timestamps matched
 on each background (2,622 frames total).
 
 Repeat the synthetic comparison with `LayoutResX` and `LayoutResY` inserted
-after `[Script Info]`, first at 320x240 and then at 853x480. All 5,940
-additional frames matched. Repeat the 34-file comparison with 854x480
-layout, preserving each file's encoding. All 2,622 frames matched.
+after `[Script Info]`, replacing any existing pair. Use 320x240 and then
+853x480. All 6,336 additional frames matched. Repeat the 34-file
+comparison with 854x480 layout, preserving each file's encoding. All
+2,622 frames matched.
 
 For an independent check, switch the second renderer to `vsfilter_textsub`
 and use gray 128. All 874 frames matched between modes on the original
