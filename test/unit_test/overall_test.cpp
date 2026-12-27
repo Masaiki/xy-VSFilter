@@ -282,9 +282,13 @@ TEST(OverallTest, ModSplineUsesTheNextSegmentsStartAsItsEndpoint)
 TEST(OverallTest, ModClippedGradientRoundsCoverageOnce)
 {
     // Both the path and the vector clip partially cover the same edge pixels.
-    const auto pixels = RenderDrawing("\\pos(100,100)\\clip(m 95 95 l 235 170 105 175)"
-        "\\1vc(FF,FF,FF,FF)\\1a&H60&", "m 0 0 l 150 60 0 90", 1, {}, "vsfilter_textsub_mod");
-    EXPECT_EQ(187, pixels[(106 * 640 + 115) * 4 + 2]);
+    auto render = [](const string& color) {
+        return RenderDrawing("\\pos(100,100)\\clip(m 95 95 l 235 170 105 175)\\1a&H60&" + color,
+            "m 0 0 l 150 60 0 90", 1, {}, "vsfilter_textsub_mod");
+    };
+    const auto pixels = render("\\1vc(FF,FF,FF,FF)");
+    EXPECT_EQ(render("\\1c&HFF&"), pixels);
+    EXPECT_EQ(188, pixels[(106 * 640 + 115) * 4 + 2]);
     EXPECT_EQ(129, pixels[(107 * 640 + 119) * 4 + 2]);
 }
 
@@ -448,6 +452,22 @@ TEST(OverallTest, ModNonfiniteOverridesUseTheInvalidNumberDefault)
     EXPECT_EQ(plain, RenderModBox(base + "\\fsvp1e999", 0));
 }
 
+TEST(OverallTest, ModEquivalentOverridesKeepOneGradientAcrossWords)
+{
+    auto draw = [](const string& overrides) {
+        return RenderDrawing("\\p0\\pos(20,60)\\1vc(FF,FF00,FF0000,0)\\rnd1.1\\fsvp1"
+                             "\\jitter(1,1,1,1,33.9,42)", "AAA" + overrides + "BBB",
+                             .1, {}, "vsfilter_textsub_mod");
+    };
+    const auto whole = draw("");
+    EXPECT_EQ(whole, draw("{\\1vc(FF,FF00,FF0000,0)}"));
+    EXPECT_NE(whole, draw("{\\1vc(FF0000,0,0,0)}"));
+    EXPECT_EQ(whole, draw("{\\rnd1.11}"));
+    EXPECT_EQ(whole, draw("{\\fsvp1.1}"));
+    EXPECT_EQ(whole, draw("{\\jitter(1.01,1,1,1,33.9,42)}"));
+    EXPECT_NE(whole, draw("{\\rnd1.125}"));
+}
+
 TEST(OverallTest, ModCurvesMoveWithCoincidentFirstTwoPoints)
 {
     const string quadratic = "\\moves3(40,100,40,100,240,100,0,1000)";
@@ -575,11 +595,68 @@ TEST(OverallTest, ModGradientSolidOverridesPreserveColorAndOpacity)
     EXPECT_EQ(RenderModBox(gradient, 0, 24, 20), RenderModBox(animated, 0, 24, 20));
     const auto end = RenderModBox(animated, 1.5, 24, 20);
     const auto* pixel = &end[(130 * 640 + 130) * 4];
-    EXPECT_EQ(1, pixel[0]);
-    EXPECT_EQ(1, pixel[1]);
+    EXPECT_EQ(0, pixel[0]);
+    EXPECT_EQ(0, pixel[1]);
     EXPECT_EQ(255, pixel[2]);
+    EXPECT_EQ(red, end);
     EXPECT_EQ(RenderModBox(gradient + "\\t(0,1000,\\1vc(FF,FF,FF,FF))", 0.5, 24, 20),
               RenderModBox(animated, 0.5, 24, 20));
+}
+
+TEST(OverallTest, ModConstantGradientsMatchSolidLayers)
+{
+    const string pos = "\\pos(120,120)";
+    for (const string alpha : {"00", "01", "7F", "80", "FE", "FF"}) {
+        const string solid = "\\1c&H8040FE&\\1a&H" + alpha + "&";
+        const string gradient = "\\1vc(8040FE,8040FE,8040FE,8040FE)\\1va(" +
+            alpha + "," + alpha + "," + alpha + "," + alpha + ")";
+        for (const auto* effect : {"", "\\fad(1000,0)", "\\bord2\\shad3\\blur1"}) {
+            SCOPED_TRACE(alpha + effect);
+            EXPECT_EQ(RenderModBox(pos + solid + effect, 0.5),
+                      RenderModBox(pos + gradient + effect, 0.5));
+        }
+    }
+
+    const string layers = pos + "\\bord3\\shad5\\3a&H20&\\4a&H60&\\fad(1000,0)";
+    EXPECT_EQ(RenderModBox(layers + "\\3c&HFF&\\4c&HFF00&", 0.5),
+              RenderModBox(layers + "\\3vc(FF,FF,FF,FF)\\4vc(FF00,FF00,FF00,FF00)", 0.5));
+    EXPECT_EQ(RenderModBox(pos + "\\shad2\\1a&HFF&", 1),
+              RenderModBox(pos + "\\shad2\\1va(FF,FF,FF,FF)", 1));
+    EXPECT_EQ(RenderModBox(layers + "\\alpha&H00&", 1),
+              RenderModBox(layers + "\\1va(FF,00,00,FF)\\alpha&H00&", 1));
+}
+
+TEST(OverallTest, ModReverseKaraokeSwapsPaintSourcesWithColors)
+{
+    const string base = "\\pos(300,180)\\kf200\\1a&H20&\\2a&H80&";
+    const string solid = "\\1c&HFF&\\2c&HFF00&";
+    for (double time : {0.0, 0.5, 1.75, 2.0}) {
+        const auto expected = RenderModBox(base + "\\frz180" + solid, time);
+        EXPECT_EQ(expected, RenderModBox(base + "\\frz-180" + solid, time));
+        EXPECT_EQ(expected, RenderModBox(base + "\\frz180\\1vc(FF,FF,FF,FF)\\2c&HFF00&", time));
+        EXPECT_EQ(expected, RenderModBox(base + "\\frz180\\1c&HFF&\\2vc(FF00,FF00,FF00,FF00)", time));
+    }
+}
+
+TEST(OverallTest, ModImageOffsetsTruncateAfterAnimation)
+{
+    // Embedded 3x3 RGBA texture with distinct rows, columns and partial alpha.
+    const string path = R"ass(m 0 0 l 60 0 60 30 0 30
+
+[Graphics]
+filename: art\a.png
+C6"/2QU+'AI!!!!.35B%5A!!!!-!!!!$#!9!!!"7+,7`!!!!)EF%162YH'0YT]$Q(QC\A2314A&R5LJ4
+Q*Q4)-[*<C$V(Q"E1"18,^>;IA!!!!"*25Z%LE*AAA
+)ass";
+    auto render = [&](const string& tags) {
+        return RenderDrawing("\\pos(100,100)" + tags, path, 0.25, {}, "vsfilter_textsub_mod");
+    };
+    const auto shifted = render("\\1img(art\\a.png,1,-1)");
+    EXPECT_NE(shifted, render("\\1img(art\\a.png,0,0)"));
+    EXPECT_EQ(shifted, render("\\1img(art\\a.png,-2,2)"));
+    EXPECT_EQ(shifted, render("\\1img(art\\a.png,0.9,-0.9)\\t(0,1000,\\1img(art\\a.png,1.9,-1.9))"));
+    EXPECT_EQ(shifted, render("\\1img(art\\a.png,0.9,-0.9)\\t(0,1000,\\1img(art\\a.png,1.1,-1.1))"
+                              "\\t(0,1000,\\1img(art\\a.png,1.5,-1.5))"));
 }
 
 TEST(OverallTest, ModBlendMatchesReferenceOnGray)

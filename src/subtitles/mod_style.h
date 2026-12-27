@@ -81,11 +81,12 @@ struct ModPaintLayerState
     BYTE alpha[4];
     SharedPtrConstModImageResource image;
     CStringW image_id;
-    int image_x_offset;
-    int image_y_offset;
+    double image_x_offset;
+    double image_y_offset;
 
     ModPaintLayerState();
-    void BeginGradient(DWORD color, BYTE opacity);
+    void BeginGradient(DWORD color, BYTE transparency);
+    bool HasUniformAlpha(BYTE solid_alpha, BYTE expected) const;
     bool operator==(const ModPaintLayerState& rhs) const;
 };
 
@@ -117,7 +118,6 @@ struct ModStyleState
     double distort_y[3];
     ModJitterState jitter;
     ModPaintLayerState paint[4];
-    bool body_gradient_alpha;
 
     ModStyleState();
     bool operator==(const ModStyleState& rhs) const;

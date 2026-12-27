@@ -156,7 +156,11 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
         CreateModPaintSource(gradient_state, 0, -1, solid_colors, 0, {});
 
     ASSERT_NE(nullptr, gradient.get());
-    EXPECT_EQ(0xfe7f7f7f, gradient->GetColor(0, 1, 1, 2, 2, 0, 0, 0));
+    EXPECT_EQ(0xff7f7f7f, gradient->GetColor(0, 1, 1, 2, 2, 0, 0, 0));
+    EXPECT_EQ(0xffff0000, gradient->GetColor(0, 0, 2, 2, 2, 0, 0, 0));
+    EXPECT_EQ(0xff00ff00, gradient->GetColor(0, 2, 2, 2, 2, 0, 0, 0));
+    EXPECT_EQ(0xff0000ff, gradient->GetColor(0, 0, 0, 2, 2, 0, 0, 0));
+    EXPECT_EQ(0xffffffff, gradient->GetColor(0, 2, 0, 2, 2, 0, 0, 0));
 
     const BYTE rgba[] = {17, 34, 51, 128};
     ModStyleState image_state;
@@ -170,6 +174,11 @@ TEST(VsFilterModTest, CreatesSeparateGradientAndImagePaintSources)
     ASSERT_NE(nullptr, image.get());
     EXPECT_NE(gradient->GetHash(), image->GetHash());
     EXPECT_EQ(0x40112233, image->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
+    const DWORD slightlyFainter[2] = {0x7f112233, 0};
+    const auto rounded = CreateModPaintSource(image_state, 0, -1, slightlyFainter, 0, {});
+    ASSERT_TRUE(rounded);
+    // 128 * 127 / 255 rounds to 64, just like the equivalent gradient.
+    EXPECT_EQ(0x40112233, rounded->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
 
     ModStyleState changed_gradient_state(gradient_state);
     changed_gradient_state.paint[0].colors[3] ^= 0x00010101;
@@ -1301,7 +1310,7 @@ C6"/2QU+'AI!!!!.35B%5A!!!!A!!!!)#!9!!!$%$\[,!!!"%UF%162Y!1%)!@@_!!!"!OA!!1,I!!%#
 [V4+ Styles]
 Style: Default,Arial,25,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1
 [Events]
-Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello
+Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\1img(swatch.png,6,-4)\t(0,1000,\1img(swatch.png))}Hello
 )ass";
     CCritSec lock;
     CRenderedTextSubtitle renderer(&lock);
@@ -1314,6 +1323,19 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello
     ASSERT_NE(nullptr, image.get());
     ASSERT_EQ(256u, image->GetByteCount());
     EXPECT_EQ(232, image->GetPixels()[255]);
+
+    // Omitting both offsets targets the texture origin, even in a transform.
+    const CRect rect(0, 0, 640, 360);
+    ASSERT_TRUE(renderer.Init(rect, rect, rect.Size()));
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000LL, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    const auto word = FindTextWord(lines.GetHead().s, 0);
+    ASSERT_TRUE(word && word->m_mod_style);
+    const auto& paint = word->m_mod_style->paint[0];
+    EXPECT_EQ(MOD_PAINT_IMAGE, paint.mode);
+    EXPECT_EQ(3, paint.image_x_offset);
+    EXPECT_EQ(-2, paint.image_y_offset);
 }
 
 TEST(VsFilterModTest, FirstValidOriginAndMovementWinAcrossDialects)

@@ -1714,6 +1714,12 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             hasOutline ? &outline_pm : NULL, 
             body_pm);
 
+        auto uniformAlpha = [&](int layer, BYTE expected) {
+            const BYTE solid = w->m_style.get().alpha[layer];
+            return w->m_mod_style ? w->m_mod_style->paint[layer].HasUniformAlpha(solid, expected)
+                                  : solid == expected;
+        };
+
         //shadow
         if(hasShadow)
         {
@@ -1734,7 +1740,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             if(w->m_style.get().borderStyle == 0)
             {
                 outputItem.shadow = DrawItem::CreateDrawItem(shadow_pm, clipRect, clipper, shadowPos.x, shadowPos.y, sw,
-                    w->m_ktype > 0 || w->m_style.get().alpha[0] < 0xff,
+                    w->m_ktype > 0 || !uniformAlpha(0, 0xff),
                     hasOutline, mod_paint);
             }
             else if(w->m_style.get().borderStyle == 1)
@@ -1756,13 +1762,10 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                 w->m_mod_style && HasVariableModPaint(*w->m_mod_style, 2)
                 ? CreateModPaintSource(*w->m_mod_style, 2, -1, mod_solid, alpha, config)
                 : SharedPtrConstModPaintSource();
-            const bool body_has_gradient_alpha =
-                w->m_mod_style && w->m_mod_style->body_gradient_alpha;
             if(w->m_style.get().borderStyle == 0)
             {
                 outputItem.outline = DrawItem::CreateDrawItem(outline_pm, clipRect, clipper, outlinePos.x, outlinePos.y, sw,
-                    !w->m_style.get().alpha[0] && !w->m_style.get().alpha[1]
-                        && !alpha && !body_has_gradient_alpha,
+                    !alpha && uniformAlpha(0, 0) && uniformAlpha(1, 0),
                     true, mod_paint);
             }
             else if(w->m_style.get().borderStyle == 1)
@@ -1782,6 +1785,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             COLORREF secondary = revcolor(w->m_style.get().colors[1]) | ((0xff-asecondary)<<24);
             DWORD sw[6] = {primary, 0, secondary};
             // karaoke
+            bool reverse = false;
             double t;
             if(w->m_ktype == 0 || w->m_ktype == 2)
             {
@@ -1794,8 +1798,10 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
                 {
                     t = 1.0 * (time - w->m_kstart) / (w->m_kend - w->m_kstart);
                     double angle = fmod(w->m_style.get().fontAngleZ, 360.0);
+                    if (w->m_mod_compatibility_mode && angle < 0) angle += 360;
                     if(angle > 90 && angle < 270)
                     {
+                        reverse = true;
                         t = 1-t;
                         COLORREF tmp = sw[0];
                         sw[0] = sw[2];
@@ -1825,7 +1831,7 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             sw[4] = config.TransColor(sw[4]);
             const DWORD solid[2] = {sw[0], sw[2]};
             const auto mod_paint = w->m_mod_style
-                ? CreateModPaintSource(*w->m_mod_style, 0, 1, solid, alpha, config)
+                ? CreateModPaintSource(*w->m_mod_style, reverse ? 1 : 0, reverse ? 0 : 1, solid, alpha, config)
                 : SharedPtrConstModPaintSource();
             outputItem.body = DrawItem::CreateDrawItem(body_pm, clipRect, clipper,
                     bodyPos.x, bodyPos.y, sw,
@@ -3008,7 +3014,7 @@ static int StableUntil(int now, int start, int end)
 // and per-word offsets still require the regular draw path.
 static bool HasSimplePolygonPaint(const ModStyleState* mod)
 {
-    return !mod || (mod->feature_mask == mod->PathFeatures() && !mod->body_gradient_alpha &&
+    return !mod || (mod->feature_mask == mod->PathFeatures() &&
         !HasVariableModPaint(*mod, 0, 1) && !HasVariableModPaint(*mod, 2));
 }
 
@@ -3106,12 +3112,9 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                     layer.mode = MOD_PAINT_IMAGE;
                     layer.image_id = params[0].text;
                     layer.image = image;
-                    if (params.GetCount() >= 3) {
-                        layer.image_x_offset = static_cast<int>(CalcAnimation(
-                            params[1].value, layer.image_x_offset, fAnimate));
-                        layer.image_y_offset = static_cast<int>(CalcAnimation(
-                            params[2].value, layer.image_y_offset, fAnimate));
-                    }
+                    const bool offsets = params.GetCount() >= 3;
+                    layer.image_x_offset = CalcAnimation(offsets ? params[1].value : 0, layer.image_x_offset, fAnimate);
+                    layer.image_y_offset = CalcAnimation(offsets ? params[2].value : 0, layer.image_y_offset, fAnimate);
                 }
                 break;
             }
@@ -3130,7 +3133,6 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 ModStyleState& mod = EnsureWritableModStyleState(mod_style);
                 ModPaintLayerState& layer = mod.paint[i];
                 layer.BeginGradient(style.colors[i], style.alpha[i]);
-                if (isAlpha && i < 2) mod.body_gradient_alpha = true;
                 for (int corner = 0; corner < 4; ++corner) {
                     const int value = static_cast<int>(params[corner].value);
                     if (isAlpha) {
