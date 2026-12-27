@@ -114,7 +114,7 @@ TEST(FontFallbackTest, PreservesOutlineWhenSelectedFontHasGlyph)
     EXPECT_GT(uniscribe_path.mPathPoints, 0);
 }
 
-TEST(FontFallbackTest, ModScalesRawWidthWithoutLosingHalfStep)
+TEST(FontFallbackTest, ScalesRawWidthWithoutLosingHalfStep)
 {
     CCritSec lock;
     CRenderedTextSubtitle renderer(&lock);
@@ -136,6 +136,7 @@ TEST(FontFallbackTest, ModScalesRawWidthWithoutLosingHalfStep)
         return text.m_width;
     };
     EXPECT_EQ(390, width(100, false));
+    EXPECT_EQ(449, width(115, false));
     EXPECT_EQ(449, width(115, true));
     EXPECT_EQ(780, width(200, true));
     EXPECT_EQ(390, width(100, false));

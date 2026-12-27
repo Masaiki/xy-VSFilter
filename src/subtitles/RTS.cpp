@@ -189,8 +189,8 @@ CWord::CWord( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_target_scale_x(target_scale_x), m_target_scale_y(target_scale_y)
-    , m_is_opaque_box(false)
-    , m_mod_scale_x(mod_scale_x), m_mod_scale_y(mod_scale_y)
+    , m_mod_scale_x(mod_compatibility_mode ? mod_scale_x : 1.0)
+    , m_mod_scale_y(mod_compatibility_mode ? mod_scale_y : 1.0)
     , m_mod_compatibility_mode(mod_compatibility_mode)
     , m_round_to_whole_pixel_after_scale_to_target(round_to_whole_pixel_after_scale_to_target)
     //, m_pOpaqueBox(NULL)
@@ -216,7 +216,6 @@ CWord::CWord( const CWord& src):m_str(src.m_str)
     m_width                                      = src.m_width;
     m_ascent                                     = src.m_ascent;
     m_descent                                    = src.m_descent;
-    m_is_opaque_box                              = src.m_is_opaque_box;
     m_target_scale_x                             = src.m_target_scale_x;
     m_target_scale_y                             = src.m_target_scale_y;
     m_mod_scale_x                                = src.m_mod_scale_x;
@@ -438,8 +437,7 @@ bool CWord::DoPaint(const CPointCoor2& psub, const CPointCoor2& trans_org, Share
 
 bool CWord::NeedTransform(const STSStyle& style)
 {
-    // MOD also transforms identity paths to match its edge rounding.
-    if (m_mod_compatibility_mode) return true;
+    if (m_mod_style && m_mod_style->PathFeatures()) return true;
     return (fabs(style.fontScaleX - 100) > 0.000001) ||
            (fabs(style.fontScaleY - 100) > 0.000001) ||
            (fabs(style.fontAngleX) > 0.000001) ||
@@ -451,164 +449,12 @@ bool CWord::NeedTransform(const STSStyle& style)
            (fabs(m_target_scale_y-1.0) > 0.000001);
 }
 
-//void CWord::Transform(PathData* path_data, const CPointCoor2& org)
-//{
-//    //// CPUID from VDub
-//    //bool fSSE2 = !!(g_cpuid.m_flags & CCpuID::sse2);
-//
-//    //if(fSSE2) {	// SSE code
-//    //	Transform_SSE2(path_data, org);
-//    //} else		// C-code
-//          Transform_C(path_data, org);
-//}
-
-void CWord::Transform(PathData* path_data, const CPointCoor2 &org, const STSStyle& style)
-{
-    ASSERT(path_data);
-    if (m_mod_compatibility_mode) {
-        TransformMod(path_data, org, style);
-        return;
-    }
-
-    const double scalex = style.fontScaleX/100.0;
-    const double scaley = style.fontScaleY/100.0;
-
-    const double caz = cos((M_PI/180.0)*style.fontAngleZ);
-    const double saz = sin((M_PI/180.0)*style.fontAngleZ);
-    const double cax = cos((M_PI/180.0)*style.fontAngleX);
-    const double sax = sin((M_PI/180.0)*style.fontAngleX);
-    const double cay = cos((M_PI/180.0)*style.fontAngleY);
-    const double say = sin((M_PI/180.0)*style.fontAngleY);
-
-    double xxx[3][3];
-    /******************
-          targetScaleX            0    0
-     S0 =            0 targetScaleY    0
-                     0            0    1
-    /******************
-          20000     0    0
-     A0 =     0 20000    0
-              0     0    1
-    /******************
-          cay    0  say
-     A1 =   0    1    0
-          say    0 -cay
-    /******************
-            1    0    0
-     A2 =   0  cax  sax
-            0  sax -cax
-    /******************
-          caz  saz    0
-     A3 =-saz  caz    0
-            0    0    1
-    /******************
-          scalex            scalex*fontShiftX -org.x/targetScaleX
-     A4 = scaley*fontShiftY scaley            -org.y/targetScaleY
-          0                 0                  0
-    /******************
-              0     0      0
-     B0 =     0     0      0
-              0     0  20000
-    /******************
-     Formula:
-       (x,y,z)' = (S0*A0*A1*A2*A3*A4 + B0) * (x y 1)'
-       z = max(1000,z)
-       x = x/z + org.x
-       y = y/z + org.y
-    *******************/
-
-    //A3*A4
-    ASSERT(m_target_scale_x!=0 && m_target_scale_y!=0);
-    double tmp1 = -org.x/m_target_scale_x;
-    double tmp2 = -org.y/m_target_scale_y;
-
-    xxx[0][0] = caz*scalex + saz*scaley*style.fontShiftY;
-    xxx[0][1] = caz*scalex*style.fontShiftX + saz*scaley;
-    xxx[0][2] = caz*tmp1 + saz*tmp2;
-
-    xxx[1][0] = -saz*scalex + caz*scaley*style.fontShiftY;
-    xxx[1][1] = -saz*scalex*style.fontShiftX + caz*scaley;
-    xxx[1][2] = -saz*tmp1 + caz*tmp2;
-
-    xxx[2][0] = 
-    xxx[2][0] = 
-    xxx[2][0] = 0;
-    
-    //A2*A3*A4
-
-    xxx[2][0] = sax*xxx[1][0];
-    xxx[2][1] = sax*xxx[1][1];
-    xxx[2][2] = sax*xxx[1][2];
-
-    xxx[1][0] = cax*xxx[1][0];
-    xxx[1][1] = cax*xxx[1][1];
-    xxx[1][2] = cax*xxx[1][2];
-
-    //A1*A2*A3*A4
-
-    tmp1 = xxx[0][0];
-    tmp2 = xxx[0][1];
-    double tmp3 = xxx[0][2];
-    xxx[0][0] = cay*tmp1 + say*xxx[2][0];
-    xxx[0][1] = cay*tmp2 + say*xxx[2][1];
-    xxx[0][2] = cay*tmp3 + say*xxx[2][2];
-
-    xxx[2][0] = say*tmp1 - cay*xxx[2][0];
-    xxx[2][1] = say*tmp2 - cay*xxx[2][1];
-    xxx[2][2] = say*tmp3 - cay*xxx[2][2];
-
-    //S0*A0*A1*A2*A3*A4
-
-    tmp1 = 20000.0*m_target_scale_x;
-    xxx[0][0] *= tmp1;
-    xxx[0][1] *= tmp1;
-    xxx[0][2] *= tmp1;
-
-    tmp1 = 20000.0*m_target_scale_y;
-    xxx[1][0] *= tmp1;
-    xxx[1][1] *= tmp1;
-    xxx[1][2] *= tmp1;
-
-    //A0*A1*A2*A3*A4+B0
-
-    xxx[2][2] += 20000.0;
-
-    double scaled_org_x = org.x+0.5;
-    double scaled_org_y = org.y+0.5;
-
-    for (ptrdiff_t i = 0; i < path_data->mPathPoints; i++) {
-        double x, y, z, xx;
-
-        xx = path_data->mpPathPoints[i].x;
-        y = path_data->mpPathPoints[i].y;
-
-        z = xxx[2][0] * xx + xxx[2][1] * y + xxx[2][2];
-        x = xxx[0][0] * xx + xxx[0][1] * y + xxx[0][2];
-        y = xxx[1][0] * xx + xxx[1][1] * y + xxx[1][2];
-
-        z = z > 1000.0 ? z : 1000.0;
-
-        x = x / z;
-        y = y / z;
-
-        path_data->mpPathPoints[i].x = (long)(x + scaled_org_x);
-        path_data->mpPathPoints[i].y = (long)(y + scaled_org_y);
-        if (m_round_to_whole_pixel_after_scale_to_target && (m_target_scale_x!=1.0 || m_target_scale_y!=1.0))
-        {
-            path_data->mpPathPoints[i].x = (path_data->mpPathPoints[i].x + 32)&~63;
-            path_data->mpPathPoints[i].y = (path_data->mpPathPoints[i].y + 32)&~63;//fix me: readability
-        }
-    }
-}
-
-static constexpr double ModPi = 3.14159265358979323846;
-
-struct ModRotation
+struct Rotation
 {
     double cosine, sine;
 };
 
-static ModRotation ModRotationAt(double degrees)
+static Rotation RotationAt(double degrees)
 {
     // Reduce only the sampled angle. Animation endpoints can span many turns.
     if (degrees > 180.0 || degrees < -180.0) {
@@ -620,26 +466,26 @@ static ModRotation ModRotationAt(double degrees)
     if (degrees == 0) return {1.0, 0.0};
     if (fabs(degrees) == 90.0) return {0.0, degrees < 0 ? -1.0 : 1.0};
     if (fabs(degrees) == 180.0) return {-1.0, 0.0};
-    const double angle = degrees * (ModPi / 180.0);
+    const double angle = degrees * (M_PI / 180.0);
     return {cos(angle), sin(angle)};
 }
 
-void CWord::TransformMod(PathData* path_data, const CPointCoor2& org, const STSStyle& style)
+void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style)
 {
     ASSERT(path_data);
     static const ModStyleState empty_mod;
     const ModStyleState& mod = m_mod_style ? *m_mod_style : empty_mod;
 
     // Both the vectorized and scalar projection use the same float inputs.
-    const float scalex = static_cast<float>(m_is_opaque_box ? 1.0 : style.fontScaleX / 100.0);
-    const float scaley = static_cast<float>(m_is_opaque_box ? 1.0 : style.fontScaleY / 100.0);
-    const auto rotation_z = ModRotationAt(style.fontAngleZ);
+    const float scalex = static_cast<float>(style.fontScaleX / 100.0);
+    const float scaley = static_cast<float>(style.fontScaleY / 100.0);
+    const auto rotation_z = RotationAt(style.fontAngleZ);
     const float caz = static_cast<float>(rotation_z.cosine);
     const float saz = static_cast<float>(rotation_z.sine);
-    const auto rotation_x = ModRotationAt(style.fontAngleX);
+    const auto rotation_x = RotationAt(style.fontAngleX);
     const float cax = static_cast<float>(rotation_x.cosine);
     const float sax = static_cast<float>(rotation_x.sine);
-    const auto rotation_y = ModRotationAt(style.fontAngleY);
+    const auto rotation_y = RotationAt(style.fontAngleY);
     const float cay = static_cast<float>(rotation_y.cosine);
     const float say = static_cast<float>(rotation_y.sine);
 
@@ -872,6 +718,8 @@ bool CWord::CreateOpaqueBox()
 {
     if(m_pOpaqueBox) return(true);
     STSStyle style      = m_style.get();
+    // The box path is built from the scaled layout dimensions below.
+    style.fontScaleX = style.fontScaleY = 100;
     style.borderStyle   = 0;
     style.outlineWidthX = style.outlineWidthY = 0;
     style.colors[0]     = m_style.get().colors[2];
@@ -887,9 +735,6 @@ bool CWord::CreateOpaqueBox()
     m_pOpaqueBox.reset( DEBUG_NEW CPolygon(FwSTSStyle(style), str, 0, 0, 0, 1.0/MAX_SUB_PIXEL, 1.0/MAX_SUB_PIXEL, 0,
         m_target_scale_x, m_target_scale_y, false, m_mod_style,
         m_mod_compatibility_mode) );
-    if (m_pOpaqueBox) {
-        m_pOpaqueBox->m_is_opaque_box = true;
-    }
     return(!!m_pOpaqueBox);
 }
 
@@ -913,7 +758,6 @@ bool CWord::operator==( const CWord& rhs ) const
         m_target_scale_y  == rhs.m_target_scale_y &&
         m_mod_scale_x     == rhs.m_mod_scale_x     &&
         m_mod_scale_y     == rhs.m_mod_scale_y &&
-        m_is_opaque_box   == rhs.m_is_opaque_box &&
         m_mod_compatibility_mode == rhs.m_mod_compatibility_mode);
     //m_pOpaqueBox
 }
@@ -956,10 +800,9 @@ CText::CText( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
         text_info = text_info_cache->GetAt(pos);
         text_info_cache->UpdateCache( pos );
     }
-    // Cache unscaled GDI measurements. MOD multiplies before dividing, as
-    // for polygons. At 115% a width of 3120 otherwise rounds one eighth low.
-    const auto scale = [mod_compatibility_mode](int extent, double percent) {
-        return mod_compatibility_mode ? extent * percent / 100.0 : percent / 100.0 * extent;
+    // Multiply first so 3120 at 115% lands on the exact half-step.
+    const auto scale = [](int extent, double percent) {
+        return extent * percent / 100.0;
     };
     m_ascent = static_cast<int>(scale(text_info->m_ascent, style.get().fontScaleY));
     m_descent = static_cast<int>(scale(text_info->m_descent, style.get().fontScaleY));
@@ -1106,7 +949,7 @@ void CText::GetTextInfo(TextInfo *output, const FwSTSStyle& style, const CString
     output->m_descent = font.Get().m_descent;
     if (!font.IsSelected()) return;
 
-    const auto orientation = ModRotationAt(font_orientation);
+    const auto orientation = RotationAt(font_orientation);
     if(style.get().fontSpacing || (long)GetVersion() < 0)
     {
         bool bFirstPath = true;
@@ -1174,12 +1017,8 @@ bool CPolygon::Append(const SharedPtrCWord& w)
 bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret, double scale)
 {
     LPWSTR s = (LPWSTR)(LPCWSTR)str, e = s;
-    // MOD scales script coordinates before snapping to the 1/64-pixel grid.
-    const double value = wcstod(str, &e) * 64;
-    if (m_mod_compatibility_mode)
-        ret = _finite(value) ? static_cast<LONG>(value * scale) : 0;
-    else
-        ret = static_cast<LONG>(static_cast<LONG>(value) * scale);
+    const double value = wcstod(str, &e) * 64 * scale;
+    ret = _finite(value) ? static_cast<LONG>(value) : 0;
     str.Delete(0,e-s); 
     TRACE_PARSER(ret);//fix me: use a specific logger for it
     return(e > s);
@@ -1318,15 +1157,9 @@ bool CPolygon::ParseStr()
     int baseline = (int)(64 * m_scaley * m_baseline);
     m_descent    = baseline;
     m_ascent    -= baseline;
-    if (m_mod_compatibility_mode) {
-        m_width      = ((int)(m_style.get().fontScaleX * m_width / 100.0) + 4) >> 3;
-        m_ascent     = ((int)(m_style.get().fontScaleY * m_ascent / 100.0) + 4) >> 3;
-        m_descent    = ((int)(m_style.get().fontScaleY * m_descent / 100.0) + 4) >> 3;
-    } else {
-        m_width      = ((int)(m_style.get().fontScaleX/100 * m_width  ) + 4) >> 3;
-        m_ascent     = ((int)(m_style.get().fontScaleY/100 * m_ascent ) + 4) >> 3;
-        m_descent    = ((int)(m_style.get().fontScaleY/100 * m_descent) + 4) >> 3;
-    }
+    m_width   = (static_cast<int>(m_style.get().fontScaleX * m_width / 100.0) + 4) >> 3;
+    m_ascent  = (static_cast<int>(m_style.get().fontScaleY * m_ascent / 100.0) + 4) >> 3;
+    m_descent = (static_cast<int>(m_style.get().fontScaleY * m_descent / 100.0) + 4) >> 3;
     return(true);
 }
 
@@ -1669,28 +1502,13 @@ void CLine::PaintAll( CompositeDrawItemList* output, const CRectCoor2& clipRect,
             }
         }
 
-        double shadowPos_x = p.x + mod_offset.x + w->m_style.get().shadowDepthX;
-        double shadowPos_y = p.y + mod_offset.y - mod_vertical_spacing
-            + w->m_style.get().shadowDepthY + m_ascent - w->m_ascent;
-        outlinePos = CPoint(p.x + mod_offset.x,
-            p.y + mod_offset.y - mod_vertical_spacing + m_ascent - w->m_ascent);
+        outlinePos.x = w->m_target_scale_x * (p.x + mod_offset.x) + margin.x;
+        outlinePos.y = w->m_target_scale_y * (p.y + mod_offset.y - mod_vertical_spacing
+            + m_ascent - w->m_ascent) + margin.y;
         bodyPos = outlinePos;
-
-        if (w->m_mod_compatibility_mode) {
-            outlinePos.x = w->m_target_scale_x * outlinePos.x + margin.x;
-            outlinePos.y = w->m_target_scale_y * outlinePos.y + margin.y;
-            shadowPos.x = static_cast<int>(outlinePos.x)
-                + static_cast<int>(w->m_target_scale_x * w->m_style.get().shadowDepthX + 0.5);
-            shadowPos.y = static_cast<int>(outlinePos.y)
-                + static_cast<int>(w->m_target_scale_y * w->m_style.get().shadowDepthY + 0.5);
-        } else {
-            shadowPos.x = static_cast<int>(w->m_target_scale_x * shadowPos_x + 0.5) + margin.x;
-            shadowPos.y = static_cast<int>(w->m_target_scale_y * shadowPos_y + 0.5) + margin.y;
-            outlinePos.x = w->m_target_scale_x * outlinePos.x + margin.x;
-            outlinePos.y = w->m_target_scale_y * outlinePos.y + margin.y;
-        }
-        bodyPos.x     =                  w->m_target_scale_x * bodyPos.x          + margin.x;
-        bodyPos.y     =                  w->m_target_scale_y * bodyPos.y          + margin.y;
+        shadowPos = outlinePos + CPoint(
+            static_cast<int>(w->m_target_scale_x * w->m_style.get().shadowDepthX + 0.5),
+            static_cast<int>(w->m_target_scale_y * w->m_style.get().shadowDepthY + 0.5));
         org_coor2.x   =                  w->m_target_scale_x * org.x              + margin.x;//fix me: move it out of this loop
         org_coor2.y   =                  w->m_target_scale_y * org.y              + margin.y;
 
@@ -4458,7 +4276,7 @@ struct ModMotionSample
         const ModPoint a = Interpolate(p[0], p[1]);
         if (move.type == ModMotion::Linear) return a;
         if (move.type == ModMotion::Radial) {
-            const auto angle = ModRotationAt(Interpolate(move.angle[0], move.angle[1]));
+            const auto angle = RotationAt(Interpolate(move.angle[0], move.angle[1]));
             const double radius = Interpolate(move.radius[0], move.radius[1]);
             return {a.x + angle.cosine * radius, a.y - angle.sine * radius};
         }

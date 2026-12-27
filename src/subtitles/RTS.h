@@ -77,9 +77,6 @@ class CWord
     bool NeedTransform() { return NeedTransform(m_style.get()); }
     bool NeedTransform(const STSStyle& style);
     void Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
-    void TransformMod(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
-//  void Transform_C    (PathData* path_data, const CPointCoor2 &org );
-//  void Transform_SSE2 (PathData* path_data, const CPointCoor2 &org );
     bool CreateOpaqueBox();
 
 protected:
@@ -121,9 +118,6 @@ public:
     FwSTSStyle        m_style;
     SharedPtrConstModStyleState m_mod_style;
     SharedPtrCPolygon m_pOpaqueBox;
-    // VSFilterMod's border-style 3 helper is rendered as a separate word and
-    // deliberately bypasses the source word's \\fscx/\\fscy in Transform().
-    bool              m_is_opaque_box;
     int               m_ktype, m_kstart, m_kend;
     bool              m_startsSyllable = false;
     int               m_width, m_ascent, m_descent;

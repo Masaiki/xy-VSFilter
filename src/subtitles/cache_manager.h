@@ -77,11 +77,9 @@ public:
         if (m_mod_compatibility_mode) {
             m_mod_scale_x = word.m_mod_scale_x;
             m_mod_scale_y = word.m_mod_scale_y;
-            m_is_opaque_box = word.m_is_opaque_box;
         } else {
             m_mod_scale_x = 0;
             m_mod_scale_y = 0;
-            m_is_opaque_box = false;
         }
         m_str_id = word.m_str.GetId();
     }
@@ -95,7 +93,6 @@ public:
         ,m_mod_compatibility_mode(key.m_mod_compatibility_mode)
         ,m_mod_scale_x(key.m_mod_scale_x)
         ,m_mod_scale_y(key.m_mod_scale_y)
-        ,m_is_opaque_box(key.m_is_opaque_box)
         ,m_hash_value(key.m_hash_value){}
     bool operator==(const PathDataCacheKey& key)const
     {
@@ -108,7 +105,6 @@ public:
             && m_mod_compatibility_mode==key.m_mod_compatibility_mode
             && m_mod_scale_x==key.m_mod_scale_x
             && m_mod_scale_y==key.m_mod_scale_y
-            && m_is_opaque_box==key.m_is_opaque_box
             && ( m_style==key.m_style || CompareSTSStyle(m_style, key.m_style) );
     }
     bool operator==(const CWord& key)const
@@ -133,7 +129,6 @@ protected:
     SharedPtrConstModStyleState m_mod_geometry;
     bool m_mod_compatibility_mode;
     double m_mod_scale_x, m_mod_scale_y;
-    bool m_is_opaque_box;
 };
 
 class ScanLineData2CacheKey: public PathDataCacheKey

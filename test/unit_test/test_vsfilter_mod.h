@@ -364,11 +364,6 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     EXPECT_NE(base_key.GetHashValue(), scale_y_key.GetHashValue());
 
     word->m_mod_scale_y /= 2;
-    word->m_is_opaque_box = true;
-    PathDataCacheKey opaque_box_key(*word);
-    opaque_box_key.UpdateHashValue();
-    EXPECT_FALSE(base_key == opaque_box_key);
-    EXPECT_NE(base_key.GetHashValue(), opaque_box_key.GetHashValue());
 
     // Force a collision on both architectures, including the Win32 case.
     auto first = std::make_shared<ModStyleState>();

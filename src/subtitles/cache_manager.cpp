@@ -146,8 +146,6 @@ ULONG PathDataCacheKey::UpdateHashValue()
         m_hash_value += (m_hash_value<<5);
         m_hash_value += hash_value(m_mod_scale_y);
         m_hash_value += (m_hash_value<<5);
-        m_hash_value += m_is_opaque_box;
-        m_hash_value += (m_hash_value<<5);
     }
     m_hash_value += style.charSet;
     m_hash_value += (m_hash_value<<5);

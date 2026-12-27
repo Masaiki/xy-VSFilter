@@ -127,6 +127,22 @@ Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\pos(50,50)\t(0,2000,\bord5)}
         auto open = [&] { return csri_open_mem(renderer, script, sizeof(script) - 1, nullptr); };
         const auto cold = RenderSample(open());
         EXPECT_EQ(cold, RenderSample(open(), {1.25}));
+
+        // The BorderStyle 3 box must still cover the final glyph after scaling.
+        for (int scale : {80, 150}) {
+            string scaled(script);
+            scaled.replace(scaled.find("}Test"), 5, "\\fscx" + to_string(scale) + "}Moonlight");
+            const auto image = RenderSample(csri_open_mem(renderer, scaled.data(), scaled.size(), nullptr));
+            int inkRight = 0, boxRight = 0;
+            for (size_t i = 0; i < image.size(); i += 4) {
+                const int x = static_cast<int>(i / 4 % 640);
+                if (image[i] > 160) inkRight = max(inkRight, x);
+                if (image[i] == 0x30 && image[i + 2] == 0x10) boxRight = max(boxRight, x);
+            }
+            ASSERT_GT(inkRight, 50);
+            EXPECT_GT(boxRight, inkRight);
+            EXPECT_LT(boxRight - inkRight, 12);
+        }
     }
 }
 
