@@ -4,10 +4,34 @@
 
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
-The reference is the fork's x64 Release (MOD) build at
-[`d7e24cb`](https://github.com/Masaiki/VSFilterMod/commit/d7e24cb60534fc757f5089395b828bdb82347c0f).
-Check the Git revision in the About dialog because different builds can
-share a DLL version number.
+The Release (MOD) comparisons use fork commit
+`3189c7012c256ee77c58aa38b23beb79b96e5300`.
+[`d7e24cb`](https://github.com/Masaiki/VSFilterMod/commit/d7e24cb60534fc757f5089395b828bdb82347c0f)
+is the last comparison point **before** these changes. Record the revision
+and local changes on both sides. Different builds can share a DLL version.
+
+## Precision changes since d7e24cb
+
+The parser keeps continuous values through animation. Each operation uses
+the units of its output. The following checks use equal script and video
+sizes unless a scale is specified.
+
+| Operation | Expected result |
+| --- | --- |
+| Text | `\fs32.9` matches 32.9 in the style. At size 32, `\fs+1.9` gives 38.08. GDI measures and draws `\frs` in tenths of a degree. `\fsvp-1.9` moves by −1.875 before applying the baseline. |
+| Karaoke | `\k`, `\K`, `\kf` and `\ko` accumulate fractions of a centisecond in 100 ns ticks. `\kt` resets the clock. Whole milliseconds are taken from each cumulative boundary, so `\k1.25` twice gives 25 ms. |
+| Animation | Explicit times for `\t` are whole milliseconds. Acceleration may be fractional. Each nested transform restores the enclosing clock. Angles are interpolated before wrapping, so a 0° to 720° animation still makes two turns. |
+| Motion | Interpolate in script coordinates before snapping positions to eighth-pixels. A horizontal curve at Y=60 stays there. For an explicit equal, positive start and end time, motion changes just after that instant. |
+| Clips and drawings | Floor rectangular edges after scaling. X=20.5 at 4× gives 82. Vector coordinates snap to 1/64 pixel after scaling. `\pbo` accepts a fractional baseline. Mask translations truncate toward zero, so `\movevc(0,0,1.9,0,0,1000)` first moves at 527 ms. |
+| Random displacement | `\rnd` and `\jitter` use the interpolated amplitude in eighth-pixels. The jitter period is specified in milliseconds and rounded to 100 ns ticks. `33.9` gives 339,000 ticks. `\rnds` uses hexadecimal seeds and `\jitter` uses decimal seeds. |
+| Paint | Interpolate corner differences and combine opacity with a denominator of 255. Four equal corners match a solid, including during fades. White at `\1a&H80&` on gray 128 gives 192 in direct BGR32. This calculation precedes the final video blend. |
+| PNG offsets | Interpolate first, then truncate toward zero and wrap at the image dimensions. At 250 ms of a one-second transform from 0.9 to 1.9, the offset is 1.15 and samples pixel 1. Omitting both target offsets animates back to (0,0). |
+
+PNG alpha and layer opacity use the same nearest-integer product as gradient
+opacity and fade. For example, 128 × 127 / 255 gives 64. Repeating a gradient
+or changing a parameter without changing its sampled value keeps one
+continuous gradient across adjacent text. A different paint still starts a
+new run. Nonfinite numeric overrides use zero, like other invalid numbers.
 
 ## Changes from older fork builds
 
@@ -50,8 +74,9 @@ as does the six-argument form of `\org`.
   turns red. With `\clip(130,90,239,161)`, only green is visible at 0.25 s.
 - **Axis scale.** `\fscx0.9\fscy0.9` matches `\fsc0.9` on the same rectangle.
   Starting at 100%, `\t(0,2000,\fscx101.5\fscy101.5)` reaches 100.75% at 1 s.
-- **Edge blur.** `\be1.9` has the same effect as `\be1`. MOD parses the
-  integer target before rounding an interpolated value.
+- **Edge blur.** Round the final nonnegative pass count, with halves
+  rounded up. `\be0.49`, `\be0.5`, `\be1.5` and `\be1.9` give 0, 1, 2 and
+  2 passes. Starting from zero, `\t(0,2000,\be3.8)` gives 2 at 800 ms.
 - **Small Gaussian blur.** Any positive `\blur` expands the MOD raster.
   In the rectangle below, replace the karaoke and color tags with
   `\1vc(0,FFFFFF,0,FFFFFF)\blur0.1`. On gray (128,128,128), pixel (259,125)
@@ -85,9 +110,9 @@ as does the six-argument form of `\org`.
 - **Text scale.** For a measured width of 3120, a 115% scale gives 449
   eighth-pixels. The cache retains the unscaled measurements so each
   compatibility mode applies its own rounding order.
-- **B-splines.** Grouping the outer control points and summing endpoint
-  coefficients in pairs affects truncation at 1/64-pixel boundaries.
-  The scanline cache separates MOD and default xy results.
+- **B-splines.** Evaluate each endpoint directly from its three control
+  points as `(a + 4*b + c) / 6`. Adjacent segments now agree on the point
+  before truncation. The scanline cache separates MOD and classic xy.
 
 ```ass
 {\an7\bord0\shad0\p1\pos(100,100)\1c&HFF&\2c&HFF00&\kf200}m 0 0 l 160 0 160 50 0 50
@@ -99,14 +124,14 @@ The [CSRI tests](../test/unit_test/overall_test.cpp) cover rendering and
 playback order. The [font tests](../test/unit_test/test_font_fallback.h)
 check scaling across modes.
 
-To build the reference DLL, run these commands from a scratch directory
-in a Visual Studio 2022 Developer PowerShell with the v143 C++ tools,
-MFC/ATL and a Windows SDK installed.
+Run the following from a scratch directory in a Visual Studio 2022
+Developer PowerShell with v143, MFC/ATL and a Windows SDK installed.
+Use a separate checkout at `d7e24cb` for the historical baseline.
 
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach d7e24cb60534fc757f5089395b828bdb82347c0f
+git switch --detach 3189c7012c256ee77c58aa38b23beb79b96e5300
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
@@ -127,7 +152,7 @@ with byte 128, byte 0 or the repeating sequence 0 through 255. Start a
 fresh instance for each script, size and background. Request 0, 0.01,
 0.333, 0.5, 1, 1.999, 2, 0.5, 0.5, 0.333 and 0 seconds in that order.
 
-All 2,970 sampled frames matched byte for byte on the x64 Release test
-machine. The reference renderer changed the background in 2,660 of those
-frames. The sample includes repeated requests and backward seeks.
+In the paired Release builds, all 2,970 frames matched byte for byte
+on each of x64 and Win32. The reference changed the background in 2,664
+frames (2,660 at `d7e24cb`). The sample includes repeated requests and backward seeks.
 Other hosts, installed fonts and pixel formats require separate testing.

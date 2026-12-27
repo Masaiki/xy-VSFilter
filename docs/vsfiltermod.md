@@ -31,6 +31,15 @@ If a script compensated for the fork's behavior, check these settings.
   Both sweep across the same path, even with different outlines.
 - Inline `\fscx` and `\fscy` keep fractional percentages. To reproduce
   the old scale, remove the fractional part of the tag value.
+- Use an integer for a specific number of edge blur passes. `\be1.9`
+  now applies two passes. Use `\be1` to keep the old single pass.
+- Fractional karaoke times accumulate across syllables. Two consecutive
+  `\k1.25` tags now put the next syllable at 25 ms.
+- Remove manual corrections for a drifting horizontal line or a rotation
+  that ends a pixel away after a full turn. Multi-turn animations still
+  complete all their turns.
+- A single-color gradient now matches a solid fill with the same opacity.
+  Remove any extra color or alpha adjustment used to compensate for it.
 
 Rotated jitter now gives the same position on a seek as during playback.
 
@@ -64,7 +73,8 @@ The text starts at `(10,40)` and ends at `(240,40)`. The middle point
 ```
 
 Put `texture.png` beside the external ASS file. The last two arguments are
-horizontal and vertical image offsets. **Only PNG images are supported**,
+horizontal and vertical image offsets. Fractional offsets participate in
+animation and are truncated toward zero for sampling. **Only PNG images are supported**,
 including images embedded in the ASS `[Graphics]` section.
 
 If you see the wrong image, check for a duplicate name. For a relative path,
