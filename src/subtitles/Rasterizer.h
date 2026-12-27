@@ -167,7 +167,6 @@ public:
         mOverlayWidth=mOverlayHeight=mOverlayPitch=0;
         mBodyLeft=mBodyWidth=0;
         mVsFilterModGradientWidth=mVsFilterModGradientHeight=0;
-        mVsFilterModGradientOffsetX=mVsFilterModGradientOffsetY=0;
         mfWideOutlineEmpty = false;
     }
     ~Overlay()
@@ -183,7 +182,6 @@ public:
         mOverlayWidth=mOverlayHeight=mOverlayPitch=0;
         mBodyLeft=mBodyWidth=0;
         mVsFilterModGradientWidth=mVsFilterModGradientHeight=0;
-        mVsFilterModGradientOffsetX=mVsFilterModGradientOffsetY=0;
         mfWideOutlineEmpty = false;
     }
 
@@ -203,7 +201,6 @@ public:
     // Unpadded path bounds in eighth-pixels relative to the overlay.
     int mBodyLeft, mBodyWidth;
     int mVsFilterModGradientWidth, mVsFilterModGradientHeight;
-    int mVsFilterModGradientOffsetX, mVsFilterModGradientOffsetY;
 
     bool mfWideOutlineEmpty;//specially for blur
 };
@@ -225,34 +222,16 @@ class XyBitmap;
 class Rasterizer
 {
 private:
-    static bool ModBlur(const Overlay& input_overlay, float be_strength,
-        double gaussian_blur_strength, SharedPtrOverlay output_overlay);
-
     typedef unsigned char byte;
 
-public:
-    static const float GAUSSIAN_BLUR_THREHOLD;
 public:
 
     static bool Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
         SharedPtrOverlay overlay, bool vsfilter_mod_compatibility = false);
 
-    static bool IsItReallyBlur(float be_strength, double gaussian_blur_strength, bool mod = false);
-    static bool OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength, 
-        double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay);
-
-    static bool Blur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength, 
-        double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay);
+    static bool IsItReallyBlur(float be_strength, double gaussian_blur_strength);
     static bool Blur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength,
-        double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay,
-        bool vsfilter_mod_compatibility);
-
-    static bool BeBlur(const Overlay& input_overlay, float be_strength, float target_scale_x, float target_scale_y, 
-        SharedPtrOverlay output_overlay);
-
-    static bool GaussianBlur( const Overlay& input_overlay, double gaussian_blur_strength, 
-        double target_scale_x, double target_scale_y, 
-        SharedPtrOverlay output_overlay );
+        double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay);
 
     static CRect DrawSolid(XyBitmap& target, const Overlay& overlay, CRect clip,
                           CPoint p, DWORD color, bool body, bool border);

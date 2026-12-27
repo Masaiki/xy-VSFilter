@@ -78,6 +78,7 @@ class CWord
     bool NeedTransform(const STSStyle& style);
     void Transform(PathData* path_data, const CPointCoor2& org, const STSStyle& style);
     bool CreateOpaqueBox();
+    void ApplyBlur(SharedPtrOverlay& overlay, const STSStyle& style) const;
 
 protected:
     virtual bool CreatePath(PathData* path_data) = 0;
@@ -106,7 +107,6 @@ public:
     };
     SharedPtrOverlay RasterizePolygon(CPoint p, CPoint org, const STSStyle& style, PolygonBatch& batch,
         const SubpixelPositionControler& control);
-    void PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay);
     bool PaintFromScanLineData2    (const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key    , SharedPtrOverlay* overlay);
     bool PaintFromPathData         (const CPointCoor2& psub, const CPointCoor2& trans_org, const PathData& path_data, const OverlayKey& key, SharedPtrOverlay* overlay );
     bool PaintFromRawData          (const CPointCoor2& psub, const CPointCoor2& trans_org, const OverlayKey& key    , SharedPtrOverlay* overlay );

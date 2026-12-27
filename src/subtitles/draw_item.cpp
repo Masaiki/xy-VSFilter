@@ -117,11 +117,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     const int mod_gradient_height = overlay->mVsFilterModGradientHeight > 0
         ? overlay->mVsFilterModGradientHeight
         : overlay->mOverlayHeight;
-    const int mod_overlay_x = (draw_item.xsub
-        + overlay->mVsFilterModGradientOffsetX + 4) >> 3;
-    const int mod_overlay_y = (draw_item.ysub
-        + overlay->mVsFilterModGradientOffsetY + 4) >> 3;
-    const int mod_bottom = mod_overlay_y + mod_gradient_height;
+    const int mod_bottom = overlay_y + mod_gradient_height;
     // The output bitmap may cover only a dirty tile. VSFilterMod's gradient and
     // image coordinates are clipped by the subtitle clip, not by that transient
     // destination tile, so keep paint coordinates stable across partial draws.
@@ -148,7 +144,7 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
             if (!draw_item.fBody) shape -= overlay->mBody.get()[src + column];
             if (shape <= 0) continue;
 
-            const int paint_x = result.left - mod_overlay_x + column;
+            const int paint_x = xo + column;
             const int layer = single_layer || paint_x < switch_x ? 0 : 1;
             const DWORD color = draw_item.mod_paint_source->GetColor(
                 layer, paint_x, paint_y, mod_gradient_width, mod_gradient_height,

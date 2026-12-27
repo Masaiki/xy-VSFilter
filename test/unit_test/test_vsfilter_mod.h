@@ -757,22 +757,23 @@ TEST(VsFilterModTest, BlurRejectsIncompletePlanesAndRecovers)
     input.mOverlayHeight = 10;
     ASSERT_TRUE(input.AllocatePlanes());
     auto output = std::make_shared<Overlay>();
-    for (bool mod : {false, true}) {
-        auto blur = [&] { return Rasterizer::Blur(input, 1, 0, 1, 1, output, mod); };
+    auto blur = [&] { return Rasterizer::Blur(input, 1, 0, 1, 1, output); };
+    ASSERT_TRUE(blur());
+    for (auto* plane : {&input.mBody, &input.mBorder}) {
+        auto saved = *plane;
+        plane->reset();
+        EXPECT_FALSE(blur());
+        EXPECT_FALSE(output->mBody || output->mBorder);
+        *plane = saved;
         ASSERT_TRUE(blur());
-        for (auto* plane : {&input.mBody, &input.mBorder}) {
-            auto saved = *plane;
-            plane->reset();
-            EXPECT_FALSE(blur());
-            EXPECT_FALSE(output->mBody || output->mBorder);
-            *plane = saved;
-            ASSERT_TRUE(blur());
-            EXPECT_TRUE(output->mBody && output->mBorder);
-        }
+        EXPECT_TRUE(output->mBody && output->mBorder);
     }
+    EXPECT_FALSE(Rasterizer::Blur(input, static_cast<float>(INT_MAX), 0, 1, 1, output));
+    EXPECT_FALSE(output->mBody || output->mBorder);
+    EXPECT_TRUE(blur());
 }
 
-TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
+TEST(VsFilterModTest, GaussianUsesDefaultCoverageAndPreservesGuardRow)
 {
     Overlay input;
     input.mfWideOutlineEmpty = true;
@@ -780,27 +781,41 @@ TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
     input.mHeight = 74;
     input.mOverlayWidth = 11;
     input.mOverlayHeight = 12;
-    input.mOverlayPitch = 16;
-    input.mBody.reset(new BYTE[input.mOverlayPitch * input.mOverlayHeight](), std::default_delete<BYTE[]>());
+    input.mBodyLeft = 3;
+    input.mBodyWidth = 76;
+    input.mVsFilterModGradientWidth = 11;
+    input.mVsFilterModGradientHeight = 12;
+    ASSERT_TRUE(input.AllocatePlanes());
     input.mBody.get()[0] = 64;
-    // The second impulse straddles the eight-pixel vector boundary.
     input.mBody.get()[7 * input.mOverlayPitch + 7] = 64;
     auto output = std::make_shared<Overlay>();
-    ASSERT_TRUE(Rasterizer::Blur(input, 0, 1, 1, 1, output, true));
-    ASSERT_EQ(19, output->mOverlayWidth);
-    ASSERT_EQ(20, output->mOverlayHeight);
-    // At sigma 1 the integer weights are [62, 101, 62] / 225.
-    const BYTE expected[3][3] = {{4, 7, 4}, {7, 12, 7}, {4, 7, 4}};
+    ASSERT_TRUE(Rasterizer::Blur(input, 0, 1, 1, 1, output));
+    ASSERT_EQ(13, output->mOverlayWidth);
+    ASSERT_EQ(14, output->mOverlayHeight);
+    const BYTE expected[3][3] = {{5, 8, 5}, {8, 13, 8}, {5, 8, 5}};
     for (int y = 0; y < output->mOverlayHeight; ++y) {
         for (int x = 0; x < output->mOverlayPitch; ++x) {
             int value = 0;
-            for (int start : {3, 10}) {
+            for (int start : {0, 7}) {
                 if (x >= start && x < start + 3 && y >= start && y < start + 3)
                     value = expected[y - start][x - start];
             }
             EXPECT_EQ(value, output->mBody.get()[y * output->mOverlayPitch + x]);
         }
     }
+
+    ASSERT_TRUE(Rasterizer::Blur(input, 1.5f, 1, 1, 1, output));
+    EXPECT_EQ(-16, output->mOffsetX);
+    EXPECT_EQ(-16, output->mOffsetY);
+    EXPECT_EQ(19, output->mBodyLeft);
+    EXPECT_EQ(76, output->mBodyWidth);
+    EXPECT_EQ(15, output->mVsFilterModGradientWidth);
+    EXPECT_EQ(16, output->mVsFilterModGradientHeight);
+    std::unique_ptr<Overlay> shifted(output->GetSubpixelVariance(3, 0));
+    ASSERT_TRUE(shifted);
+    EXPECT_EQ(output->mOverlayHeight, shifted->mOverlayHeight);
+    EXPECT_EQ(22, shifted->mBodyLeft);
+    EXPECT_EQ(16, shifted->mVsFilterModGradientHeight);
 }
 
 TEST(VsFilterModTest, GeometryOnlyPolygonsReuseMotionAndAnimateOnRewind)

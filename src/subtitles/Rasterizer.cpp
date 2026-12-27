@@ -27,9 +27,7 @@
 #include <vector>
 #include <algorithm>
 #include "Rasterizer.h"
-#include "SeparableFilter.h"
 #include "xy_logger.h"
-#include <boost/flyweight/key_value.hpp>
 #include "xy_bitmap.h"
 #include "subtitle_blend.h"
 #include "xy_widen_region.h"
@@ -106,405 +104,6 @@ public:
         return true;
     }
 };
-
-class ass_synth_priv 
-{
-public:
-    static const int VOLUME_BITS = 22;//should not exceed 32-8, and better not exceed 31-8
-
-    ass_synth_priv(const double sigma);
-    ass_synth_priv(const ass_synth_priv& priv);
-
-    ~ass_synth_priv();
-    int generate_tables(double sigma);
-    
-    int g_r;
-    int g_w;
-
-    unsigned *g;
-    unsigned *gt2;
-
-    double sigma;
-};
-
-
-// GaussianFilter = GaussianCoefficients or ass_synth_priv
-template<typename GaussianFilter>
-struct GaussianFilterKey
-{
-    const double& operator()(const GaussianFilter& x)const
-    {
-        return x.sigma;
-    }
-};
-
-static const unsigned int maxcolor = 255;
-static const unsigned base = 256;
-
-ass_synth_priv::ass_synth_priv(const double sigma)
-{
-    g_r = 0;
-    g_w = 0;
-
-    g = NULL;
-    gt2 = NULL;
-
-    this->sigma = 0;
-    generate_tables(sigma);
-}
-
-ass_synth_priv::ass_synth_priv(const ass_synth_priv& priv):g_r(priv.g_r),g_w(priv.g_w),sigma(priv.sigma)
-{
-    if (this->g_w > 0 && this != &priv) {
-        this->g = (unsigned*)realloc(this->g, this->g_w * sizeof(unsigned));
-        this->gt2 = (unsigned*)realloc(this->gt2, 256 * this->g_w * sizeof(unsigned));
-        //if (this->g == null || this->gt2 == null) {
-        //    return -1;
-        //}
-        memcpy(g, priv.g, this->g_w * sizeof(unsigned));
-        memcpy(gt2, priv.gt2, 256 * this->g_w * sizeof(unsigned));
-    }
-}
-
-ass_synth_priv::~ass_synth_priv()
-{
-    free(g); g=NULL;
-    free(gt2); gt2=NULL;
-}
-
-int ass_synth_priv::generate_tables(double sigma)
-{
-    const int TARGET_VOLUME = 1<<VOLUME_BITS;
-    const int MAX_VOLUME_ERROR = VOLUME_BITS>=22 ? 16 : 1;
-
-    double a = -1 / (sigma * sigma * 2);
-    double exp_a = exp(a);
-    
-    double volume_factor = 0;
-    double volume_start =  0, volume_end = 0;
-    unsigned volume;
-
-    if (this->sigma == sigma)
-        return 0;
-    else
-        this->sigma = sigma;
-
-    this->g_w = (int)ceil(sigma*3) | 1;
-    this->g_r = this->g_w / 2;
-
-    if (this->g_w > 0) {
-        this->g = (unsigned*)realloc(this->g, this->g_w * sizeof(unsigned));
-        this->gt2 = (unsigned*)realloc(this->gt2, 256 * this->g_w * sizeof(unsigned));        
-        if (this->g == NULL || this->gt2 == NULL) {
-            return -1;
-        }
-    }
-
-    if (this->g_w > 0) {
-        volume_start = 0;
-
-        double exp_0 = 1.0;
-        double exp_1 = exp_a;
-        double exp_2 = exp_1 * exp_1;
-        volume_start += exp_0;
-        for(int i=0;i<this->g_r;++i)
-        {
-            exp_0 *= exp_1;
-            exp_1 *= exp_2;
-            volume_start += exp_0;
-            volume_start += exp_0;
-        }
-        //euqivalent:
-        //  for (i = 0; i < this->g_w; ++i) {
-        //      volume_start += exp(a * (i - this->g_r) * (i - this->g_r));
-        //  }
-        
-        volume_end = (TARGET_VOLUME+g_w)/volume_start; 
-        volume_start = (TARGET_VOLUME-g_w)/volume_start;
-
-        volume = 0;
-        while( volume_start+0.000001<volume_end )
-        {
-            volume_factor = (volume_start+volume_end)*0.5;  
-            volume = 0;
-
-            exp_0 = volume_factor;
-            exp_1 = exp_a;
-            exp_2 = exp_1 * exp_1;
-
-            volume = static_cast<int>(exp_0+.5);
-            this->g[this->g_r] = volume;
-
-            unsigned* p_left = this->g+this->g_r-1;
-            unsigned* p_right= this->g+this->g_r+1;
-            for(int i=0; i<this->g_r;++i,p_left--,p_right++)
-            {
-                exp_0 *= exp_1;
-                exp_1 *= exp_2;
-                *p_left = static_cast<int>(exp_0+.5);
-                *p_right = *p_left;
-                volume += (*p_left<<1);
-            }
-            //equivalent:
-            //    for (i = 0; i < this->g_w; ++i) {    
-            //        this->g[i] = (unsigned) ( exp(a * (i - this->g_r) * (i - this->g_r))* volume_factor + .5 );
-            //        volume += this->g[i];
-            //    }
-
-            // volume don't have to be equal to TARGET_VOLUME,
-            // even if volume=TARGET_VOLUME+MAX_VOLUME_ERROR,
-            // max error introducing in later blur operation,
-            // which is (dot_product(g_w, pixel))/TARGET_VOLUME with pixel<256,
-            // would not exceed (MAX_VOLUME_ERROR*256)/TARGET_VOLUME,
-            // as long as MAX_VOLUME_ERROR/TARGET_VOLUME is small enough, error introduced would be kept in safe range
-            // 
-            // NOTE: when it comes to rounding, no matter how small the error is, 
-            // it may result a different rounding output
-            if( volume>=TARGET_VOLUME && volume< (TARGET_VOLUME+MAX_VOLUME_ERROR) )
-                break;
-            else if(volume < TARGET_VOLUME)
-            {
-                volume_start = volume_factor;
-            }
-            else if(volume >= TARGET_VOLUME+MAX_VOLUME_ERROR)
-            {
-                volume_end = volume_factor;
-            }
-        }
-        if(volume==0)
-        {
-            volume_factor = volume_end;
-
-            exp_0 = volume_factor;
-            exp_1 = exp_a;
-            exp_2 = exp_1 * exp_1;
-
-            volume = static_cast<int>(exp_0+.5);
-            this->g[this->g_r] = volume;
-
-            unsigned* p_left = this->g+this->g_r-1;
-            unsigned* p_right= this->g+this->g_r+1;
-            for(int i=0; i<this->g_r;++i,p_left--,p_right++)
-            {
-                exp_0 *= exp_1;
-                exp_1 *= exp_2;
-                *p_left = static_cast<int>(exp_0+.5);
-                *p_right = *p_left;
-                volume += (*p_left<<1);
-            }
-            //equivalent:
-            //    for (i = 0; i < this->g_w; ++i) {    
-            //        this->g[i] = (unsigned) ( exp(a * (i - this->g_r) * (i - this->g_r))* volume_factor + .5 );
-            //        volume += this->g[i];
-            //    }
-        }
-
-        // gauss table:
-        for (int mx = 0; mx < this->g_w; mx++) {
-            int last_mul = 0;
-            unsigned *p_gt2 = this->gt2 + mx;
-            *p_gt2 = 0;
-            for (int i = 1; i < 256; i++) {
-                last_mul = last_mul+this->g[mx];
-                p_gt2 += this->g_w;
-                *p_gt2 = last_mul;
-                //equivalent:
-                //    this->gt2[this->g_w * i+ mx] = this->g[mx] * i;
-            }
-        }        
-    }
-    return 0;
-}
-
-/*
- * \brief gaussian blur.  an fast pure c implementation from libass.
- */
-static void ass_gauss_blur(unsigned char *buffer, unsigned *tmp2,
-                           int width, int height, int stride, 
-                           const unsigned *g_t_x, int g_r_x, int g_width_x, 
-                           const unsigned *g_t_y, int g_r_y, int g_width_y)
-{
-
-    int x, y;
-
-    unsigned char *s = buffer;
-    unsigned *t = tmp2 + 1;
-    for (y = 0; y < height; y++) {
-        memset(t - 1, 0, (width + 1) * sizeof(*t));
-        x = 0;
-        if(x < g_r_x)//in case that r < 0
-        {            
-            const int src = s[x];
-            if (src) {
-                register unsigned *dstp = t + x - g_r_x;
-                int mx;
-                const unsigned *m3 = g_t_x + src * g_width_x;
-                unsigned sum = 0;
-                for (mx = g_width_x-1; mx >= g_r_x - x ; mx--) {
-                    sum += m3[mx];
-                    dstp[mx] += sum;
-                }
-            }
-        }
-
-        for (x = 1; x < g_r_x; x++) {
-            const int src = s[x];
-            if (src) {
-                register unsigned *dstp = t + x - g_r_x;
-                int mx;
-                const unsigned *m3 = g_t_x + src * g_width_x;
-                for (mx = g_r_x - x; mx < g_width_x; mx++) {
-                    dstp[mx] += m3[mx];
-                }
-            }
-        }
-
-        for (; x < width - g_r_x; x++) {
-            const int src = s[x];
-            if (src) {
-                register unsigned *dstp = t + x - g_r_x;
-                int mx;
-                const unsigned *m3 = g_t_x + src * g_width_x;
-                for (mx = 0; mx < g_width_x; mx++) {
-                    dstp[mx] += m3[mx];
-                }
-            }
-        }
-
-        for (; x < width-1; x++) {
-            const int src = s[x];
-            if (src) {
-                register unsigned *dstp = t + x - g_r_x;
-                int mx;
-                const int x2 = g_r_x + width - x;
-                const unsigned *m3 = g_t_x + src * g_width_x;
-                for (mx = 0; mx < x2; mx++) {
-                    dstp[mx] += m3[mx];
-                }
-            }
-        }
-        if(x==width-1) //important: x==width-1 failed, if r==0
-        {
-            const int src = s[x];
-            if (src) {
-                register unsigned *dstp = t + x - g_r_x;
-                int mx;
-                const int x2 = g_r_x + width - x;
-                const unsigned *m3 = g_t_x + src * g_width_x;
-                unsigned sum = 0;
-                for (mx = 0; mx < x2; mx++) {
-                    sum += m3[mx];
-                    dstp[mx] += sum;
-                }
-            }
-        }
-
-        s += stride;
-        t += width + 1;
-    }
-
-    t = tmp2;
-    for (x = 0; x < width; x++) {
-        y = 0;
-        if(y < g_r_y)//in case that r<0
-        {            
-            unsigned *srcp = t + y * (width + 1) + 1;
-            int src = *srcp;
-            if (src) {
-                register unsigned *dstp = srcp - 1 + (g_width_y -g_r_y +y)*(width + 1);
-                const int src2 = (src + (1<<(ass_synth_priv::VOLUME_BITS-1))) >> ass_synth_priv::VOLUME_BITS;
-                const unsigned *m3 = g_t_y + src2 * g_width_y;
-                unsigned sum = 0;
-                int mx;
-                *srcp = (1<<(ass_synth_priv::VOLUME_BITS-1));
-                for (mx = g_width_y-1; mx >=g_r_y - y ; mx--) {
-                    sum += m3[mx];
-                    *dstp += sum;
-                    dstp -= width + 1;
-                }
-            }
-        }
-        for (y = 1; y < g_r_y; y++) {
-            unsigned *srcp = t + y * (width + 1) + 1;
-            int src = *srcp;
-            if (src) {
-                register unsigned *dstp = srcp - 1 + width + 1;
-                const int src2 = (src + (1<<(ass_synth_priv::VOLUME_BITS-1))) >> ass_synth_priv::VOLUME_BITS;
-                const unsigned *m3 = g_t_y + src2 * g_width_y;
-
-                int mx;
-                *srcp = (1<<(ass_synth_priv::VOLUME_BITS-1));
-                for (mx = g_r_y - y; mx < g_width_y; mx++) {
-                    *dstp += m3[mx];
-                    dstp += width + 1;
-                }
-            }
-        }
-        for (; y < height - g_r_y; y++) {
-            unsigned *srcp = t + y * (width + 1) + 1;
-            int src = *srcp;
-            if (src) {
-                register unsigned *dstp = srcp - 1 - g_r_y * (width + 1);
-                const int src2 = (src + (1<<(ass_synth_priv::VOLUME_BITS-1))) >> ass_synth_priv::VOLUME_BITS;
-                const unsigned *m3 = g_t_y + src2 * g_width_y;
-
-                int mx;
-                *srcp = (1<<(ass_synth_priv::VOLUME_BITS-1));
-                for (mx = 0; mx < g_width_y; mx++) {
-                    *dstp += m3[mx];
-                    dstp += width + 1;
-                }
-            }
-        }
-        for (; y < height-1; y++) {
-            unsigned *srcp = t + y * (width + 1) + 1;
-            int src = *srcp;
-            if (src) {
-                const int y2 = g_r_y + height - y;
-                register unsigned *dstp = srcp - 1 - g_r_y * (width + 1);
-                const int src2 = (src + (1<<(ass_synth_priv::VOLUME_BITS-1))) >> ass_synth_priv::VOLUME_BITS;
-                const unsigned *m3 = g_t_y + src2 * g_width_y;
-
-                int mx;
-                *srcp = (1<<(ass_synth_priv::VOLUME_BITS-1));
-                for (mx = 0; mx < y2; mx++) {
-                    *dstp += m3[mx];
-                    dstp += width + 1;
-                }
-            }
-        }
-        if(y == height - 1)//important: y == height - 1 failed if r==0
-        {
-            unsigned *srcp = t + y * (width + 1) + 1;
-            int src = *srcp;
-            if (src) {
-                const int y2 = g_r_y + height - y;
-                register unsigned *dstp = srcp - 1 - g_r_y * (width + 1);
-                const int src2 = (src + (1<<(ass_synth_priv::VOLUME_BITS-1))) >> ass_synth_priv::VOLUME_BITS;
-                const unsigned *m3 = g_t_y + src2 * g_width_y;
-                unsigned sum = 0;
-                int mx;
-                *srcp = (1<<(ass_synth_priv::VOLUME_BITS-1));
-                for (mx = 0; mx < y2; mx++) {
-                    sum += m3[mx];
-                    *dstp += sum;
-                    dstp += width + 1;
-                }
-            }
-        }
-        t++;
-    }
-
-    t = tmp2;
-    s = buffer;
-    for (y = 0; y < height; y++) {
-        for (x = 0; x < width; x++) {
-            s[x] = t[x] >> ass_synth_priv::VOLUME_BITS;
-        }
-        s += stride;
-        t += width + 1;
-    }
-}
 
 bool xy_gaussian_blur(PUINT8 dst, int dst_stride,
     PCUINT8 src, int width, int height, int stride, 
@@ -623,85 +222,6 @@ static bool be_blur(unsigned char *buf, int w, int h, int stride)
     return true;
 }
 
-/**
- * see @be_blur
- */
-static void be_blur_c(unsigned char *buf, unsigned *tmp_base, int w, int h, int stride)
-{   
-    WORD *col_pix_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
-    WORD *col_sum_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
-    if(!col_sum_buf_base || !col_pix_buf_base)
-    {
-        //ToDo: error handling
-        return;
-    }
-    memset(col_pix_buf_base, 0, w*sizeof(WORD));
-    memset(col_sum_buf_base, 0, w*sizeof(WORD));
-    WORD *col_pix_buf = col_pix_buf_base-2;//for aligment;
-    WORD *col_sum_buf = col_sum_buf_base-2;//for aligment;
-    {
-        int y = 0;
-        unsigned char *src=buf+y*stride;
-
-        int x = 2;
-        int old_pix = src[x-1];
-        int old_sum = old_pix + src[x-2];
-        for ( ; x < w; x++) {
-            int temp1 = src[x];
-            int temp2 = old_pix + temp1;
-            old_pix = temp1;
-            temp1 = old_sum + temp2;
-            old_sum = temp2;
-            col_pix_buf[x] = temp1;
-        }
-    }
-    {
-        int y = 1;
-        unsigned char *src=buf+y*stride;
-
-
-        int x = 2;
-        int old_pix = src[x-1];
-        int old_sum = old_pix + src[x-2];
-        for ( ; x < w; x++) {
-            int temp1 = src[x];
-            int temp2 = old_pix + temp1;
-            old_pix = temp1;
-            temp1 = old_sum + temp2;
-            old_sum = temp2;
-
-            temp2 = col_pix_buf[x] + temp1;
-            col_pix_buf[x] = temp1;
-            //dst[x-1] = (col_sum_buf[x] + temp2) >> 4;
-            col_sum_buf[x] = temp2;
-        }
-    }
-
-    for (int y = 2; y < h; y++) {
-        unsigned char *src=buf+y*stride;
-        unsigned char *dst=buf+(y-1)*stride;
-
-        int x = 2;
-        int old_pix = src[x-1];
-        int old_sum = old_pix + src[x-2];
-        for ( ; x < w; x++) {
-            int temp1 = src[x];
-            int temp2 = old_pix + temp1;
-            old_pix = temp1;
-            temp1 = old_sum + temp2;
-            old_sum = temp2;
-
-            temp2 = col_pix_buf[x] + temp1;
-            col_pix_buf[x] = temp1;
-            dst[x-1] = (col_sum_buf[x] + temp2) >> 4;
-            col_sum_buf[x] = temp2;
-        }
-    }
-
-    xy_free(col_sum_buf_base);
-    xy_free(col_pix_buf_base);
-}
-
 static bool Bilinear(unsigned char *buf, int w, int h, int stride, int x_factor, int y_factor)
 {   
     WORD *col_pix_buf_base = reinterpret_cast<WORD*>(xy_malloc(w*sizeof(WORD)));
@@ -766,8 +286,6 @@ bool Overlay::AllocatePlanes()
 bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
     SharedPtrOverlay overlay, bool vsfilter_mod_compatibility)
 {
-    using namespace ::boost::flyweights;
-
     if(!overlay)
     {
         return false;
@@ -806,8 +324,6 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     // rounding rule when choosing the full-height gradient denominator.
     overlay->mVsFilterModGradientWidth = overlay->mOverlayWidth;
     overlay->mVsFilterModGradientHeight = static_cast<int>((mod_height + 14) >> 3) + 1;
-    overlay->mVsFilterModGradientOffsetX = overlay->mOffsetX;
-    overlay->mVsFilterModGradientOffsetY = overlay->mOffsetY;
     if (!overlay->AllocatePlanes()) return false;
     BYTE* body = overlay->mBody.get();
     BYTE* border = overlay->mBorder.get();
@@ -850,20 +366,15 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     return true;
 }
 
-const float Rasterizer::GAUSSIAN_BLUR_THREHOLD = 0.333333f;
-
-bool Rasterizer::IsItReallyBlur(float be_strength, double gaussian_blur_strength, bool mod)
+bool Rasterizer::IsItReallyBlur(float be_strength, double gaussian_blur_strength)
 {
-    // Even an identity kernel changes MOD gradient coordinates through padding.
-    return be_strength > 0 || gaussian_blur_strength > (mod ? 0.0 : GAUSSIAN_BLUR_THREHOLD);
+    return be_strength > 0 || gaussian_blur_strength > 0.333333f;
 }
 
-// Padding is in whole pixels. Keep the source guard row (including MOD's
-// height rounding) and check both the eighth-pixel bounds and byte layout.
+// Padding is in whole pixels. Keep the guard row and check both the
+// eighth-pixel bounds and the byte layout.
 static bool AllocateBlurOverlay(const Overlay& src, Overlay& dst, int pad_x, int pad_y)
 {
-    dst.CleanUp();
-    if (!src.mBody || (!src.mfWideOutlineEmpty && !src.mBorder)) return false;
     if (pad_x < 0 || pad_y < 0 ||
         src.mWidth + 16LL * pad_x > INT_MAX || src.mHeight + 16LL * pad_y > INT_MAX ||
         src.mOffsetX - 8LL * pad_x < INT_MIN || src.mOffsetY - 8LL * pad_y < INT_MIN)
@@ -875,6 +386,10 @@ static bool AllocateBlurOverlay(const Overlay& src, Overlay& dst, int pad_x, int
     dst.mHeight = src.mHeight + 16 * pad_y;
     dst.mOverlayWidth = src.mOverlayWidth + 2 * pad_x;
     dst.mOverlayHeight = src.mOverlayHeight + 2 * pad_y;
+    dst.mBodyLeft = src.mBodyLeft + 8 * pad_x;
+    dst.mBodyWidth = src.mBodyWidth;
+    dst.mVsFilterModGradientWidth = max(src.mVsFilterModGradientWidth, src.mOverlayWidth) + 2 * pad_x;
+    dst.mVsFilterModGradientHeight = max(src.mVsFilterModGradientHeight, src.mOverlayHeight) + 2 * pad_y;
     return dst.AllocatePlanes();
 }
 
@@ -894,236 +409,77 @@ static void CopyPaddedPlanes(const Overlay& src, Overlay& dst, int pad_x, int pa
         CopyPaddedPlane(src, dst, src.mBorder.get(), dst.mBorder.get(), pad_x, pad_y);
 }
 
-bool Rasterizer::OldFixedPointBlur(const Overlay& input_overlay, float be_strength, double gaussian_blur_strength,
-    double target_scale_x, double target_scale_y, SharedPtrOverlay output_overlay)
+static bool GaussianBlur(const Overlay& input, Overlay& output,
+    double strength, double scale_x, double scale_y)
 {
-    using namespace ::boost::flyweights;
-    if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength)) return false;
-    const double gaussian_blur_strength_x = gaussian_blur_strength * target_scale_x;
-    const double gaussian_blur_strength_y = gaussian_blur_strength * target_scale_y;
-    auto padding = [&](double sigma, double scale) {
-        const double width = ceil(sigma * 3);
-        if (!(width >= 0 && width <= INT_MAX / 8)) return -1;
-        int radius = static_cast<int>(width) / 2;
-        if (radius < 1 && gaussian_blur_strength > GAUSSIAN_BLUR_THREHOLD) radius = 1;
-        const double edge = scale * std::sqrt(be_strength * 0.25f) + 0.5;
-        if (!(edge >= 0 && edge <= INT_MAX / 16)) return -1;
-        return radius + static_cast<int>(edge);
-    };
-    const int pad_x = padding(gaussian_blur_strength_x, target_scale_x);
-    const int pad_y = padding(gaussian_blur_strength_y, target_scale_y);
-    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad_x, pad_y)) return false;
-    CopyPaddedPlanes(input_overlay, *output_overlay, pad_x, pad_y);
-    BYTE* blur_plan = output_overlay->mfWideOutlineEmpty
-        ? output_overlay->mBody.get() : output_overlay->mBorder.get();
+    // Keep the last successfully allocated kernel on each worker.
+    static thread_local GaussianCoefficients filter_x, filter_y;
+    if (!filter_x.init(strength * scale_x) || !filter_y.init(strength * scale_y)) return false;
+    if (!AllocateBlurOverlay(input, output, filter_x.g_r, filter_y.g_r)) return false;
 
-    if (gaussian_blur_strength > GAUSSIAN_BLUR_THREHOLD)
-    {
-        const int64_t count = (int64_t(output_overlay->mOverlayPitch) + 1) * (output_overlay->mOverlayHeight + 1);
-        if (count > INT_MAX / sizeof(unsigned)) return false;
-        std::unique_ptr<unsigned[]> tmp_buf(new (std::nothrow) unsigned[static_cast<size_t>(count)]);
-        if (!tmp_buf) return false;
-
-        flyweight<key_value<double, ass_synth_priv, GaussianFilterKey<ass_synth_priv>>, no_locking>
-            fw_priv_blur_x(gaussian_blur_strength_x);
-        flyweight<key_value<double, ass_synth_priv, GaussianFilterKey<ass_synth_priv>>, no_locking>
-            fw_priv_blur_y(gaussian_blur_strength_y);
-
-        const ass_synth_priv& priv_blur_x = fw_priv_blur_x.get();
-        const ass_synth_priv& priv_blur_y = fw_priv_blur_y.get();
-        if (output_overlay->mOverlayWidth>=priv_blur_x.g_w && output_overlay->mOverlayHeight>=priv_blur_y.g_w)
-        {   
-            ass_gauss_blur(blur_plan, tmp_buf.get(), output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, output_overlay->mOverlayPitch,
-                priv_blur_x.gt2, priv_blur_x.g_r, priv_blur_x.g_w,
-                priv_blur_y.gt2, priv_blur_y.g_r, priv_blur_y.g_w);
-        }
-    }
-
-    float scaled_be_strength = be_strength * 0.5f * (target_scale_x+target_scale_y);
-    int pass_num = static_cast<int>(scaled_be_strength);
-    int pitch = output_overlay->mOverlayPitch;
-    for (int pass = 0; pass < pass_num; pass++)
-    {
-        if(output_overlay->mOverlayWidth >= 3 && output_overlay->mOverlayHeight >= 3)
-        {
-            if (!be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch)) return false;
-        }
-    }
-    if (scaled_be_strength>pass_num)
-    {
-        return xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch,
-            scaled_be_strength-pass_num, scaled_be_strength-pass_num);
-    }
-
-    return true;
-}
-
-bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
-    double gaussian_blur_strength, SharedPtrOverlay output_overlay)
-{
-    // Word styles already contain the final pass count. Each nonzero
-    // count expands the raster by one pixel regardless of strength.
-    const int mod_be = static_cast<int>(be_strength);
-    int pad = mod_be > 0 ? 1 : 0;
-    if (gaussian_blur_strength > 0) {
-        const double radius = gaussian_blur_strength * 3 * 8 + 0.5;
-        if (radius > INT_MAX) return false;
-        pad += (static_cast<int>(radius) >> 3) + 1;
-    }
-    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad, pad)) return false;
-    output_overlay->mBodyLeft = input_overlay.mBodyLeft + pad * 8;
-    output_overlay->mBodyWidth = input_overlay.mBodyWidth;
-    output_overlay->mVsFilterModGradientWidth = output_overlay->mOverlayWidth;
-    output_overlay->mVsFilterModGradientHeight = output_overlay->mOverlayHeight;
-    output_overlay->mVsFilterModGradientOffsetX = output_overlay->mOffsetX;
-    output_overlay->mVsFilterModGradientOffsetY = output_overlay->mOffsetY;
-    CopyPaddedPlanes(input_overlay, *output_overlay, pad, pad);
-
-    BYTE* blur_plane = output_overlay->mfWideOutlineEmpty
-        ? output_overlay->mBody.get() : output_overlay->mBorder.get();
-
-    // At sigma <= 0.25 the nearest off-center weight is at most 0.137
-    // before integer rounding. Skip the identity convolution, keeping the padding.
-    if (gaussian_blur_strength > 0.25) {
-        // Adjacent glyphs often share a radius. Keep MOD's integer weights local to each worker.
-        static thread_local GaussianKernel filter(gaussian_blur_strength);
-        if (filter.sigma != gaussian_blur_strength) filter = GaussianKernel(gaussian_blur_strength);
-        // Very large radii can round every integer weight to zero.
-        if (filter.divisor <= 0) return false;
-        ASSERT(pad >= filter.width / 2);
-        filter.Blur(blur_plane, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight,
-            output_overlay->mOverlayPitch, pad);
-    }
-
-    // VSFilterMod applies an integer number of 3x3 [1 2 1] passes.  Keep the
-    // edge pixels unchanged, matching its copy-before-filter behaviour.
-    if (!mod_be || output_overlay->mOverlayWidth < 3 || output_overlay->mOverlayHeight < 3) return true;
-    const int output_bytes = output_overlay->mOverlayPitch * output_overlay->mOverlayHeight;
-    std::unique_ptr<BYTE[]> temporary(new (std::nothrow) BYTE[output_bytes]);
-    if (!temporary) return false;
-    for (int pass = 0; pass < mod_be; ++pass) {
-        memcpy(temporary.get(), blur_plane, output_bytes);
-        for (int row = 1; row < output_overlay->mOverlayHeight - 1; ++row) {
-            const BYTE* source = temporary.get() + row * output_overlay->mOverlayPitch + 1;
-            BYTE* destination = blur_plane + row * output_overlay->mOverlayPitch + 1;
-            for (int column = 1; column < output_overlay->mOverlayWidth - 1;
-                    ++column, ++source, ++destination) {
-                *destination = static_cast<BYTE>(
-                    (source[-1 - output_overlay->mOverlayPitch]
-                        + (source[-output_overlay->mOverlayPitch] << 1)
-                        + source[1 - output_overlay->mOverlayPitch]
-                        + (source[-1] << 1) + (source[0] << 2)
-                        + (source[1] << 1)
-                        + source[-1 + output_overlay->mOverlayPitch]
-                        + (source[output_overlay->mOverlayPitch] << 1)
-                        + source[1 + output_overlay->mOverlayPitch]) >> 4);
-            }
-        }
+    BYTE* dst = input.mfWideOutlineEmpty ? output.mBody.get() : output.mBorder.get();
+    const BYTE* src = input.mfWideOutlineEmpty ? input.mBody.get() : input.mBorder.get();
+    if (!xy_gaussian_blur(dst, output.mOverlayPitch,
+            src, input.mOverlayWidth, input.mOverlayHeight, input.mOverlayPitch,
+            filter_x.g_f, filter_x.g_r, filter_x.g_w_ex,
+            filter_y.g_f, filter_y.g_r, filter_y.g_w_ex)) return false;
+    if (!input.mfWideOutlineEmpty) {
+        CopyPaddedPlane(input, output, input.mBody.get(), output.mBody.get(), filter_x.g_r, filter_y.g_r);
     }
     return true;
 }
 
-// @return: true if actually a blur operation has done, or else false and output is leave unset.
-bool Rasterizer::Blur(const Overlay& input_overlay, float be_strength,
-    double gaussian_blur_strength,
-    double target_scale_x, double target_scale_y,
-    SharedPtrOverlay output_overlay)
+static bool BeBlur(const Overlay& input, Overlay& output, float strength, float scale_x, float scale_y)
 {
-    return Blur(input_overlay, be_strength, gaussian_blur_strength,
-        target_scale_x, target_scale_y, output_overlay, false);
+    const float radius = std::sqrt(strength * 0.25f);
+    const double x = scale_x * radius + 0.5;
+    const double y = scale_y * radius + 0.5;
+    const float scaled_strength = strength * 0.5f * (scale_x + scale_y);
+    if (!(x >= 0 && y >= 0 && x <= INT_MAX / 16 && y <= INT_MAX / 16 &&
+          scaled_strength >= 0 && scaled_strength < double(INT_MAX))) return false;
+    const int pad_x = static_cast<int>(x);
+    const int pad_y = static_cast<int>(y);
+    if (!AllocateBlurOverlay(input, output, pad_x, pad_y)) return false;
+    CopyPaddedPlanes(input, output, pad_x, pad_y);
+
+    const int passes = static_cast<int>(scaled_strength);
+    const int width = output.mOverlayWidth;
+    const int height = output.mOverlayHeight;
+    const int pitch = output.mOverlayPitch;
+    BYTE* plane = output.mfWideOutlineEmpty ? output.mBody.get() : output.mBorder.get();
+    if (width >= 3 && height >= 3) {
+        for (int pass = 0; pass < passes; ++pass) {
+            if (!be_blur(plane, width, height, pitch)) return false;
+        }
+    }
+    const float fraction = scaled_strength - passes;
+    return fraction == 0 || xy_be_blur(plane, width, height, pitch, fraction, fraction);
 }
 
-// @return: true if actually a blur operation has done, or else false and output is leave unset.
-bool Rasterizer::Blur(const Overlay& input_overlay, float be_strength,
-    double gaussian_blur_strength,
-    double target_scale_x, double target_scale_y,
-    SharedPtrOverlay output_overlay, bool vsfilter_mod_compatibility)
+bool Rasterizer::Blur(const Overlay& input, float be_strength, double gaussian_blur_strength,
+    double target_scale_x, double target_scale_y, SharedPtrOverlay output)
 {
-    if (!output_overlay || !IsItReallyBlur(be_strength, gaussian_blur_strength, vsfilter_mod_compatibility))
-        return false;
-    output_overlay->CleanUp();
-    if (input_overlay.mOverlayWidth <= 0 || input_overlay.mOverlayHeight <= 0)
-        return true;
+    if (!output || !IsItReallyBlur(be_strength, gaussian_blur_strength)) return false;
+    output->CleanUp();
+    if (input.mOverlayWidth <= 0 || input.mOverlayHeight <= 0) return true;
+    if (!input.mBody || (!input.mfWideOutlineEmpty && !input.mBorder)) return false;
 
     bool ok;
     try {
-        if (vsfilter_mod_compatibility) {
-            ok = ModBlur(input_overlay, be_strength, gaussian_blur_strength, output_overlay);
-        } else if (gaussian_blur_strength > 0 && be_strength > 0) {
-            auto tmp = std::make_shared<Overlay>();
-            ok = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, tmp)
-                && BeBlur(*tmp, be_strength, target_scale_x, target_scale_y, output_overlay);
+        if (gaussian_blur_strength > 0 && be_strength > 0) {
+            Overlay gaussian;
+            ok = GaussianBlur(input, gaussian, gaussian_blur_strength, target_scale_x, target_scale_y)
+                && BeBlur(gaussian, *output, be_strength, target_scale_x, target_scale_y);
         } else if (gaussian_blur_strength > 0) {
-            ok = GaussianBlur(input_overlay, gaussian_blur_strength, target_scale_x, target_scale_y, output_overlay);
+            ok = GaussianBlur(input, *output, gaussian_blur_strength, target_scale_x, target_scale_y);
         } else {
-            ok = BeBlur(input_overlay, be_strength, target_scale_x, target_scale_y, output_overlay);
+            ok = BeBlur(input, *output, be_strength, target_scale_x, target_scale_y);
         }
     } catch (const std::bad_alloc&) {
-        // MOD's separable filter uses vectors for the kernel and working planes.
         ok = false;
     }
-    if (!ok) output_overlay->CleanUp();
+    if (!ok) output->CleanUp();
     return ok;
-}
-
-bool Rasterizer::GaussianBlur( const Overlay& input_overlay, double gaussian_blur_strength, 
-    double target_scale_x, double target_scale_y, 
-    SharedPtrOverlay output_overlay )
-{
-    ASSERT(output_overlay && gaussian_blur_strength > 0);
-    // Keep the last kernel on each worker. Only reuse a successfully allocated table.
-    static thread_local GaussianCoefficients filter_x, filter_y;
-    if (!filter_x.init(gaussian_blur_strength * target_scale_x) ||
-        !filter_y.init(gaussian_blur_strength * target_scale_y)) return false;
-    if (!AllocateBlurOverlay(input_overlay, *output_overlay, filter_x.g_r, filter_y.g_r)) return false;
-    BYTE* dst = input_overlay.mfWideOutlineEmpty ? output_overlay->mBody.get() : output_overlay->mBorder.get();
-    const BYTE* src = input_overlay.mfWideOutlineEmpty ? input_overlay.mBody.get() : input_overlay.mBorder.get();
-    if (!xy_gaussian_blur(dst, output_overlay->mOverlayPitch,
-            src, input_overlay.mOverlayWidth, input_overlay.mOverlayHeight, input_overlay.mOverlayPitch,
-            filter_x.g_f, filter_x.g_r, filter_x.g_w_ex,
-            filter_y.g_f, filter_y.g_r, filter_y.g_w_ex)) {
-        output_overlay->CleanUp();
-        return false;
-    }
-    if (!input_overlay.mfWideOutlineEmpty) {
-        CopyPaddedPlane(input_overlay, *output_overlay, input_overlay.mBody.get(),
-                        output_overlay->mBody.get(), filter_x.g_r, filter_y.g_r);
-    }
-    return true;
-}
-
-bool Rasterizer::BeBlur( const Overlay& input_overlay, float be_strength, 
-    float target_scale_x, float target_scale_y, SharedPtrOverlay output_overlay )
-{
-    ASSERT(output_overlay && be_strength > 0 && target_scale_x > 0 && target_scale_y > 0);
-    const float radius = std::sqrt(be_strength * 0.25f);
-    const double x = target_scale_x * radius + 0.5;
-    const double y = target_scale_y * radius + 0.5;
-    if (!(x >= 0 && y >= 0 && x <= INT_MAX / 16 && y <= INT_MAX / 16)) return false;
-    const int pad_x = static_cast<int>(x);
-    const int pad_y = static_cast<int>(y);
-    if (!AllocateBlurOverlay(input_overlay, *output_overlay, pad_x, pad_y)) return false;
-    CopyPaddedPlanes(input_overlay, *output_overlay, pad_x, pad_y);
-
-    float scaled_be_strength = be_strength * 0.5f * (target_scale_x+target_scale_y);
-    int pass_num = static_cast<int>(scaled_be_strength);
-    int pitch = output_overlay->mOverlayPitch;
-    BYTE* blur_plan = output_overlay->mfWideOutlineEmpty
-        ? output_overlay->mBody.get() : output_overlay->mBorder.get();
-    for (int pass = 0; pass < pass_num; pass++)
-    {
-        if(output_overlay->mOverlayWidth >= 3 && output_overlay->mOverlayHeight >= 3)
-        {
-            if (!be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch)) return false;
-        }
-    }
-    if (scaled_be_strength>pass_num)
-    {
-        return xy_be_blur(blur_plan, output_overlay->mOverlayWidth, output_overlay->mOverlayHeight, pitch,
-            scaled_be_strength-pass_num, scaled_be_strength-pass_num);
-    }
-
-    return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -2009,15 +1365,15 @@ Overlay* Overlay::GetSubpixelVariance(unsigned int xshift, unsigned int yshift)
     overlay->mHeight = mHeight + yshift;
 
     overlay->mOverlayWidth = static_cast<int>((overlay->mWidth + 7LL) >> 3) + 1;
-    overlay->mOverlayHeight = static_cast<int>((overlay->mHeight + 7LL) >> 3) + 1;
+    // Keep the same number of guard rows when shifting the raster.
+    const int guard_rows = mOverlayHeight - (static_cast<int>((mHeight + 7LL) >> 3) + 1);
+    overlay->mOverlayHeight = static_cast<int>((overlay->mHeight + 7LL) >> 3) + 1 + guard_rows;
     // MOD also uses bilinear subpixel positioning. Preserve its paint origin
     // independently of the shifted coverage bitmap's allocation dimensions.
     overlay->mBodyLeft = mBodyLeft + xshift;
     overlay->mBodyWidth = mBodyWidth;
     overlay->mVsFilterModGradientWidth = mVsFilterModGradientWidth;
     overlay->mVsFilterModGradientHeight = mVsFilterModGradientHeight;
-    overlay->mVsFilterModGradientOffsetX = mVsFilterModGradientOffsetX - xshift;
-    overlay->mVsFilterModGradientOffsetY = mVsFilterModGradientOffsetY - yshift;
     
 
     overlay->mfWideOutlineEmpty = mfWideOutlineEmpty;

@@ -247,42 +247,23 @@ bool CWord::Append(const SharedPtrCWord& w)
     return(true);
 }
 
-void CWord::PaintFromNoneBluredOverlay(SharedPtrOverlay raterize_result, const OverlayKey& overlay_key, SharedPtrOverlay* overlay)
+void CWord::ApplyBlur(SharedPtrOverlay& overlay, const STSStyle& style) const
 {
-    if (Rasterizer::IsItReallyBlur(m_style.get().fBlur, m_style.get().fGaussianBlur, m_mod_compatibility_mode))
-    {
-        overlay->reset(DEBUG_NEW Overlay());
-        if (!Rasterizer::Blur(
-            *raterize_result, 
-            m_style.get().fBlur, 
-            m_style.get().fGaussianBlur, 
-            m_target_scale_x, 
-            m_target_scale_y, 
-            *overlay,
-            m_mod_compatibility_mode))
-        {
-            *overlay = raterize_result;
-        }
-    }
-    else
-    {
-        *overlay = raterize_result;
-    }
-    OverlayMruCache* overlay_cache = CacheManager::GetOverlayMruCache();
-    overlay_cache->UpdateCache(overlay_key, *overlay);
+    if (!Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur)) return;
+
+    // If the effect cannot be allocated, the complete unblurred glyph is still usable.
+    auto blurred = std::make_shared<Overlay>();
+    if (Rasterizer::Blur(*overlay, style.fBlur, style.fGaussianBlur,
+                         m_target_scale_x, m_target_scale_y, blurred))
+        overlay = std::move(blurred);
 }
 
 bool CWord::PaintFromScanLineData2(const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key, SharedPtrOverlay* overlay)
 {
-    SharedPtrOverlay raterize_result(DEBUG_NEW Overlay());
-    if(!Rasterizer::Rasterize(scan_line_data2, psub.x, psub.y, raterize_result,
-            m_mod_compatibility_mode))
-    {     
-        return false;
-    }
-    OverlayNoBlurMruCache* overlay_no_blur_cache = CacheManager::GetOverlayNoBlurMruCache();
-    overlay_no_blur_cache->UpdateCache(key, raterize_result);
-    PaintFromNoneBluredOverlay(raterize_result, key, overlay);
+    auto raster = std::make_shared<Overlay>();
+    if (!Rasterizer::Rasterize(scan_line_data2, psub.x, psub.y, raster, m_mod_compatibility_mode)) return false;
+    CacheManager::GetOverlayNoBlurMruCache()->UpdateCache(key, raster);
+    *overlay = std::move(raster);
     return true;
 }
 
@@ -328,9 +309,9 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
         const int wide_border = max(border_x, border_y);
         raterize_result->mOffsetX = left_top.x - psub.x - ((wide_border+7)&~7);
         raterize_result->mOffsetY = left_top.y - psub.y - ((wide_border+7)&~7);
-        PaintFromNoneBluredOverlay(raterize_result, key, overlay);
-        result = true;
         overlay_cache->UpdateCache(key, raterize_result);
+        *overlay = std::move(raterize_result);
+        result = true;
     }
     else
     {
@@ -402,10 +383,9 @@ bool CWord::DoPaint(const CPointCoor2& psub, const CPointCoor2& trans_org, Share
 
     if(pos!=NULL)
     {
-        SharedPtrOverlay raterize_result = overlay_no_blur_cache->GetAt(pos);
-        overlay_no_blur_cache->UpdateCache( pos );
-        PaintFromNoneBluredOverlay(raterize_result, key, overlay);
-    }  
+        *overlay = overlay_no_blur_cache->GetAt(pos);
+        overlay_no_blur_cache->UpdateCache(pos);
+    }
     else
     {
         ScanLineData2MruCache* scan_line_data_cache = CacheManager::GetScanLineData2MruCache();
@@ -432,7 +412,10 @@ bool CWord::DoPaint(const CPointCoor2& psub, const CPointCoor2& trans_org, Share
             }
         }
     }
-    return result;
+    if (!result) return false;
+    ApplyBlur(*overlay, m_style.get());
+    CacheManager::GetOverlayMruCache()->UpdateCache(key, *overlay);
+    return true;
 }
 
 bool CWord::NeedTransform(const STSStyle& style)
@@ -3849,9 +3832,6 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
             i++;
         }
         STSStyle tmp       = stss;
-        // Only the word style is quantized. Later transforms still see the fractional value.
-        if (IsVsFilterModMode())
-            tmp.fBlur = tmp.fBlur > 0 && tmp.fBlur < INT_MAX ? round(tmp.fBlur) : 0;
         tmp.fontSpacing   *=                 sub->m_scalex * 64;
         tmp.fontSize      *=                 sub->m_scaley * 64;
         tmp.outlineWidthX *= (m_fScaledBAS ? sub->m_scalex : 1) * MAX_SUB_PIXEL;
@@ -4106,7 +4086,7 @@ SharedPtrOverlay CSubtitle::PolygonCoverage(CPoint p, CPoint origin, const Subpi
     if (fixed && polygon.m_subpixelLevel == level) return polygon.m_fixedOverlay;
 
     auto overlay = OverlayPaintMachine::PaintBody(m_words.GetHead(), p, origin, control);
-    if (fixed && overlay && overlay->mOverlayWidth <= 64 && overlay->mOverlayHeight <= 64) {
+    if (fixed && overlay && overlay->mBody && overlay->mOverlayWidth <= 64 && overlay->mOverlayHeight <= 64) {
         polygon.m_fixedOverlay = overlay;
         polygon.m_subpixelLevel = level;
     }
@@ -4559,13 +4539,7 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
     CPoint sub = control.GetSubpixel(p);
     auto overlay = std::make_shared<Overlay>();
     if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
-    if (Rasterizer::IsItReallyBlur(style.fBlur, style.fGaussianBlur, m_mod_compatibility_mode))
-    {
-        auto blurred = std::make_shared<Overlay>();
-        if (Rasterizer::Blur(*overlay, style.fBlur, style.fGaussianBlur,
-                             m_target_scale_x, m_target_scale_y, blurred, m_mod_compatibility_mode))
-            overlay = blurred;
-    }
+    ApplyBlur(overlay, style);
     if (control.UseBilinearShift() && ((p.x | p.y) & 7))
         overlay.reset(overlay->GetSubpixelVariance(p.x & 7, p.y & 7));
     return overlay;

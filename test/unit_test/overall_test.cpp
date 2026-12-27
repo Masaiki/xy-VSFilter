@@ -417,36 +417,45 @@ TEST(OverallTest, ModDirectBandsMatchSerialGradientsAtOffsetPositions)
     EXPECT_EQ(render(0), render(254));
 }
 
-TEST(OverallTest, ModSmallBlurPreservesGradientPaddingAndEdgeCoverage)
+TEST(OverallTest, RejectedEdgeBlurKeepsTheUnblurredShape)
+{
+    const string path = "m 0 0 l 90 0 90 24 0 24";
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        for (const string& position : {"\\pos(30,40)", "\\move(30,40,90,80)"}) {
+            const auto plain = RenderDrawing(position, path, 1, {}, renderer);
+            ASSERT_TRUE(any_of(plain.begin(), plain.end(), [](unsigned char c) { return c != 128; }));
+            EXPECT_EQ(plain, RenderDrawing(position + "\\be2147483648", path, 1, {0.5}, renderer));
+        }
+    }
+}
+
+TEST(OverallTest, ModGaussianUsesDefaultThresholdAndGradientPadding)
 {
     const string pos = "\\pos(100,100)";
     const string gradient = "\\1vc(0,FFFFFF,0,FFFFFF)";
-    const int edge = (125 * 640 + 100) * 4;
     const int right = (125 * 640 + 259) * 4;
-    EXPECT_EQ(250, RenderModBox(pos + gradient, 1)[right]);
-    EXPECT_EQ(248, RenderModBox(pos + gradient + "\\blur0.1", 1)[right]);
-    EXPECT_EQ(253, RenderModBox(pos + "\\blur0.33", 1)[edge]);
+    const auto unblurred = RenderModBox(pos + gradient, 1);
+    EXPECT_EQ(250, unblurred[right]);
+    EXPECT_EQ(unblurred, RenderModBox(pos + gradient + "\\blur0.33", 1));
+    EXPECT_LT(RenderModBox(pos + gradient + "\\blur1", 1)[right], unblurred[right]);
 
-    const string path = "m 0 0 l 160 0 160 50 0 50";
-    EXPECT_EQ(RenderDrawing(pos, path, 1, {}, "vsfilter_textsub"),
-              RenderDrawing(pos + "\\blur0.33", path, 1, {}, "vsfilter_textsub"));
+    const string edge = "\\be0.5";
+    EXPECT_EQ(RenderModBox(pos + gradient + edge, 1),
+              RenderModBox(pos + gradient + edge + "\\blur0.33", 1));
 }
 
-TEST(OverallTest, ModEdgeBlurRoundsOnlyTheFinalPassCount)
+TEST(OverallTest, ModEdgeBlurPreservesFractionalAnimation)
 {
     const string base = "\\pos(60,60)";
-    const auto once = RenderModBox(base + "\\be1", 1);
-    const auto twice = RenderModBox(base + "\\be2", 1);
-    EXPECT_NE(once, twice);
-    EXPECT_EQ(RenderModBox(base, 1), RenderModBox(base + "\\be0.49", 1));
-    EXPECT_EQ(once, RenderModBox(base + "\\be0.5", 1));
-    EXPECT_EQ(twice, RenderModBox(base + "\\be1.5", 1));
-    EXPECT_EQ(twice, RenderModBox(base + "\\be1.9", 1));
-    const string animated = base + "\\be0\\t(0,2000,\\be3.8)";
-    EXPECT_EQ(once, RenderModBox(animated, 0.78));
-    EXPECT_EQ(twice, RenderModBox(animated, 0.8));
-    EXPECT_EQ(twice, RenderModBox(animated, 1.0));
-    EXPECT_EQ(once, RenderModBox(base + "\\be0.49\\t(0,1000,\\be0.53)", .5));
+    EXPECT_NE(RenderModBox(base, 1), RenderModBox(base + "\\be0.49", 1));
+    EXPECT_NE(RenderModBox(base + "\\be1", 1), RenderModBox(base + "\\be1.5", 1));
+    EXPECT_NE(RenderModBox(base + "\\be2", 1), RenderModBox(base + "\\be1.5", 1));
+    const string animated = base + "\\be0\\t(0,2000,\\be4)";
+    EXPECT_EQ(RenderModBox(base + "\\be0.25", 1), RenderModBox(animated, 0.125));
+    EXPECT_EQ(RenderModBox(base + "\\be1.5", 1), RenderModBox(animated, 0.75));
+    EXPECT_EQ(RenderModBox(base + "\\be2", 1), RenderModBox(animated, 1));
+    EXPECT_EQ(RenderModBox(base + "\\be0.51", 1),
+              RenderModBox(base + "\\be0.49\\t(0,1000,\\be0.53)", 0.5));
 }
 
 TEST(OverallTest, ModEquivalentAnglesAndIdentityDistortionPreserveCoverage)
@@ -826,7 +835,7 @@ TEST(OverallTest, ModKaraokeSweepsTheBodyIndependentlyOfBlurAndOutline)
     };
     const string gradient = "\\1vc(FF,FF,FF,FF)\\2vc(FF00,FF00,FF00,FF00)";
     for (const auto& paint : {string(), gradient}) {
-        for (const auto* effect : {"", "\\be1", "\\blur8", "\\bord3\\blur8"}) {
+        for (const auto* effect : {"", "\\be1", "\\blur8", "\\bord3\\blur8", "\\be1.5\\blur8"}) {
             const auto tags = paint + effect;
             EXPECT_EQ(100, lastRed(tags, 0));
             EXPECT_EQ(140, lastRed(tags, 0.5));
