@@ -219,14 +219,23 @@ public:
 
 enum eftype
 {
-    EF_MOVE = 0,    // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3], t1=t[0], t2=t[1])} or {\pos(x=param[0], y=param[1])}
-    EF_ORG,         // {\org(x=param[0], y=param[1])}
+    EF_ORG = 0,     // {\org(x=param[0], y=param[1])}
     EF_FADE,        // {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])} or {\fad(t1=t[1], t2=t[2])
     EF_BANNER,      // Banner;delay=param[0][;lefttoright=param[1];fadeawaywidth=param[2]]
     EF_SCROLL,      // Scroll up/down=param[3];top=param[0];bottom=param[1];delay=param[2][;fadeawayheight=param[4]]
+    EF_NUMBEROFEFFECTS,
 };
 
-#define EF_NUMBEROFEFFECTS 5
+// Keep all coordinates in script units until the sample is taken.
+struct SubtitleMotion
+{
+    enum Type { Linear, Quadratic, Cubic, Radial } type = Linear;
+    ModPoint points[4] = {};
+    double angle[2] = {}, radius[2] = {};
+    int times[2] = { -1, -1 };
+
+    bool IsFixed() const { return type == Linear && points[0] == points[1]; }
+};
 
 class Effect
 {
@@ -323,12 +332,10 @@ public:
     bool                     m_animatedOutput = false; // Output can change even with a cached layout.
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
-    SharedPtrModEffectState  m_mod_effects;
+    std::unique_ptr<SubtitleMotion> m_motion;
+    std::unique_ptr<ModEffectState> m_mod_effects;
 
-    bool HasMovement() const
-    {
-        return m_effects[EF_MOVE] || (m_mod_effects && (m_mod_effects->feature_mask & MOD_EFFECT_MOVE));
-    }
+    bool HasMovement() const { return m_motion != nullptr; }
 
     bool HasOrigin() const
     {
@@ -584,7 +591,6 @@ private:
     double CalcAnimation(double dst, double src, bool fAnimate);
     COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
-    void NormalizeStyleSpacing(STSStyle& style) const;
 
     static bool HasImageTag(const AssTagList& tags);
     struct SubtitleLookup {

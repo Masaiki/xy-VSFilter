@@ -327,19 +327,22 @@ TEST(OverallTest, ModScrollingOverridesOnlyTheScrollingAxis)
     }
 }
 
-TEST(OverallTest, ModExplicitKaraokeBoundariesSurviveWordMerging)
+TEST(OverallTest, ExplicitKaraokeBoundariesSurviveWordMerging)
 {
-    auto draw = [](const string& next, double time) {
-        return RenderDrawing("\\p0\\pos(20,60)\\fs50\\1c&HFF&\\2c&HFF00&\\fsvp1\\k100",
-                             "AAA{\\fsvp1" + next + "}BBB", time, {}, "vsfilter_textsub_mod");
-    };
-    for (const string& boundary : {"\\kt150", "\\kt150\\k0", "\\kt150\\k0.01"}) {
-        SCOPED_TRACE(boundary);
-        EXPECT_EQ(draw("\\kt150\\k1", 1.25), draw(boundary, 1.25));
-        EXPECT_NE(draw(boundary, 1.25), draw(boundary, 1.5));
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        SCOPED_TRACE(renderer);
+        auto draw = [&](const string& next, double time) {
+            return RenderDrawing("\\p0\\pos(20,60)\\fs50\\1c&HFF&\\2c&HFF00&\\fsvp1\\k100",
+                                 "AAA{\\fsvp1" + next + "}BBB", time, {}, renderer);
+        };
+        for (const string& boundary : {"\\kt150", "\\kt150\\k0", "\\kt150\\k0.01"}) {
+            SCOPED_TRACE(boundary);
+            EXPECT_EQ(draw("\\kt150\\k1", 1.25), draw(boundary, 1.25));
+            EXPECT_NE(draw(boundary, 1.25), draw(boundary, 1.5));
+        }
+        EXPECT_NE(draw("\\k0", .5), draw("", .5));
+        EXPECT_EQ(draw("\\k0", .5), draw("\\k1", .5));
     }
-    EXPECT_NE(draw("\\k0", .5), draw("", .5));
-    EXPECT_EQ(draw("\\k0", .5), draw("\\k1", .5));
 }
 
 TEST(OverallTest, ModSplineUsesTheNextSegmentsStartAsItsEndpoint)
@@ -736,6 +739,20 @@ TEST(OverallTest, ModReverseKaraokeSwapsPaintSourcesWithColors)
     }
 }
 
+TEST(OverallTest, NegativeRotationReversesKaraokeSweepInBothModes)
+{
+    const string tags = "\\pos(300,180)\\kf200\\1c&HFF&\\2c&HFF00&\\frz-180";
+    const string box = "m 0 0 l 160 0 160 50 0 50";
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        SCOPED_TRACE(renderer);
+        const auto pixels = RenderDrawing(tags, box, 0.5, {}, renderer);
+        const auto* left = &pixels[(155 * 640 + 160) * 4];
+        const auto* right = &pixels[(155 * 640 + 280) * 4];
+        EXPECT_GT(left[1], left[2]);
+        EXPECT_GT(right[2], right[1]);
+    }
+}
+
 TEST(OverallTest, ModImageOffsetsTruncateAfterAnimation)
 {
     // Embedded 3x3 RGBA texture with distinct rows, columns and partial alpha.
@@ -823,6 +840,19 @@ TEST(OverallTest, ModKaraokeSweepsTheBodyIndependentlyOfBlurAndOutline)
         EXPECT_EQ(-1, lastRed(clipped, 0.25));
         EXPECT_EQ(180, lastRed(clipped, 1));
         EXPECT_EQ(238, lastRed(clipped, 1.75));
+    }
+}
+
+TEST(OverallTest, KaraokeSweepIncludesDividerPixelInBothModes)
+{
+    const string tags = "\\pos(100,100)\\1c&HFF&\\2c&HFF00&\\kf200";
+    const string box = "m 0 0 l 160 0 160 50 0 50";
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        SCOPED_TRACE(renderer);
+        const auto pixels = RenderDrawing(tags, box, 1, {}, renderer);
+        const auto* divider = &pixels[(125 * 640 + 180) * 4];
+        EXPECT_GT(divider[2], divider[1]);
+        EXPECT_GT(divider[5], divider[6]);
     }
 }
 

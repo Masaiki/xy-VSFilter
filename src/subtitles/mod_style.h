@@ -181,41 +181,27 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
 enum ModEffectFeature : uint32_t
 {
     MOD_EFFECT_NONE        = 0,
-    MOD_EFFECT_MOVE        = 1u << 0,
-    MOD_EFFECT_MOVING_ORG  = 1u << 1,
-    MOD_EFFECT_MOVING_CLIP = 1u << 2,
+    MOD_EFFECT_MOVING_ORG  = 1u << 0,
+    MOD_EFFECT_MOVING_CLIP = 1u << 1,
 };
 
 // Keep coordinates and radii in script units until the final sample.
 struct ModPoint
 {
     double x, y;
-};
 
-struct ModMotion
-{
-    enum Type { Linear, Quadratic, Cubic, Radial } type;
-    ModPoint points[4];
-    double angle[2], radius[2];
+    bool operator==(const ModPoint& other) const { return x == other.x && y == other.y; }
 };
 
 struct ModEffectState
 {
     uint32_t feature_mask = MOD_EFFECT_NONE;
-    ModMotion move = {};
-    int move_t[2] = { -1, -1 };
-
     ModPoint org_points[2] = {};
     int org_t[2] = { -1, -1 };
 
     ModPoint clip_points[2] = {};
     int clip_t[2] = { -1, -1 };
 };
-
-typedef std::shared_ptr<ModEffectState> SharedPtrModEffectState;
-typedef std::shared_ptr<const ModEffectState> SharedPtrConstModEffectState;
-
-ModEffectState& EnsureWritableModEffectState(SharedPtrModEffectState& state);
 
 class ModRandomGenerator
 {

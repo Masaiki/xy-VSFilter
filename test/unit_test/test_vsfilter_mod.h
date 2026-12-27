@@ -302,30 +302,40 @@ TEST(VsFilterModTest, ModModeWithoutModTagsKeepsSidecarsEmpty)
     }
 }
 
-TEST(VsFilterModTest, ModClipPreservesExactEdgesAtOutputSize)
+TEST(VsFilterModTest, ClipPreservesExactEdgesAtOutputSize)
 {
-    CCritSec lock;
-    CRenderedTextSubtitle renderer(&lock);
-    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
-    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
-    renderer.m_dstScreenSize = CSize(854, 480);
-    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
-    renderer.Add(L"Unclipped", true, 0, 1000);
-    renderer.Add(L"{\\clip(427,0,854,480)}Right half", true, 1000, 2000);
-    renderer.Sort();
-    const CRect output(0, 0, 1920, 1080);
-    ASSERT_TRUE(renderer.Init(output, output, CSize(854, 480)));
-    CSubtitle2List subtitles;
-    ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &subtitles));
-    ASSERT_FALSE(subtitles.IsEmpty());
-    EXPECT_EQ(1920, subtitles.GetHead().clipRect.right);
-    EXPECT_EQ(1080, subtitles.GetHead().clipRect.bottom);
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer.SetVsFilterCompatibilityMode(mode);
+        renderer.m_dstScreenSize = CSize(854, 480);
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"Unclipped", true, 0, 1000);
+        renderer.Add(L"{\\clip(427,0,854,480)\\t(0,1000,\\clip(426.5,0,854,480))}Right half",
+                     true, 1000, 2000);
+        renderer.Sort();
+        const CRect output(0, 0, 1920, 1080);
+        ASSERT_TRUE(renderer.Init(output, output, CSize(854, 480)));
+        CSubtitle2List subtitles;
+        ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &subtitles));
+        ASSERT_FALSE(subtitles.IsEmpty());
+        EXPECT_EQ(1920, subtitles.GetHead().clipRect.right);
+        EXPECT_EQ(1080, subtitles.GetHead().clipRect.bottom);
 
-    CSubtitle2List clipped;
-    ASSERT_EQ(S_OK, renderer.ParseScript(1000 * 10000i64, 25.0, &clipped));
-    ASSERT_FALSE(clipped.IsEmpty());
-    EXPECT_EQ(960, clipped.GetHead().clipRect.left);
-    EXPECT_EQ(1920, clipped.GetHead().clipRect.right);
+        CSubtitle2List clipped;
+        ASSERT_EQ(S_OK, renderer.ParseScript(1000 * 10000i64, 25.0, &clipped));
+        ASSERT_FALSE(clipped.IsEmpty());
+        EXPECT_EQ(960, clipped.GetHead().clipRect.left);
+        EXPECT_EQ(1920, clipped.GetHead().clipRect.right);
+
+        CSubtitle2List animated;
+        ASSERT_EQ(S_OK, renderer.ParseScript(1500 * 10000LL, 25, &animated));
+        ASSERT_FALSE(animated.IsEmpty());
+        EXPECT_EQ(959, animated.GetHead().clipRect.left);
+        EXPECT_EQ(1920, animated.GetHead().clipRect.right);
+    }
 }
 
 TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
@@ -1134,25 +1144,29 @@ TEST(VsFilterModTest, DirtyRectsSplitIntoOrderedDisjointBitmaps)
 
 TEST(VsFilterModTest, KaraokeAccumulatesFractionalCentisecondsBeforePublishingWords)
 {
-    CCritSec lock;
-    CRenderedTextSubtitle renderer(&lock);
-    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
-    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
-    renderer.m_dstScreenSize = CSize(640, 360);
-    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
-    renderer.Add(L"{\\k1.25}A{\\K1.25}B{\\kf1.9}C{\\kt1.15\\ko1.35}D{\\k}E", true, 0, 3000);
-    renderer.Sort();
-    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
-    CSubtitle2List lines;
-    ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &lines));
-    ASSERT_FALSE(lines.IsEmpty());
-    const int expected[][2] = {{0, 12}, {12, 25}, {25, 44}, {11, 25}, {25, 1025}};
-    int i = 0;
-    for (const auto& range : expected) {
-        const auto word = FindTextWord(lines.GetHead().s, i++);
-        ASSERT_TRUE(word);
-        EXPECT_EQ(range[0], word->m_kstart);
-        EXPECT_EQ(range[1], word->m_kend);
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer.SetVsFilterCompatibilityMode(mode);
+        renderer.m_dstScreenSize = CSize(640, 360);
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\k1.25}A{\\K1.25}B{\\kf1.9}C{\\kt1.15\\ko1.35}D{\\k}E", true, 0, 3000);
+        renderer.Sort();
+        ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+        CSubtitle2List lines;
+        ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &lines));
+        ASSERT_FALSE(lines.IsEmpty());
+        const int expected[][2] = {{0, 12}, {12, 25}, {25, 44}, {11, 25}, {25, 1025}};
+        int i = 0;
+        for (const auto& range : expected) {
+            const auto word = FindTextWord(lines.GetHead().s, i++);
+            ASSERT_TRUE(word);
+            EXPECT_TRUE(word->m_startsSyllable);
+            EXPECT_EQ(range[0], word->m_kstart);
+            EXPECT_EQ(range[1], word->m_kend);
+        }
     }
 }
 
@@ -1287,7 +1301,7 @@ TEST(VsFilterModTest, DefaultModeDegradesRndxSkippingModPrefix)
 }
 
 // \mover(...) degrades to \move using the bracket params; a 4-arg mover satisfies
-// \move's count==4 guard and produces EF_MOVE, without touching MOD sidecars.
+// \move's count==4 guard and produces linear movement, without touching MOD sidecars.
 TEST(VsFilterModTest, DefaultModeDegradesMoverToMoveEffect)
 {
     CCritSec lock;
@@ -1304,7 +1318,7 @@ TEST(VsFilterModTest, DefaultModeDegradesMoverToMoveEffect)
     CSubtitle2List subtitles;
     ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &subtitles));
     ASSERT_FALSE(subtitles.IsEmpty());
-    ASSERT_NE(nullptr, subtitles.GetHead().s->m_effects[EF_MOVE]);
+    ASSERT_TRUE(subtitles.GetHead().s->HasMovement());
     EXPECT_EQ(nullptr, subtitles.GetHead().s->m_mod_effects.get());
 }
 
@@ -1433,28 +1447,86 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\1img(swatch.png,6,-4)\t(0,10
 
 TEST(VsFilterModTest, FirstValidOriginAndMovementWinAcrossDialects)
 {
-    CCritSec lock;
-    CRenderedTextSubtitle renderer(&lock);
-    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
-    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
-    renderer.m_dstScreenSize = CSize(640, 360);
-    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
-    renderer.Add(L"{\\org(10,20)\\org(30,40,50,60)\\moves3(0,0,10,10,20,0)\\pos(1,2,30)}A", true, 0, 1000);
-    renderer.Sort();
-    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        renderer.SetVsFilterCompatibilityMode(mode);
+        const CSize size(640, 360);
+        const CRect rect(0, 0, size.cx, size.cy);
+        renderer.m_dstScreenSize = size;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\an7\\org(10,20)\\org(30,40,50,60)\\mover(0,0,20,10,0,0,0,0)"
+                     L"\\pos(1,2,30)\\pos(3,4)}A", true, 0, 1000);
+        renderer.Add(L"{\\an7\\org(30,40,50,60)\\org(10,20)\\pos(1,2,30)\\pos(3,4)"
+                     L"\\move(0,0,20,10)}B", true, 1000, 2000);
+        renderer.Sort();
+        ASSERT_TRUE(renderer.Init(rect, rect, size));
 
-    CSubtitle2List subtitles;
-    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &subtitles));
-    ASSERT_FALSE(subtitles.IsEmpty());
-    const CSubtitle2& line = subtitles.GetHead();
-    EXPECT_EQ(10 * 8, line.org2.x);
-    EXPECT_EQ(20 * 8, line.org2.y);
-    ASSERT_NE(nullptr, line.s->m_mod_effects.get());
-    EXPECT_NE(0u, line.s->m_mod_effects->feature_mask & MOD_EFFECT_MOVE);
-    EXPECT_EQ(nullptr, line.s->m_effects[EF_MOVE]);
-    const auto word = FindTextWord(line.s, 0);
-    ASSERT_NE(nullptr, word.get());
-    EXPECT_EQ(nullptr, word->m_mod_style.get());
+        const bool mod = mode == VSFILTER_COMPATIBILITY_MOD;
+        CSubtitle2List moving;
+        ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000LL, 25, &moving));
+        ASSERT_FALSE(moving.IsEmpty());
+        const auto& first = moving.GetHead();
+        EXPECT_EQ(CPoint(10 * 8, 20 * 8), first.org2);
+        EXPECT_EQ(mod ? CPoint(10 * 8, 5 * 8) : CPoint(3 * 8, 4 * 8), first.org);
+        EXPECT_EQ(nullptr, first.s->m_mod_effects.get());
+        const auto a = FindTextWord(first.s, 0);
+        ASSERT_NE(nullptr, a.get());
+        EXPECT_EQ(nullptr, a->m_mod_style.get());
+
+        CSubtitle2List positioned;
+        ASSERT_EQ(S_OK, renderer.ParseScript(1500 * 10000LL, 25, &positioned));
+        ASSERT_FALSE(positioned.IsEmpty());
+        const auto& second = positioned.GetHead();
+        EXPECT_EQ(mod ? CPoint(40 * 8, 50 * 8) : CPoint(10 * 8, 20 * 8), second.org2);
+        EXPECT_EQ(mod ? CPoint(1 * 8, 2 * 8) : CPoint(3 * 8, 4 * 8), second.org);
+        const auto b = FindTextWord(second.s, 0);
+        ASSERT_NE(nullptr, b.get());
+        if (mod) {
+            ASSERT_NE(nullptr, b->m_mod_style.get());
+            EXPECT_DOUBLE_EQ(30 * 80, b->m_mod_style->z);
+        } else {
+            EXPECT_EQ(nullptr, b->m_mod_style.get());
+        }
+    }
+}
+
+TEST(VsFilterModTest, SamplesFractionalMovementAndDrawingBaselineInBothModes)
+{
+    for (auto mode : {VSFILTER_COMPATIBILITY_XY, VSFILTER_COMPATIBILITY_MOD}) {
+        SCOPED_TRACE(mode);
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+        renderer.SetVsFilterCompatibilityMode(mode);
+        const CSize size(640, 360);
+        const CRect rect(0, 0, size.cx, size.cy);
+        renderer.m_dstScreenSize = size;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"{\\an7\\move(10.11,20.75,10.17,20.75,100,900)\\p1\\pbo.75\\bord0\\shad0}"
+                     L"m 0 0 l 20 0 0 20", true, 0, 1000);
+        renderer.Add(L"{\\an7\\pos(10.14,20.75)\\p1\\pbo.75\\bord0\\shad0}m 0 0 l 20 0 0 20",
+                     true, 1000, 2000);
+        renderer.Sort();
+        ASSERT_TRUE(renderer.Init(rect, rect, size));
+
+        // The midpoint is 81 in layout units. Interpolating rounded endpoints gives 80.
+        const int samples[][2] = {{100, 80}, {500, 81}, {900, 81}, {250, 80}, {1500, 81}};
+        for (const auto& sample : samples) {
+            SCOPED_TRACE(sample[0]);
+            CSubtitle2List lines;
+            ASSERT_EQ(S_OK, renderer.ParseScript(sample[0] * 10000LL, 25, &lines));
+            ASSERT_FALSE(lines.IsEmpty());
+            const auto& line = lines.GetHead();
+            EXPECT_EQ(CPoint(sample[1], 166), line.org);
+            EXPECT_EQ(nullptr, line.s->m_mod_effects.get());
+            ASSERT_NE(nullptr, line.s->m_simplePolygon);
+            EXPECT_EQ(6, line.s->m_simplePolygon->m_descent);
+            EXPECT_EQ(sample[0] >= 1000, line.s->HasFixedCoverage());
+        }
+    }
 }
 
 TEST(VsFilterModTest, XyRecognizesNamedStyleWithModPrefix)

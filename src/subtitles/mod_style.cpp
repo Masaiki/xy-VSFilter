@@ -827,16 +827,6 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
     return result;
 }
 
-ModEffectState& EnsureWritableModEffectState(SharedPtrModEffectState& state)
-{
-    if (!state) {
-        state.reset(DEBUG_NEW ModEffectState());
-    } else if (!state.unique()) {
-        state.reset(DEBUG_NEW ModEffectState(*state));
-    }
-    return *state;
-}
-
 ModRandomGenerator::ModRandomGenerator(uint32_t seed)
     : m_state(seed)
 {
