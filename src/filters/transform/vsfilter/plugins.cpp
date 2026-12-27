@@ -72,7 +72,7 @@ protected:
 private:
     FILETIME m_lastWrite = {};
 
-    CComPtr<ISubPicProvider> LoadSource(const CString& fn, int charset, bool showErrors)
+    CComPtr<ISubPicProvider> LoadSource(const CString& fn, int charset, CString* error = nullptr)
     {
         CComPtr<ISubPicProvider> source;
         if (!m_renderer) {
@@ -89,7 +89,7 @@ private:
         auto* text = new CRenderedTextSubtitle(&m_csSubLock);
         source = static_cast<ISubPicProvider*>(text);
         m_renderer->Configure(*text);
-        if (!text->Open(fn, charset, CString(), showErrors)) source.Release();
+        if (!text->Open(fn, charset, CString(), error)) source.Release();
         return source;
     }
 
@@ -107,7 +107,7 @@ private:
         if (!snapshot.Open(file, CFile::modeRead | CFile::shareDenyWrite)) return;
         FILETIME stamp;
         if (!GetFileTime(snapshot.m_hFile, nullptr, nullptr, &stamp)) return;
-        auto source = LoadSource(file, m_CharSet, false);
+        auto source = LoadSource(file, m_CharSet);
         if (!source) return;
         m_simple_provider.Release();
         m_pSubPicProvider = source;
@@ -115,14 +115,14 @@ private:
     }
 
 protected:
-    bool OpenSource(const CString& fn, int charset)
+    bool OpenSource(const CString& fn, int charset, CString* error = nullptr)
     {
         CAutoLock lock(&RenderLock());
         WIN32_FILE_ATTRIBUTE_DATA info = {};
         GetFileAttributesEx(fn, GetFileExInfoStandard, &info);
         // An explicit configuration change must never keep rendering the old file.
         m_simple_provider.Release();
-        m_pSubPicProvider = LoadSource(fn, charset, true);
+        m_pSubPicProvider = LoadSource(fn, charset, error);
         SetFileName(m_pSubPicProvider ? fn : CString());
         if (!m_pSubPicProvider) return false;
         m_CharSet = charset;
@@ -311,20 +311,22 @@ static TextSubRenderer textSubFunctions[] = {TextSub, TextSubLibass, TextSubMod}
 class CTextSubFilter : virtual public CFilter
 {
 public:
-    explicit CTextSubFilter(const TextSubRenderer& renderer, CString fn = _T(""),
-                            int CharSet = DEFAULT_CHARSET, float fps = -1)
+    explicit CTextSubFilter(const TextSubRenderer& renderer, float fps = -1)
     {
         m_renderer = &renderer;
-        m_CharSet = CharSet;
         m_fps = fps;
-        if (!fn.IsEmpty()) Open(fn, CharSet);
     }
 
     int GetCharSet() const { return m_CharSet; }
 
-    bool Open(CString fn, int CharSet)
+    using CFilter::OpenSource;
+
+    int OpenSelection(const CString& fn, int charset)
     {
-        return OpenSource(fn, CharSet);
+        CString error;
+        if (OpenSource(fn, charset, &error)) return 0;
+        if (!error.IsEmpty()) AfxMessageBox(error, MB_OK | MB_ICONERROR);
+        return 1;
     }
 };
 
@@ -422,7 +424,7 @@ public:
                     return 1;
                 }
 
-                return Open(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData)) ? 0 : 1;
+                return OpenSelection(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData));
             }
 
             void StringProc(const FilterActivation* fa, const FilterFunctions* ff, char* str) {
@@ -507,7 +509,7 @@ public:
         {
             FilterActivation* fa = (FilterActivation*)lpVoid;
             auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
-            static_cast<CTextSubVirtualDubFilter*>(filter)->Open(CString(*argv[0].asString()), argv[1].asInt());
+            static_cast<CTextSubVirtualDubFilter*>(filter)->OpenSource(CString(*argv[0].asString()), argv[1].asInt());
         }
 
         ScriptFunctionDef vobsub_func_defs[] = {
@@ -667,7 +669,7 @@ public:
                     return 1;
                 }
 
-                return Open(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData)) ? 0 : 1;
+                return OpenSelection(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData));
             }
 
             void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str) {
@@ -751,7 +753,7 @@ public:
         {
             VDXFilterActivation* fa = (VDXFilterActivation*)lpVoid;
             auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
-            static_cast<CTextSubVirtualDubFilter*>(filter)->Open(CString(*argv[0].asString()), argv[1].asInt());
+            static_cast<CTextSubVirtualDubFilter*>(filter)->OpenSource(CString(*argv[0].asString()), argv[1].asInt());
         }
 
         VDXScriptFunctionDef vobsub_func_defs[] = {
@@ -926,10 +928,13 @@ public:
         public:
             CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn,
                                    const TextSubRenderer& renderer, int CharSet, float fps, bool mask = false)
-                : CTextSubFilter(renderer, CString(fn), CharSet, fps)
+                : CTextSubFilter(renderer, fps)
                 , CAvisynthFilter(c, env, mask) {
-                if (!IsOpen()) {
-                    env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
+                CString error;
+                if (!OpenSource(CString(fn), CharSet, &error)) {
+                    const char* name = mask ? renderer.maskName : renderer.name;
+                    if (!error.IsEmpty()) env->ThrowError("%s: %s (%s)", name, CStringA(error).GetString(), fn);
+                    env->ThrowError("%s: Can't open \"%s\"", name, fn);
                 }
             }
         };
@@ -1052,10 +1057,13 @@ public:
             CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn,
                                    const TextSubRenderer& renderer, int CharSet, float fps,
                                    std::unique_ptr<VFRTranslator> vfr, bool mask = false)
-                : CTextSubFilter(renderer, CString(fn), CharSet, fps)
+                : CTextSubFilter(renderer, fps)
                 , CAvisynthFilter(c, env, std::move(vfr), mask) {
-                if (!IsOpen()) {
-                    env->ThrowError("%s: Can't open \"%s\"", mask ? renderer.maskName : renderer.name, fn);
+                CString error;
+                if (!OpenSource(CString(fn), CharSet, &error)) {
+                    const char* name = mask ? renderer.maskName : renderer.name;
+                    if (!error.IsEmpty()) env->ThrowError("%s: %s (%s)", name, CStringA(error).GetString(), fn);
+                    env->ThrowError("%s: Can't open \"%s\"", name, fn);
                 }
             }
         };
@@ -1339,12 +1347,17 @@ public:
             }
 
             const CString path(CA2W(file, CP_UTF8));
-            if (renderer)
-                filter->subtitles = std::make_unique<CTextSubFilter>(*renderer, path, charset);
-            else
+            CString error;
+            if (renderer) {
+                auto text = std::make_unique<CTextSubFilter>(*renderer);
+                text->OpenSource(path, charset, &error);
+                filter->subtitles = std::move(text);
+            } else {
                 filter->subtitles = std::make_unique<CVobSubFilter>(path);
+            }
             if (!filter->subtitles->IsOpen()) {
-                api->mapSetError(out, "xyvsf: cannot open subtitle file");
+                if (error.IsEmpty()) error = _T("xyvsf: cannot open subtitle file");
+                api->mapSetError(out, CT2A(error, CP_UTF8));
                 return;
             }
             if (rgb24 || fmt.bitsPerSample == 16) {

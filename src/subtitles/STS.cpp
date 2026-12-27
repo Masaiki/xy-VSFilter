@@ -2987,8 +2987,9 @@ void CSimpleTextSubtitle::CreateSegments()
     LogSegments(m_segments);
 }
 
-bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, bool showErrors)
+bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, CString* error)
 {
+    if (error) error->Empty();
     Empty();
     m_ass_context.UnloadASS();
 
@@ -3012,10 +3013,10 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, bool showE
     // its temporary file on return.
     const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
         m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
-    return(Open(&f, CharSet, name, defer_events, showErrors));
+    return(Open(&f, CharSet, name, defer_events, error));
 }
 
-static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s = CString())
+static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s)
 {
     size_t n = 0;
     f->Seek(from, CFile::begin);
@@ -3025,10 +3026,10 @@ static size_t CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to, CString& s 
 
 bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
 {
-    return Open(f, CharSet, name, false, true);
+    return Open(f, CharSet, name, false, nullptr);
 }
 
-bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events, bool showErrors)
+bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool defer_events, CString* error)
 {
     Empty();
 
@@ -3045,12 +3046,13 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
         {
             if(m_entries.GetCount() > 0)
             {
-                CString lastLine;
-                size_t n = CountLines(f, pos, f->GetPosition(), lastLine);
-                CString msg;
-                msg.Format(_T("Unable to parse the subtitle file. Syntax error at line %Iu:\n\"%s\""), n + 1, lastLine);
-                if (showErrors) AfxMessageBox(msg, MB_OK | MB_ICONERROR);
-                else XY_LOG_WARN(msg.GetString());
+                if (error || ENABLE_XY_LOG) {
+                    CString lastLine, message;
+                    const size_t n = CountLines(f, pos, f->GetPosition(), lastLine);
+                    message.Format(_T("Unable to parse the subtitle file. Syntax error at line %Iu:\n\"%s\""), n + 1, lastLine);
+                    if (error) *error = message;
+                    XY_LOG_WARN(message.GetString());
+                }
                 Empty();
                 break;
             }

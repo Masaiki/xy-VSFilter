@@ -936,7 +936,7 @@ TEST(LibassBitmapFileTest, IndexedAccessLoadsDeferredSegments)
         bool HasLegacySegments() const { return !m_segments.IsEmpty(); }
     } subtitle(&lock);
     const auto open = [&] {
-        return subtitle.Open(L"test\\unit_test\\fixtures\\libass_regression.ass", DEFAULT_CHARSET, L"", false);
+        return subtitle.Open(L"test\\unit_test\\fixtures\\libass_regression.ass", DEFAULT_CHARSET);
     };
 
     ASSERT_TRUE(open());
