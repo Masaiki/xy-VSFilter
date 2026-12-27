@@ -345,6 +345,21 @@ TEST(OverallTest, ExplicitKaraokeBoundariesSurviveWordMerging)
     }
 }
 
+TEST(OverallTest, StandardAssSharesPixelsExceptForScaledPerspective)
+{
+    auto draw = [](const string& renderer, const string& angle, int scale) {
+        return RenderDrawing("\\move(25.25,30,75,55)\\bord2.2\\shad1.5\\blur0.8\\be1.25"
+            "\\1a&H40&\\kf220\\fscx102.5\\frz12" + angle,
+            "m 0 0 l 155 0 155 60 0 60", 1, {0.25, 1.5}, renderer, scale);
+    };
+    const auto flat = draw("vsfilter_textsub", "", 2);
+    ASSERT_TRUE(any_of(flat.begin(), flat.end(), [](unsigned char c) { return c != 128; }));
+    EXPECT_EQ(flat, draw("vsfilter_textsub_mod", "", 2));
+    // At PlayRes both focal lengths coincide. Only depth should reveal a difference.
+    EXPECT_EQ(draw("vsfilter_textsub", "\\fry50", 1), draw("vsfilter_textsub_mod", "\\fry50", 1));
+    EXPECT_NE(draw("vsfilter_textsub", "\\fry50", 2), draw("vsfilter_textsub_mod", "\\fry50", 2));
+}
+
 TEST(OverallTest, SplineUsesTheNextSegmentsStartAsItsEndpoint)
 {
     auto check = [](const string& path, int x, int y, int expected) {

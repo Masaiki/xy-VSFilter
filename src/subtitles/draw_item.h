@@ -35,14 +35,10 @@ public:
     bool  fBorder;
     SharedPtrConstModPaintSource mod_paint_source;
 
-    bool  use_addition_draw;
-
     SharedPtrDrawItemHashKey m_key;
 public:
     CRectCoor2 GetDirtyRect();
     static CRectCoor2 Draw        ( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
-    static CRectCoor2 AlphaBltDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
-    static CRectCoor2 AdditionDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
     static CRectCoor2 ModPaintDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect );
     const SharedPtrDrawItemHashKey& GetHashKey();
 
@@ -61,6 +57,13 @@ typedef CAtlList<DrawItem> DrawItemList;
 typedef CAtlList<DrawItemList> DrawItemListList;
 
 
+// Only valid for the duration of one call. The caller owns the RGB32 plane.
+struct DirectDrawTarget
+{
+    XyBitmap bitmap;
+    CAtlList<CRectCoor2>& dirty;
+};
+
 struct CompositeDrawItem;
 typedef CAtlList<CompositeDrawItem> CompositeDrawItemList;
 typedef CAtlList<CompositeDrawItemList> CompositeDrawItemListList;
@@ -75,8 +78,8 @@ public:
     static CRectCoor2 GetDirtyRect( CompositeDrawItem& item );
 
     static CComPtr<XySubRenderFrame> Draw(CompositeDrawItemListList& compDrawItemListList,
-        const XySubRenderFrameConfig& config, bool allowAddition);
-    static void DrawDirect(XyBitmap& target, CompositeDrawItemListList& compDrawItemListList);
+        const XySubRenderFrameConfig& config);
+    static void DrawDirect(DirectDrawTarget& target, CompositeDrawItemListList& compDrawItemListList);
 };
 
 struct GroupedDrawItems

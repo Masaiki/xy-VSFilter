@@ -1974,7 +1974,6 @@ CAtlArray<AssCmdPosLevel> CRenderedTextSubtitle::m_cmd_pos_level;
 CRenderedTextSubtitle::CRenderedTextSubtitle(CCritSec* pLock)
     : CSubPicProviderImpl(pLock)
     , m_target_scale_x(1.0), m_target_scale_y(1.0)
-    , m_direct_render_target(NULL)
 {
     if( m_cmdMap.IsEmpty() )
     {
@@ -4264,7 +4263,7 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         EvictInactive(t, fps);
     }
     m_active.from = t;
-    m_active.until = m_direct_render_target ? t : TranslateSegmentEnd(segment, fps);
+    m_active.until = TranslateSegmentEnd(segment, fps);
     m_sla.AdvanceToSegment(segment, stss->subs);
     for (int entry : m_active.order)
     {
@@ -4458,25 +4457,19 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx(SubPicDesc& spd, REFERENCE_TIME rt,
     }
 
     CComPtr<IXySubRenderFrame> sub_render_frame;
-    XyBitmap direct;
-    if (IsVsFilterModMode() && spd.type == MSP_RGB32) {
+    if (spd.type == MSP_RGB32 && ActualRenderBackend() == SUBTITLE_RENDER_BACKEND_VSFILTER) {
         if (!spd.bits || spd.bpp != 32 || spd.w <= 0 || spd.h <= 0) return E_INVALIDARG;
-        // Blend each layer into the caller's RGB32 plane to avoid rounding twice.
-        // Leave the owned allocation (bits) empty for this borrowed surface.
-        direct.type = XyBitmap::PACK;
-        direct.w = spd.w;
-        direct.h = spd.h;
-        direct.pitch = spd.pitch;
-        direct.bpp = spd.bpp;
-        direct.plans[0] = spd.bits;
-        m_direct_render_target = &direct;
+        // Blend each layer into the borrowed RGB32 plane, rounding just once.
+        DirectDrawTarget target{{}, rectList};
+        target.bitmap.type = XyBitmap::PACK;
+        target.bitmap.w = spd.w;
+        target.bitmap.h = spd.h;
+        target.bitmap.pitch = spd.pitch;
+        target.bitmap.bpp = spd.bpp;
+        target.bitmap.plans[0] = spd.bits;
+        return RenderFrame(&sub_render_frame, spd.type, video_rect, video_rect, output_size, rt, fps, &target);
     }
     HRESULT hr = RenderEx(&sub_render_frame, spd.type, video_rect, video_rect, output_size, rt, fps);
-    if (m_direct_render_target) {
-        m_direct_render_target = NULL;
-        rectList.AddTail(CRectCoor2(0, 0, spd.w, spd.h));
-        return hr;
-    }
     if (SUCCEEDED(hr) && sub_render_frame)
     {
         int count = 0;
@@ -4573,8 +4566,8 @@ namespace
     // Preserve script order without constructing and hashing a tree of tiny
     // intersecting bitmaps.
     bool DrawDensePolygons(const CSubtitle2List& subs, CRect video, const CRect& margin,
-                           const XySubRenderFrameConfig& config, size_t regularLimit,
-                           XyBitmap* direct, CComPtr<XySubRenderFrame>& frame)
+                           const XySubRenderFrameConfig& config, DirectDrawTarget* direct,
+                           CComPtr<XySubRenderFrame>& frame)
     {
         std::vector<PolygonLayer> layers;
         layers.reserve(subs.GetCount());
@@ -4596,7 +4589,16 @@ namespace
             }
             else
             {
-                if (layers.size() - polygons >= regularLimit) return false;
+                if (layers.size() - polygons >= 128) return false;
+                // Keep per-pixel paint in its own bitmap regions. Direct
+                // rendering draws into a single surface regardless of paint.
+                if (!direct) {
+                    for (POSITION word = s.m_words.GetHeadPosition(); word; ) {
+                        const auto& mod = s.m_words.GetNext(word)->m_mod_style;
+                        if (mod && (HasVariableModPaint(*mod, 0, 1) || HasVariableModPaint(*mod, 2, 3)))
+                            return false;
+                    }
+                }
                 layer.regular = std::make_unique<CompositeDrawItemList>();
             }
             layers.push_back(std::move(layer));
@@ -4653,8 +4655,12 @@ namespace
         bounds.top &= ~1;
         bounds.right = (bounds.right + 1) & ~1;
         bounds.bottom = (bounds.bottom + 1) & ~1;
+        if (direct) {
+            bounds &= CRect(0, 0, direct->bitmap.w, direct->bitmap.h);
+            direct->dirty.AddTail(bounds);
+        }
         auto pixels = direct ? nullptr : std::make_shared<XyBitmap>(bounds, config.InvertedSpace());
-        XyBitmap* bitmap = direct ? direct : pixels.get();
+        XyBitmap* bitmap = direct ? &direct->bitmap : pixels.get();
         // Bands own disjoint scanlines. Preserve script order within each band.
         // Oversubscribe when particles cluster on a few rows, while limiting
         // repeated work for large overlays and high resolution frames.
@@ -4716,6 +4722,14 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
     const RECT& video_rect, const RECT& subtitle_target_rect,
     const SIZE& original_video_size,
     REFERENCE_TIME rt, double fps )
+{
+    return RenderFrame(subRenderFrame, spd_type, video_rect, subtitle_target_rect,
+        original_video_size, rt, fps, nullptr);
+}
+
+HRESULT CRenderedTextSubtitle::RenderFrame(IXySubRenderFrame** subRenderFrame, int spd_type,
+    const RECT& video_rect, const RECT& subtitle_target_rect,
+    const SIZE& original_video_size, REFERENCE_TIME rt, double fps, DirectDrawTarget* direct)
 {
     TRACE_RENDERER_REQUEST("Begin RenderEx rt"<<rt);
     if (!subRenderFrame)
@@ -4791,9 +4805,9 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
             std::chrono::steady_clock::now() - started).count());
     };
     const XySubRenderFrameConfig config(color_space, video_rect, subtitle_target_rect, m_render_settings);
-    if (m_active.frame && ms >= m_active.from && ms < m_active.until &&
+    if (!direct && m_active.frame && ms >= m_active.from && ms < m_active.until &&
         m_active.entryCount == m_entries.GetCount() && (m_mode == TIME || m_active.fps == fps) &&
-        m_active.frame->config == config && !m_direct_render_target) {
+        m_active.frame->config == config) {
         prepare();
         return m_active.frame.QueryInterface(subRenderFrame);
     }
@@ -4829,33 +4843,27 @@ STDMETHODIMP CRenderedTextSubtitle::RenderEx( IXySubRenderFrame**subRenderFrame,
         m_subtitle_target_rect.right - m_video_rect.right,
         m_subtitle_target_rect.bottom - m_video_rect.bottom);
     CComPtr<XySubRenderFrame> sub_render_frame;
-    const bool mod = IsVsFilterModMode();
-    // MOD frame consumers expect separate text and drawing regions. Direct
-    // RGB32 output has no bitmap boundaries to preserve.
-    const size_t regularLimit = mod && !m_direct_render_target ? 0 : 128;
     const bool batched = sub2List.GetCount() >= MinDensePolygons &&
-        DrawDensePolygons(sub2List, m_video_rect, margin_rect, config, regularLimit,
-                          m_direct_render_target, sub_render_frame);
+        DrawDensePolygons(sub2List, m_video_rect, margin_rect, config, direct, sub_render_frame);
     if (!batched)
     {
         CompositeDrawItemListList compDrawItemListList;
         DoRender(m_video_rect.Size(), m_video_rect.TopLeft(), margin_rect, sub2List, &compDrawItemListList, config);
         TRACE_RENDERER_REQUEST("Begin Draw");
-        if (m_direct_render_target) {
-            CompositeDrawItem::DrawDirect(*m_direct_render_target, compDrawItemListList);
+        if (direct) {
+            CompositeDrawItem::DrawDirect(*direct, compDrawItemListList);
         } else {
-            // MOD always alpha-blends in draw order. AdditionDraw only supports packed xy frames.
-            sub_render_frame = CompositeDrawItem::Draw(compDrawItemListList, config, !mod && color_space != XY_CS_AYUV_PLANAR);
+            sub_render_frame = CompositeDrawItem::Draw(compDrawItemListList, config);
         }
     }
     sub2List.RemoveAll();
-    if (m_active.until > ms) {
+    if (!direct && m_active.until > ms) {
         m_active.frame = sub_render_frame;
     }
 
     ShrinkCache();
     prepare();
-    if (m_direct_render_target) return hr;
+    if (direct) return hr;
 
     TRACE_RENDERER_REQUEST("Finished");
     *subRenderFrame = sub_render_frame.Detach();

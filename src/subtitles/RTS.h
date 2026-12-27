@@ -58,6 +58,7 @@ class CPolygon;
 class CClipper;
 typedef std::shared_ptr<CClipper> SharedPtrCClipper;
 
+struct DirectDrawTarget;
 struct CompositeDrawItem;
 typedef CAtlList<CompositeDrawItem> CompositeDrawItemList;
 typedef CAtlList<CompositeDrawItemList> CompositeDrawItemListList;
@@ -569,8 +570,10 @@ private:
     int                      m_period;//1000/m_fps
     double                   m_target_scale_x, m_target_scale_y;
     bool                     m_movable;
-    // Set only while MOD CSRI rendering targets the caller's RGB32 surface.
-    XyBitmap*                m_direct_render_target;
+
+    HRESULT RenderFrame(IXySubRenderFrame** subRenderFrame, int spd_type,
+        const RECT& video_rect, const RECT& subtitle_target_rect,
+        const SIZE& original_video_size, REFERENCE_TIME rt, double fps, DirectDrawTarget* direct);
 
     static void InitCmdMap();
 

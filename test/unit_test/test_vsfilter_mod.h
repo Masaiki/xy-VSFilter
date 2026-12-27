@@ -554,13 +554,15 @@ TEST(VsFilterModTest, LegacyRasterDoesNotChangeModOutput)
             renderer->Sort();
             EXPECT_TRUE(renderer->Init(rect, rect, size));
         }
-        if (drawLegacyFirst) {
+        auto draw = [&](CRenderedTextSubtitle& renderer) {
             CComPtr<IXySubRenderFrame> frame;
-            EXPECT_EQ(S_OK, legacy.RenderEx(&frame, MSP_RGBA, rect, rect, size, 50000000, 10));
-        }
-        CComPtr<IXySubRenderFrame> frame;
-        EXPECT_EQ(S_OK, mod.RenderEx(&frame, MSP_RGBA, rect, rect, size, 50000000, 10));
-        return SingleBitmapPixels(frame);
+            EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, rect, rect, size, 50000000, 10));
+            return SingleBitmapPixels(frame);
+        };
+        if (!drawLegacyFirst) return draw(mod);
+        const auto pixels = draw(legacy);
+        EXPECT_EQ(pixels, draw(mod));
+        return pixels;
     };
     const auto cold = drawMod(false);
     ASSERT_FALSE(cold.empty());
@@ -1002,6 +1004,9 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
         CRect bbox;
         for (int ms = 0; ms < 1000; ms += 40)
             ASSERT_EQ(S_OK, renderer.Render(spd, ms * 10000LL, 25, bbox));
+        EXPECT_FALSE(bbox.IsRectEmpty());
+        EXPECT_LT(bbox.Width(), size.cx);
+        EXPECT_LT(bbox.Height(), size.cy);
     } else {
         for (int ms = 0; ms < 1000; ms += 40)
             EXPECT_TRUE(render(ms) == NULL);
@@ -1041,7 +1046,7 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
     if (mode == VSFILTER_COMPATIBILITY_XY) {
         ASSERT_EQ(1, warmCount);
     } else {
-        ASSERT_GT(warmCount, 1); // MOD preserves separate text and drawing regions.
+        ASSERT_GT(warmCount, 1); // Keep gradients and images in separate regions.
     }
     for (int i = 0; i < warmCount; ++i) {
         CRect a, b;
@@ -1056,6 +1061,7 @@ TEST(VsFilterModTest, DenseLookaheadMatchesColdDrawOnEntry)
 {
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_XY);
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD);
+    CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_XY, true);
     CheckDenseLookaheadMatchesColdDrawOnEntry(VSFILTER_COMPATIBILITY_MOD, true);
 }
 

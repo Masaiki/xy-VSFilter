@@ -54,13 +54,6 @@ CRectCoor2 DrawItem::Draw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoo
         return ModPaintDraw(bitmap, draw_item, clip_rect);
     }
 
-    return draw_item.use_addition_draw
-        ? AdditionDraw(bitmap, draw_item, clip_rect)
-        : AlphaBltDraw(bitmap, draw_item, clip_rect);
-}
-
-CRectCoor2 DrawItem::AlphaBltDraw( XyBitmap* bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect )
-{
     CRect result;
     SharedPtrGrayImage2 alpha_mask;
     draw_item.clipper->Paint(&alpha_mask);
@@ -166,25 +159,6 @@ CRectCoor2 DrawItem::ModPaintDraw(XyBitmap* bitmap, DrawItem& draw_item,
     return result;
 }
 
-CRectCoor2 DrawItem::AdditionDraw( XyBitmap *bitmap, DrawItem& draw_item, const CRectCoor2& clip_rect )
-{
-    TRACE_DRAW("AdditionDraw");
-    CRect result;
-    SharedPtrGrayImage2 alpha_mask;
-    draw_item.clipper->Paint(&alpha_mask);
-
-    ASSERT(draw_item.overlay_paint_machine);
-    const auto& overlay = draw_item.overlay_paint_machine->Paint();
-
-    const SharedPtrByte& alpha = Rasterizer::CompositeAlphaMask(overlay, draw_item.clip_rect & clip_rect, alpha_mask.get(),
-        draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody, draw_item.fBorder,
-        &result);
-
-    Rasterizer::AdditionDraw(bitmap, overlay, result, alpha.get(),
-        draw_item.xsub, draw_item.ysub, draw_item.switchpts, draw_item.fBody, draw_item.fBorder);
-    return result;
-}
-
 SharedPtrDrawItem DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& overlay_paint_machine, const CRect& clipRect,
     const SharedPtrCClipperPaintMachine &clipper, int xsub, int ysub, const DWORD* switchpts, bool fBody, bool fBorder,
     const SharedPtrConstModPaintSource& mod_paint_source )
@@ -200,8 +174,6 @@ SharedPtrDrawItem DrawItem::CreateDrawItem( const SharedPtrOverlayPaintMachine& 
     result->fBody   = fBody;
     result->fBorder = fBorder;
     result->mod_paint_source = mod_paint_source;
-
-    result->use_addition_draw = false;
 
     return result;
 }
@@ -330,11 +302,10 @@ private:
     std::vector<int> m_members;
 };
 
-void DecideDrawMethod(CompositeDrawItemListList& compDrawItemListList, const std::vector<CRect>& rects);
 }
 
 static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
-    CAtlArray<GroupedDrawItems>& output, bool allowAddition)
+    CAtlArray<GroupedDrawItems>& output)
 {
     std::vector<CRect> rects;
     for (POSITION list_pos = input.GetHeadPosition(); list_pos; ) {
@@ -342,7 +313,6 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
         for (POSITION pos = list.GetHeadPosition(); pos; )
             rects.push_back(CompositeDrawItem::GetDirtyRect(list.GetNext(pos)));
     }
-    if (allowAddition) DecideDrawMethod(input, rects);
     const DirtyRectGroups groups(rects);
     output.SetCount(groups.rects.size());
     for (size_t id = 0; id < groups.rects.size(); ++id)
@@ -364,10 +334,10 @@ static void BuildGroupedDrawItems(CompositeDrawItemListList& input,
 }
 
 CComPtr<XySubRenderFrame> CompositeDrawItem::Draw(CompositeDrawItemListList& compDrawItemListList,
-    const XySubRenderFrameConfig& config, bool allowAddition )
+    const XySubRenderFrameConfig& config)
 {
     CAtlArray<GroupedDrawItems> grouped_draw_items;
-    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, allowAddition);
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
 
     CComPtr<XySubRenderFrame> frame = DEBUG_NEW XySubRenderFrame(config, grouped_draw_items.GetCount());
     BitmapMruCache* cache = CacheManager::GetBitmapMruCache();
@@ -397,75 +367,23 @@ CComPtr<XySubRenderFrame> CompositeDrawItem::Draw(CompositeDrawItemListList& com
     return frame;
 }
 
-void CompositeDrawItem::DrawDirect(XyBitmap& target,
+void CompositeDrawItem::DrawDirect(DirectDrawTarget& target,
     CompositeDrawItemListList& compDrawItemListList)
 {
     CAtlArray<GroupedDrawItems> grouped_draw_items;
-    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items, false);
+    BuildGroupedDrawItems(compDrawItemListList, grouped_draw_items);
     // Each group owns a disjoint region of the host frame. Resolve lazy
     // masks before any of the workers read a shared draw item.
-    for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i)
-        grouped_draw_items[i].PrepareMasks();
+    const CRect screen(0, 0, target.bitmap.w, target.bitmap.h);
+    for (size_t i = 0; i < grouped_draw_items.GetCount(); ++i) {
+        auto& group = grouped_draw_items[i];
+        group.clip_rect &= screen;
+        target.dirty.AddTail(group.clip_rect);
+        group.PrepareMasks();
+    }
     RunDrawTasks(grouped_draw_items.GetCount(), [&](size_t i) {
-        grouped_draw_items[i].Draw(&target);
+        grouped_draw_items[i].Draw(&target.bitmap);
     });
-}
-
-namespace
-{
-void DecideDrawMethod( CompositeDrawItemListList& compDrawItemListList, const std::vector<CRect>& rects )
-{
-    int count = static_cast<int>(rects.size());
-    if (count>128)//this implementation is too slow for input of large scale
-    {
-        return;
-    }
-    bool not_lowest[128];
-    memset(not_lowest, 0, sizeof(not_lowest));
-
-    POSITION list_pos = compDrawItemListList.GetHeadPosition();
-    int rect_index = 0;
-    bool *not_lowest1 = not_lowest;
-    for (;list_pos;)
-    {
-        CompositeDrawItemList& compDrawItemList = compDrawItemListList.GetNext(list_pos);
-        POSITION item_pos = compDrawItemList.GetHeadPosition();
-        for (; item_pos; )
-        {
-            CompositeDrawItem& comp_draw_item = compDrawItemList.GetNext(item_pos);
-            const CRect &rect = rects[rect_index++];
-
-            bool *not_lowest2 = not_lowest1;
-            for (int other = rect_index; other < count; ++other)
-            {
-                const CRect &other_rect = rects[other];
-                not_lowest2++;
-                if (!*not_lowest2)
-                {
-                    if (!(rect.left  >= other_rect.right ||
-                          rect.right <= other_rect.left  ||
-                          rect.top   >= other_rect.bottom||
-                          rect.bottom<= other_rect.top))
-                    {
-                        *not_lowest2 = true;
-                    }
-                }
-            }
-            if (!*not_lowest1)
-            {
-                if (comp_draw_item.shadow ) comp_draw_item.shadow->use_addition_draw  = true;
-                int n = !!comp_draw_item.body + !!comp_draw_item.outline + !!comp_draw_item.shadow;
-                if (n==1 || 
-                    (!comp_draw_item.shadow && comp_draw_item.outline && !comp_draw_item.outline->fBody))
-                {
-                    if (comp_draw_item.body   ) comp_draw_item.body->use_addition_draw    = true;
-                    if (comp_draw_item.outline) comp_draw_item.outline->use_addition_draw = true;
-                }
-            }
-            not_lowest1++;
-        }
-    }
-}
 }
 
 //////////////////////////////////////////////////////////////////////////
