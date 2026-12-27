@@ -265,6 +265,39 @@ vector<unsigned char> RenderModBox(const string& tags, double time, int width = 
 }
 }
 
+TEST(OverallTest, ModScrollingOverridesOnlyTheScrollingAxis)
+{
+    auto render = [](const string& effect, const string& tag) {
+        const string script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0," + effect + ",{" + tag + "}Text\n";
+        auto* renderer = csri_renderer_byname((string("vsfilter_textsub_mod") + suffix).c_str(), nullptr);
+        return RenderSample(csri_open_mem(renderer, script.data(), script.size(), nullptr));
+    };
+    for (const string& effect : {"Banner;5", "Scroll up;0;360;5", "Scroll down;0;360;5"}) {
+        SCOPED_TRACE(effect);
+        const auto expected = render(effect, "\\pos(200,150)");
+        EXPECT_NE(expected, render("", "\\pos(200,150)"));
+        EXPECT_EQ(expected, render(effect, "\\move(100,100,300,200)"));
+        EXPECT_EQ(expected, render(effect, "\\moves3(100,100,200,150,300,200)"));
+    }
+}
+
+TEST(OverallTest, ModExplicitKaraokeBoundariesSurviveWordMerging)
+{
+    auto draw = [](const string& next, double time) {
+        return RenderDrawing("\\p0\\pos(20,60)\\fs50\\1c&HFF&\\2c&HFF00&\\fsvp1\\k100",
+                             "AAA{\\fsvp1" + next + "}BBB", time, {}, "vsfilter_textsub_mod");
+    };
+    for (const string& boundary : {"\\kt150", "\\kt150\\k0", "\\kt150\\k0.01"}) {
+        SCOPED_TRACE(boundary);
+        EXPECT_EQ(draw("\\kt150\\k1", 1.25), draw(boundary, 1.25));
+        EXPECT_NE(draw(boundary, 1.25), draw(boundary, 1.5));
+    }
+    EXPECT_NE(draw("\\k0", .5), draw("", .5));
+    EXPECT_EQ(draw("\\k0", .5), draw("\\k1", .5));
+}
+
 TEST(OverallTest, ModSplineUsesTheNextSegmentsStartAsItsEndpoint)
 {
     auto check = [](const string& path, int x, int y, int xy, int mod) {
