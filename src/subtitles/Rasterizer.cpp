@@ -1060,9 +1060,9 @@ bool Rasterizer::ModBlur(const Overlay& input_overlay, float be_strength,
     output_overlay->CleanUp();
     output_overlay->mfWideOutlineEmpty = input_overlay.mfWideOutlineEmpty;
 
-    // VSFilterMod stores \be as an integer and expands the raster by one
-    // pixel for each non-zero \be, regardless of its numeric strength.
-    const int mod_be = max(0, static_cast<int>(be_strength + 0.5f));
+    // Word styles already contain the final pass count. Each nonzero
+    // count expands the raster by one pixel regardless of strength.
+    const int mod_be = static_cast<int>(be_strength);
     int blur_adjust = mod_be > 0 ? 8 : 0;
     if (gaussian_blur_strength > 0)
         blur_adjust += static_cast<int>(gaussian_blur_strength * 3 * 8 + 0.5) | 1;

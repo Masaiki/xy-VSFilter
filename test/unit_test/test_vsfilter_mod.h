@@ -844,7 +844,6 @@ static void CheckDenseLookaheadMatchesColdDrawOnEntry(VsFilterCompatibilityMode 
     if (mode == VSFILTER_COMPATIBILITY_MOD) {
         ASSERT_TRUE(file.IsValid());
         CStringW path = file.GetPath();
-        path.Replace(L'\\', L'/'); // Backslashes delimit ASS tags.
         CStringW text;
         text.Format(L"{\\pos(60,130)\\t(0,500,\\1img(%s,1,2))}Image", path.GetString());
         renderer.Add(text, true, 1000, 2000);
@@ -1031,7 +1030,31 @@ TEST(VsFilterModTest, DirtyRectsSplitIntoOrderedDisjointBitmaps)
     CheckDirtyRectsSplitIntoOrderedDisjointBitmaps(VSFILTER_COMPATIBILITY_MOD);
 }
 
-TEST(VsFilterModTest, AnimatedRandomAmplitudeUsesModIntegerStorage)
+TEST(VsFilterModTest, KaraokeAccumulatesFractionalCentisecondsBeforePublishingWords)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    renderer.m_dstScreenSize = CSize(640, 360);
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\k1.25}A{\\K1.25}B{\\kf1.9}C{\\kt1.15\\ko1.35}D{\\k}E", true, 0, 3000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(CRect(0, 0, 640, 360), CRect(0, 0, 640, 360), CSize(640, 360)));
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(0, 25.0, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    const int expected[][2] = {{0, 12}, {12, 25}, {25, 44}, {11, 25}, {25, 1025}};
+    int i = 0;
+    for (const auto& range : expected) {
+        const auto word = FindTextWord(lines.GetHead().s, i++);
+        ASSERT_TRUE(word);
+        EXPECT_EQ(range[0], word->m_kstart);
+        EXPECT_EQ(range[1], word->m_kend);
+    }
+}
+
+TEST(VsFilterModTest, ModWordUsesTheInterpolatedRandomRange)
 {
     CCritSec lock;
     CRenderedTextSubtitle renderer(&lock);

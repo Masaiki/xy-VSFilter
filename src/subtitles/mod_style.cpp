@@ -478,15 +478,24 @@ bool ModJitterState::operator==(const ModJitterState& rhs) const
         && seed == rhs.seed;
 }
 
+REFERENCE_TIME ModJitterState::Period() const
+{
+    // The frame cache and the random sequence must use the same tick boundary.
+    return period_100ns >= 1 && period_100ns < static_cast<double>(LLONG_MAX)
+        ? static_cast<REFERENCE_TIME>(round(period_100ns)) : 1;
+}
+
 CPoint ModJitterState::GetOffset(REFERENCE_TIME rt) const
 {
-    const int64_t period = period_100ns > 0 ? period_100ns : 1;
-    const uint32_t frame_seed = static_cast<uint32_t>((seed + rt / period) * 100);
+    const uint32_t frame_seed = static_cast<uint32_t>(seed + rt / Period()) * 100u;
     ModRandomGenerator random(frame_seed);
-    const int x_range = left + right;
-    const int y_range = up + down;
-    const int x = x_range > 0 ? random.Next() % x_range - left : 0;
-    const int y = y_range > 0 ? random.Next() % y_range - up : 0;
+    auto offset = [&](double before, double after) {
+        const int low = static_cast<int>(before);
+        const int high = static_cast<int>(after);
+        return low + high > 0 ? random.Next() % (low + high) - low : 0;
+    };
+    const int x = offset(left, right);
+    const int y = offset(up, down);
     return CPoint(x, y);
 }
 
@@ -567,11 +576,35 @@ ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state)
     return *state;
 }
 
-SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState& state)
+SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state)
 {
-    if (state) {
-        state->RecomputePathHash();
+    if (!state) return {};
+
+    // Words share a path and a gradient when their sampled values agree.
+    // Keep fractional overrides in the parser for subsequent transforms.
+    auto& word = EnsureWritableModStyleState(state);
+    if (word.feature_mask & MOD_FEATURE_RANDOM) {
+        auto amplitude = [](double v) { return v > 0 && v < INT_MAX / 200 + 1 ? trunc(v) : 0; };
+        word.random_x = amplitude(word.random_x);
+        word.random_y = amplitude(word.random_y);
+        word.random_z = amplitude(word.random_z);
+        if (!word.random_x && !word.random_y && !word.random_z)
+            word.feature_mask &= ~MOD_FEATURE_RANDOM;
     }
+    if (word.feature_mask & MOD_FEATURE_VERTICAL_SPACING) {
+        word.vertical_spacing = trunc(word.vertical_spacing);
+        if (!word.vertical_spacing) word.feature_mask &= ~MOD_FEATURE_VERTICAL_SPACING;
+    }
+    if (word.feature_mask & MOD_FEATURE_JITTER) {
+        auto distance = [](double v) { return v >= 0 && v <= INT_MAX / 2 ? trunc(v) : 0; };
+        auto& jitter = word.jitter;
+        jitter.left = distance(jitter.left);
+        jitter.right = distance(jitter.right);
+        jitter.up = distance(jitter.up);
+        jitter.down = distance(jitter.down);
+        jitter.period_100ns = static_cast<double>(jitter.Period());
+    }
+    word.RecomputePathHash();
     return state;
 }
 

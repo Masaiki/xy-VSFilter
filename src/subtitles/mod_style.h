@@ -91,15 +91,13 @@ struct ModPaintLayerState
 
 struct ModJitterState
 {
-    int left;
-    int right;
-    int up;
-    int down;
-    int period_100ns;
+    double left, right, up, down;
+    double period_100ns;
     int seed;
 
     ModJitterState();
     bool operator==(const ModJitterState& rhs) const;
+    REFERENCE_TIME Period() const;
     CPoint GetOffset(REFERENCE_TIME rt) const;
 };
 
@@ -132,7 +130,7 @@ typedef std::shared_ptr<ModStyleState> SharedPtrModStyleState;
 typedef std::shared_ptr<const ModStyleState> SharedPtrConstModStyleState;
 
 ModStyleState& EnsureWritableModStyleState(SharedPtrModStyleState& state);
-SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState& state);
+SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state);
 
 class ModPaintSource
 {

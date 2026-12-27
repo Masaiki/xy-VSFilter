@@ -141,6 +141,75 @@ TEST(FontFallbackTest, ModScalesRawWidthWithoutLosingHalfStep)
     EXPECT_EQ(390, width(100, false));
 }
 
+TEST(FontFallbackTest, ModQuantizesGlyphOrientationAtGdiPrecision)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(640, 360);
+    const CRect rect(0, 0, 640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET)->fontName = L"Arial";
+    renderer.Add(L"{\\an8\\fs32\\fsp1\\frs0}dddddddd"
+                 L"{\\frs0.09}dddddddd{\\frs-0.09}dddddddd"
+                 L"{\\frs0.1}dddddddd{\\frs360.1}dddddddd"
+                 L"{\\frs-0.1}dddddddd{\\frs0.09\\t(0,1000,\\frs0.15)}dddddddd", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000LL, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    auto& words = lines.GetHead().s->m_words;
+    ASSERT_EQ(7u, words.GetCount());
+    POSITION pos = words.GetHeadPosition();
+    const auto plain = words.GetNext(pos);
+    for (double angle : {0.0, 0.0, 0.1, 0.1, -0.1, 0.1}) {
+        const auto word = words.GetNext(pos);
+        ASSERT_TRUE(word->m_mod_style);
+        EXPECT_DOUBLE_EQ(angle, word->m_mod_style->font_orientation);
+        if (angle == 0) EXPECT_EQ(plain->m_width, word->m_width);
+        PathDataCacheKey key(*word), plainKey(*plain);
+        key.UpdateHashValue();
+        plainKey.UpdateHashValue();
+        EXPECT_EQ(angle == 0, key == plainKey);
+    }
+}
+
+TEST(FontFallbackTest, ModPreservesFractionalFontOverrides)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(640, 360);
+    const CRect rect(0, 0, 640, 360);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET)->fontSize = 32;
+    renderer.Add(L"{\\fs32.9}A{\\r\\fs+1.9\\fsp-1.25}B{\\r\\fs-1.9}C"
+                 L"{\\r\\t(0,1000,\\fs+1.9)}D"
+                 L"{\\r\\t(0,1000,\\clip(0,0,640,360)\\fs64)}E"
+                 L"{\\r\\t(0,1000,\\t(0,2000,\\bord0)\\fs64)}F", true, 0, 1000);
+    renderer.Sort();
+    ASSERT_TRUE(renderer.Init(rect, rect, size));
+    CSubtitle2List lines;
+    ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000LL, 25, &lines));
+    ASSERT_FALSE(lines.IsEmpty());
+    auto& words = lines.GetHead().s->m_words;
+    ASSERT_EQ(6u, words.GetCount());
+    POSITION pos = words.GetHeadPosition();
+    EXPECT_DOUBLE_EQ(32.9, words.GetNext(pos)->m_style.get().fontSize / 64);
+    const auto& larger = words.GetNext(pos)->m_style.get();
+    EXPECT_DOUBLE_EQ(38.08, larger.fontSize / 64);
+    EXPECT_DOUBLE_EQ(-1.25, larger.fontSpacing / 64);
+    EXPECT_DOUBLE_EQ(25.92, words.GetNext(pos)->m_style.get().fontSize / 64);
+    EXPECT_DOUBLE_EQ(35.04, words.GetNext(pos)->m_style.get().fontSize / 64);
+    // Both the nested clip and the inner transform must leave \fs64 on the outer clock.
+    EXPECT_DOUBLE_EQ(48, words.GetNext(pos)->m_style.get().fontSize / 64);
+    EXPECT_DOUBLE_EQ(48, words.GetNext(pos)->m_style.get().fontSize / 64);
+}
+
 TEST(FontFallbackTest, SeparatesCachesByRendererMode)
 {
     CCritSec lock;
