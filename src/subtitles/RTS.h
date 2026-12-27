@@ -90,9 +90,7 @@ public:
     CWord(const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
         , double target_scale_x=1.0, double target_scale_y=1.0
         , bool round_to_whole_pixel_after_scale_to_target = false
-        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , double projection_scale_x = 1.0, double projection_scale_y = 1.0
-        , bool script_scaled_projection = false);
+        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState());
     CWord(const CWord&);
     virtual ~CWord();
 
@@ -123,10 +121,6 @@ public:
     bool              m_startsSyllable = false;
     int               m_width, m_ascent, m_descent;
     double            m_target_scale_x, m_target_scale_y;
-    // Perspective uses script-scaled focal lengths in MOD and a fixed
-    // focal length in xy. A generated opaque box has its own script scale.
-    double            m_projection_scale_x, m_projection_scale_y;
-    bool              m_script_scaled_projection;
     bool              m_round_to_whole_pixel_after_scale_to_target;//it is necessary to avoid some artifacts
 
     //friend class CWordCache;
@@ -163,9 +157,7 @@ public:
     CText(const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
         , double target_scale_x=1.0, double target_scale_y=1.0
         , TextRendererMode text_renderer_mode=TEXT_RENDERER_LEGACY_GDI
-        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , double projection_scale_x = 1.0, double projection_scale_y = 1.0
-        , bool script_scaled_projection = false);
+        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState());
     CText(const CText& src);
 
     virtual SharedPtrCWord Copy();
@@ -204,8 +196,7 @@ public:
         , double scalex, double scaley, double baseline
         , double target_scale_x=1.0, double target_scale_y=1.0
         , bool round_to_whole_pixel_after_scale_to_target = false
-        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , bool script_scaled_projection = false);
+        , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState());
     CPolygon(const CPolygon&);
     virtual ~CPolygon();
 

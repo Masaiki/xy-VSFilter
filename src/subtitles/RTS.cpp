@@ -180,18 +180,13 @@ CMyFont::CMyFont(const STSStyleBase& style, double orientation)
 CWord::CWord( const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , bool round_to_whole_pixel_after_scale_to_target/*=false*/
-    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , double projection_scale_x/*=1.0*/, double projection_scale_y/*=1.0*/
-    , bool script_scaled_projection/*=false*/)
+    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/)
     : m_style(style), m_str(DEBUG_NEW CStringW(str))
     , m_mod_style(mod_style)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_target_scale_x(target_scale_x), m_target_scale_y(target_scale_y)
-    , m_projection_scale_x(script_scaled_projection ? projection_scale_x : 1.0)
-    , m_projection_scale_y(script_scaled_projection ? projection_scale_y : 1.0)
-    , m_script_scaled_projection(script_scaled_projection)
     , m_round_to_whole_pixel_after_scale_to_target(round_to_whole_pixel_after_scale_to_target)
     //, m_pOpaqueBox(NULL)
 {
@@ -218,9 +213,6 @@ CWord::CWord( const CWord& src):m_str(src.m_str)
     m_descent                                    = src.m_descent;
     m_target_scale_x                             = src.m_target_scale_x;
     m_target_scale_y                             = src.m_target_scale_y;
-    m_projection_scale_x                         = src.m_projection_scale_x;
-    m_projection_scale_y                         = src.m_projection_scale_y;
-    m_script_scaled_projection                   = src.m_script_scaled_projection;
     m_round_to_whole_pixel_after_scale_to_target = src.m_round_to_whole_pixel_after_scale_to_target;
 }
 
@@ -470,8 +462,9 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
     const float cay = static_cast<float>(rotation_y.cosine);
     const float say = static_cast<float>(rotation_y.sine);
 
-    // Planar transforms have no depth. Projecting them anyway introduces
-    // rounding differences that depend on the focal length.
+    // Project in layout space before scaling to the output. The camera is
+    // 312.5 layout pixels away, independent of drawing precision and PlayRes.
+    constexpr float focal = 20000.0f; // 1/64-pixel path coordinates
     const bool perspective = sax || say || mod.z || mod.random_z;
 
     // A constant depth is shared by all four lanes. Only per-point
@@ -493,8 +486,7 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
         const __m128 sax_vec = _mm_set1_ps(sax);
         const __m128 cay_vec = _mm_set1_ps(cay);
         const __m128 say_vec = _mm_set1_ps(say);
-        const __m128 xzoomf = _mm_set1_ps(static_cast<float>(m_projection_scale_x * 20000.0));
-        const __m128 yzoomf = _mm_set1_ps(static_cast<float>(m_projection_scale_y * 20000.0));
+        const __m128 distance = _mm_set1_ps(focal);
         const __m128 min_focal = _mm_set1_ps(1000.0f);
         const __m128 target_scale_x = _mm_set1_ps(static_cast<float>(m_target_scale_x));
         const __m128 target_scale_y = _mm_set1_ps(static_cast<float>(m_target_scale_y));
@@ -567,12 +559,9 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
             point_z = _mm_sub_ps(xx, zz);
 
             if (perspective) {
-                __m128 denominator = _mm_add_ps(point_z, xzoomf);
-                xx = _mm_mul_ps(point_x, xzoomf);
-                point_x = _mm_div_ps(xx, _mm_max_ps(denominator, min_focal));
-                denominator = _mm_add_ps(point_z, yzoomf);
-                yy = _mm_mul_ps(point_y, yzoomf);
-                point_y = _mm_div_ps(yy, _mm_max_ps(denominator, min_focal));
+                const __m128 denominator = _mm_max_ps(_mm_add_ps(point_z, distance), min_focal);
+                point_x = _mm_div_ps(_mm_mul_ps(point_x, distance), denominator);
+                point_y = _mm_div_ps(_mm_mul_ps(point_y, distance), denominator);
             }
 
             point_x = _mm_mul_ps(point_x, target_scale_x);
@@ -679,13 +668,9 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
         yy = y;
         zz = x * say - z * cay;
 
-        // VSFilterMod uses the script-to-render scale as the focal length.
-        // Keeping this separate from m_target_scale is important when the
-        // video is rendered at a different size than PlayRes.
-        const float xzoomf = static_cast<float>(m_projection_scale_x * 20000.0);
-        const float yzoomf = static_cast<float>(m_projection_scale_y * 20000.0);
-        const float projected_x = perspective ? xx * xzoomf / max(zz + xzoomf, 1000.0f) : xx;
-        const float projected_y = perspective ? yy * yzoomf / max(zz + yzoomf, 1000.0f) : yy;
+        const float denominator = max(zz + focal, 1000.0f);
+        const float projected_x = perspective ? xx * focal / denominator : xx;
+        const float projected_y = perspective ? yy * focal / denominator : yy;
 
         const float scaled_x = projected_x * static_cast<float>(m_target_scale_x);
         const float scaled_y = projected_y * static_cast<float>(m_target_scale_y);
@@ -720,8 +705,7 @@ bool CWord::CreateOpaqueBox()
         m_width+w, m_ascent+m_descent+h,
                -w, m_ascent+m_descent+h);
     m_pOpaqueBox.reset( DEBUG_NEW CPolygon(FwSTSStyle(style), str, 0, 0, 0, 1.0/MAX_SUB_PIXEL, 1.0/MAX_SUB_PIXEL, 0,
-        m_target_scale_x, m_target_scale_y, false, m_mod_style,
-        m_script_scaled_projection) );
+        m_target_scale_x, m_target_scale_y, false, m_mod_style) );
     return(!!m_pOpaqueBox);
 }
 
@@ -742,10 +726,7 @@ bool CWord::operator==( const CWord& rhs ) const
         m_ascent          == rhs.m_ascent          &&
         m_descent         == rhs.m_descent         &&
         m_target_scale_x  == rhs.m_target_scale_x  &&
-        m_target_scale_y  == rhs.m_target_scale_y &&
-        m_projection_scale_x     == rhs.m_projection_scale_x     &&
-        m_projection_scale_y     == rhs.m_projection_scale_y &&
-        m_script_scaled_projection == rhs.m_script_scaled_projection);
+        m_target_scale_y  == rhs.m_target_scale_y);
     //m_pOpaqueBox
 }
 
@@ -755,11 +736,8 @@ bool CWord::operator==( const CWord& rhs ) const
 CText::CText( const FwSTSStyle& style, const CStringW& str, int ktype, int kstart, int kend
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , TextRendererMode text_renderer_mode/*=TEXT_RENDERER_LEGACY_GDI*/
-    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , double projection_scale_x/*=1.0*/, double projection_scale_y/*=1.0*/
-    , bool script_scaled_projection/*=false*/ )
-    : CWord(style, str, ktype, kstart, kend, target_scale_x, target_scale_y, false, mod_style,
-        projection_scale_x, projection_scale_y, script_scaled_projection)
+    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/)
+    : CWord(style, str, ktype, kstart, kend, target_scale_x, target_scale_y, false, mod_style)
     , m_text_renderer_mode(NormalizeTextRendererMode(text_renderer_mode))
 {
     if(m_str.Get() == L" ")
@@ -969,11 +947,9 @@ CPolygon::CPolygon( const FwSTSStyle& style, const CStringW& str, int ktype, int
     , double scalex, double scaley, double baseline
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , bool round_to_whole_pixel_after_scale_to_target/*=false*/
-    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , bool script_scaled_projection/*=false*/)
+    , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/)
     : CWord(style, str, ktype, kstart, kend, target_scale_x, target_scale_y,
-        round_to_whole_pixel_after_scale_to_target, mod_style, scalex, scaley,
-        script_scaled_projection)
+        round_to_whole_pixel_after_scale_to_target, mod_style)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
     ParseStr();
@@ -2467,11 +2443,9 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, const FwST
     const SharedPtrConstModStyleState& mod_style)
 {
     if(!sub) return;
-    const bool mod = IsVsFilterModMode();
     auto append = [&](const CStringW& text) {
         auto word = std::make_shared<CText>(style, text, m_ktype, m_kstart, KaraokeEndMs(),
-            m_target_scale_x, m_target_scale_y, m_text_renderer_mode, mod_style,
-            sub->m_scalex, sub->m_scaley, mod);
+            m_target_scale_x, m_target_scale_y, m_text_renderer_mode, mod_style);
         // An explicit syllable may have zero duration, just like a continuation.
         word->m_startsSyllable = m_pendingSyllable;
         m_pendingSyllable = false;
@@ -2530,7 +2504,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
     {
         std::rotate(recent.begin(), recent.end() - 1, recent.end());
         word = std::make_shared<CPolygon>(style, str, m_ktype, m_kstart, KaraokeEndMs(), sx, sy,
-            m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y, false, mod_style, IsVsFilterModMode());
+            m_polygonBaselineOffset, m_target_scale_x, m_target_scale_y, false, mod_style);
         recent.front() = word;
     }
     word->m_startsSyllable = m_pendingSyllable;

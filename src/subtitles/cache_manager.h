@@ -73,8 +73,6 @@ public:
         m_text_renderer_mode = text ? text->m_text_renderer_mode : TEXT_RENDERER_LEGACY_GDI;
         if (word.m_mod_style && word.m_mod_style->PathFeatures())
             m_mod_geometry = word.m_mod_style;
-        m_projection_scale_x = word.m_projection_scale_x;
-        m_projection_scale_y = word.m_projection_scale_y;
         m_str_id = word.m_str.GetId();
     }
     PathDataCacheKey(const PathDataCacheKey& key)
@@ -84,8 +82,6 @@ public:
         ,m_style(key.m_style)
         ,m_text_renderer_mode(key.m_text_renderer_mode)
         ,m_mod_geometry(key.m_mod_geometry)
-        ,m_projection_scale_x(key.m_projection_scale_x)
-        ,m_projection_scale_y(key.m_projection_scale_y)
         ,m_hash_value(key.m_hash_value){}
     bool operator==(const PathDataCacheKey& key)const
     {
@@ -95,8 +91,6 @@ public:
             && m_text_renderer_mode==key.m_text_renderer_mode
             && (m_mod_geometry == key.m_mod_geometry ||
                 (m_mod_geometry && key.m_mod_geometry && m_mod_geometry->SamePath(*key.m_mod_geometry)))
-            && m_projection_scale_x==key.m_projection_scale_x
-            && m_projection_scale_y==key.m_projection_scale_y
             && ( m_style==key.m_style || CompareSTSStyle(m_style, key.m_style) );
     }
     bool operator==(const CWord& key)const
@@ -119,17 +113,14 @@ protected:
     FwSTSStyle m_style;
     TextRendererMode m_text_renderer_mode;
     SharedPtrConstModStyleState m_mod_geometry;
-    double m_projection_scale_x, m_projection_scale_y;
 };
 
 class ScanLineData2CacheKey: public PathDataCacheKey
 {
 public:
-    ScanLineData2CacheKey(const CWord& word, const POINT& org):PathDataCacheKey(word),m_org(org) { }
-    ScanLineData2CacheKey(const ScanLineData2CacheKey& key)
-        :PathDataCacheKey(key)
-        ,m_org(key.m_org)
-        ,m_hash_value(key.m_hash_value) { }
+    ScanLineData2CacheKey(const CWord& word, const POINT& org)
+        : PathDataCacheKey(word), m_org(org),
+          m_target_scale_x(word.m_target_scale_x), m_target_scale_y(word.m_target_scale_y) {}
 
     bool operator==(const ScanLineData2CacheKey& key)const;
 
@@ -141,6 +132,7 @@ public:
 public:
     ULONG m_hash_value;
     POINT m_org;
+    double m_target_scale_x, m_target_scale_y;
 };
 
 class OverlayNoBlurKey: public ScanLineData2CacheKey

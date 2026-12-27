@@ -357,23 +357,23 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     const SharedPtrCWord word = FindTextWord(subtitles.GetHead().s, 0);
     ASSERT_NE(nullptr, word.get());
 
-    PathDataCacheKey base_key(*word);
+    ScanLineData2CacheKey base_key(*word, CPoint(0, 0));
     base_key.UpdateHashValue();
 
-    word->m_projection_scale_x *= 2;
-    PathDataCacheKey scale_x_key(*word);
+    word->m_target_scale_x *= 2;
+    ScanLineData2CacheKey scale_x_key(*word, CPoint(0, 0));
     scale_x_key.UpdateHashValue();
     EXPECT_FALSE(base_key == scale_x_key);
     EXPECT_NE(base_key.GetHashValue(), scale_x_key.GetHashValue());
 
-    word->m_projection_scale_x /= 2;
-    word->m_projection_scale_y *= 2;
-    PathDataCacheKey scale_y_key(*word);
+    word->m_target_scale_x /= 2;
+    word->m_target_scale_y *= 2;
+    ScanLineData2CacheKey scale_y_key(*word, CPoint(0, 0));
     scale_y_key.UpdateHashValue();
     EXPECT_FALSE(base_key == scale_y_key);
     EXPECT_NE(base_key.GetHashValue(), scale_y_key.GetHashValue());
 
-    word->m_projection_scale_y /= 2;
+    word->m_target_scale_y /= 2;
 
     // Force a collision on both architectures, including the Win32 case.
     auto first = std::make_shared<ModStyleState>();

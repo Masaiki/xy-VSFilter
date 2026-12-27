@@ -130,16 +130,15 @@ TEST(FontFallbackTest, ScalesRawWidthWithoutLosingHalfStep)
 
     // Control the measured advance independently of the installed Arial version.
     style.fontSpacing = 3120 - glyphWidth;
-    auto width = [&](double percent, bool mod) {
+    auto width = [&](double percent) {
         style.fontScaleX = percent;
-        CText text(FwSTSStyle(style), L"A", 0, 0, 0, 1, 1, TEXT_RENDERER_LEGACY_GDI, {}, 1, 1, mod);
+        CText text(FwSTSStyle(style), L"A", 0, 0, 0);
         return text.m_width;
     };
-    EXPECT_EQ(390, width(100, false));
-    EXPECT_EQ(449, width(115, false));
-    EXPECT_EQ(449, width(115, true));
-    EXPECT_EQ(780, width(200, true));
-    EXPECT_EQ(390, width(100, false));
+    EXPECT_EQ(390, width(100));
+    EXPECT_EQ(449, width(115));
+    EXPECT_EQ(780, width(200));
+    EXPECT_EQ(390, width(100));
 }
 
 TEST(FontFallbackTest, ModQuantizesGlyphOrientationAtGdiPrecision)

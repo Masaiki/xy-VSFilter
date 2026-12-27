@@ -345,19 +345,35 @@ TEST(OverallTest, ExplicitKaraokeBoundariesSurviveWordMerging)
     }
 }
 
-TEST(OverallTest, StandardAssSharesPixelsExceptForScaledPerspective)
+TEST(OverallTest, StandardAssSharesPixelsAtAnyScale)
 {
     auto draw = [](const string& renderer, const string& angle, int scale) {
         return RenderDrawing("\\move(25.25,30,75,55)\\bord2.2\\shad1.5\\blur0.8\\be1.25"
             "\\1a&H40&\\kf220\\fscx102.5\\frz12" + angle,
             "m 0 0 l 155 0 155 60 0 60", 1, {0.25, 1.5}, renderer, scale);
     };
-    const auto flat = draw("vsfilter_textsub", "", 2);
-    ASSERT_TRUE(any_of(flat.begin(), flat.end(), [](unsigned char c) { return c != 128; }));
-    EXPECT_EQ(flat, draw("vsfilter_textsub_mod", "", 2));
-    // At PlayRes both focal lengths coincide. Only depth should reveal a difference.
-    EXPECT_EQ(draw("vsfilter_textsub", "\\fry50", 1), draw("vsfilter_textsub_mod", "\\fry50", 1));
-    EXPECT_NE(draw("vsfilter_textsub", "\\fry50", 2), draw("vsfilter_textsub_mod", "\\fry50", 2));
+    for (int scale : {1, 2}) {
+        for (const string& angle : {"", "\\fry50", "\\frx30\\fry15"}) {
+            const auto xy = draw("vsfilter_textsub", angle, scale);
+            ASSERT_TRUE(any_of(xy.begin(), xy.end(), [](unsigned char c) { return c != 128; }));
+            EXPECT_EQ(xy, draw("vsfilter_textsub_mod", angle, scale));
+        }
+    }
+}
+
+TEST(OverallTest, DrawingPrecisionDoesNotChangePerspective)
+{
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        for (const string& angle : {"\\fry50", "\\frx50", "\\frx30\\fry15\\frz10"}) {
+            const string tags = "\\pos(80,90)\\org(160,120)" + angle;
+            auto draw = [&](bool doubled) {
+                return RenderDrawing(tags + (doubled ? "\\p2" : "\\p1"),
+                    doubled ? "m 0 0 l 320 0 320 120 0 120" : "m 0 0 l 160 0 160 60 0 60",
+                    1, {}, renderer, 2);
+            };
+            EXPECT_EQ(draw(false), draw(true)) << renderer << angle;
+        }
+    }
 }
 
 TEST(OverallTest, SplineUsesTheNextSegmentsStartAsItsEndpoint)

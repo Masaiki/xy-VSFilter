@@ -138,10 +138,6 @@ ULONG PathDataCacheKey::UpdateHashValue()
     const uint64_t mod_hash = m_mod_geometry ? m_mod_geometry->path_hash : 0;
     m_hash_value += static_cast<ULONG>(mod_hash ^ (mod_hash >> 32));
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += hash_value(m_projection_scale_x);
-    m_hash_value += (m_hash_value<<5);
-    m_hash_value += hash_value(m_projection_scale_y);
-    m_hash_value += (m_hash_value<<5);
     m_hash_value += style.charSet;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += CStringElementTraits<CString>::Hash(style.fontName);
@@ -169,7 +165,8 @@ bool ScanLineData2CacheKey::operator==( const ScanLineData2CacheKey& key ) const
 {
     AddFuncCalls(ScanLineData2CacheKey_EQUAL);
     return 
-        this->m_style.get().borderStyle == key.m_style.get().borderStyle
+        m_target_scale_x == key.m_target_scale_x && m_target_scale_y == key.m_target_scale_y
+        && this->m_style.get().borderStyle == key.m_style.get().borderStyle
         && fabs(this->m_style.get().outlineWidthX - key.m_style.get().outlineWidthX) < 0.000001
         && fabs(this->m_style.get().outlineWidthY - key.m_style.get().outlineWidthY) < 0.000001
         && fabs(this->m_style.get().fontScaleX - key.m_style.get().fontScaleX) < 0.000001
@@ -187,6 +184,10 @@ ULONG ScanLineData2CacheKey::UpdateHashValue()
 {
     const STSStyle& style = m_style.get();
     m_hash_value = __super::UpdateHashValue();
+    m_hash_value += (m_hash_value<<5);
+    m_hash_value += hash_value(m_target_scale_x);
+    m_hash_value += (m_hash_value<<5);
+    m_hash_value += hash_value(m_target_scale_y);
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_org.x;
     m_hash_value += (m_hash_value<<5);
