@@ -18,8 +18,9 @@ as random displacement. In xy mode, the same text starts with the standard
 `\r` style reset followed by the style name `nd20`.
 
 MOD mode follows the [corrected behavior](vsfiltermod-reference.md) of the
-Masaiki fork.
-If a script compensated for the fork's behavior, check these settings.
+Masaiki fork. Older builds can produce different pixels for the same script.
+If you use reference screenshots, compare them again before updating your
+baseline. Check scripts that compensated for these differences.
 
 - Use ASS BGR colors for solid overrides and transitions out of gradients.
 - Specify moving `\org` and `\movevc` times in milliseconds at any resolution.
@@ -40,6 +41,13 @@ If a script compensated for the fork's behavior, check these settings.
   complete all their turns.
 - A single-color gradient now matches a solid fill with the same opacity.
   Remove any extra color or alpha adjustment used to compensate for it.
+- Ordinary static rotations also use a more accurate value of π. Check
+  antialiased edges, especially with `\distort` or `\z` perspective.
+  Multicolor gradients can differ by a channel level after rounding.
+- `Banner` controls horizontal movement and `Scroll` controls vertical
+  movement. A simultaneous `\move` still controls the other coordinate.
+- Remove manual one-pixel extensions to full-screen rectangular clips.
+  A zero-duration syllable after `\kt` keeps its own start time.
 
 Rotated jitter now gives the same position on a seek as during playback.
 
@@ -76,6 +84,12 @@ Put `texture.png` beside the external ASS file. The last two arguments are
 horizontal and vertical image offsets. Fractional offsets participate in
 animation and are truncated toward zero for sampling. **Only PNG images are supported**,
 including images embedded in the ASS `[Graphics]` section.
+
+Inside `\t`, the new image appears at the transform start. The offsets
+then animate. Put the image tag outside the transform if the texture
+should be visible from the start of the event. Transparent parts of the
+fill show the video through the letter, and texture tiles line up at
+their first column.
 
 If you see the wrong image, check for a duplicate name. For a relative path,
 the renderer tries these locations in order until it can decode the image.

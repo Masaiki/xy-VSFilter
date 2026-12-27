@@ -5,7 +5,7 @@
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
 The Release (MOD) comparisons use fork commit
-`3189c7012c256ee77c58aa38b23beb79b96e5300`.
+`3531836702509cef43abf1c44c290fc0122148a6`.
 [`d7e24cb`](https://github.com/Masaiki/VSFilterMod/commit/d7e24cb60534fc757f5089395b828bdb82347c0f)
 is the last comparison point **before** these changes. Record the revision
 and local changes on both sides. Different builds can share a DLL version.
@@ -32,6 +32,20 @@ opacity and fade. For example, 128 × 127 / 255 gives 64. Repeating a gradient
 or changing a parameter without changing its sampled value keeps one
 continuous gradient across adjacent text. A different paint still starts a
 new run. Nonfinite numeric overrides use zero, like other invalid numbers.
+
+## Checks for combined effects
+
+- For `Banner;5` and `Scroll up;0;360;5`, apply movement first. The effect
+  replaces only its own axis. At the midpoint of a three-second event,
+  `\move(100,100,300,200)` and `\pos(200,150)` produce the same position.
+- An explicit `\kt150\k0` starts a syllable at 1.5 s even if it shares
+  the preceding paint. A style override alone can continue a syllable.
+- A clip animated from X=0 to X=100 over 1 s reaches 29 at 290 ms. A
+  full-width clip at PlayResX=854 still includes X=1919 at 1920 pixels.
+- In `\t(1000,2000,\1img(tile.png,4,0))`, keep the previous fill until
+  1 s. Select the image at 1 s and interpolate the offsets until 2 s.
+  Transparent texels expose the video inside an outlined glyph. The
+  first texture column uses the same vertical weights as the others.
 
 ## Changes from older fork builds
 
@@ -131,7 +145,7 @@ Use a separate checkout at `d7e24cb` for the historical baseline.
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach 3189c7012c256ee77c58aa38b23beb79b96e5300
+git switch --detach 3531836702509cef43abf1c44c290fc0122148a6
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
@@ -152,7 +166,9 @@ with byte 128, byte 0 or the repeating sequence 0 through 255. Start a
 fresh instance for each script, size and background. Request 0, 0.01,
 0.333, 0.5, 1, 1.999, 2, 0.5, 0.5, 0.333 and 0 seconds in that order.
 
-In the paired Release builds, all 2,970 frames matched byte for byte
-on each of x64 and Win32. The reference changed the background in 2,664
-frames (2,660 at `d7e24cb`). The sample includes repeated requests and backward seeks.
+On x64 Release, all 2,970 frames matched byte for byte. The reference
+changed the background in 2,664 frames (2,660 at `d7e24cb`). The sample
+includes repeated requests and backward seeks. A separate CSRI-to-CSRI
+comparison of 874 samples from the 34 ASS files under `test/` also matched.
+Both renderers received identical timestamps, including event boundaries.
 Other hosts, installed fonts and pixel formats require separate testing.
