@@ -301,7 +301,6 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
 
     int border_x = static_cast<int>(m_style.get().outlineWidthX*m_target_scale_x+0.5);//fix me: rounding err
     int border_y = static_cast<int>(m_style.get().outlineWidthY*m_target_scale_y+0.5);//fix me: rounding err
-    int wide_border = border_x>border_y ? border_x:border_y;
     if (m_style.get().borderStyle==1)
     {
         border_x = border_y = 0;
@@ -325,6 +324,7 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
     {
         SharedPtrOverlay raterize_result( DEBUG_NEW Overlay() );
         *raterize_result = *overlay_cache->GetAt(pos);
+        const int wide_border = max(border_x, border_y);
         raterize_result->mOffsetX = left_top.x - psub.x - ((wide_border+7)&~7);
         raterize_result->mOffsetY = left_top.y - psub.y - ((wide_border+7)&~7);
         PaintFromNoneBluredOverlay(raterize_result, key, overlay);
