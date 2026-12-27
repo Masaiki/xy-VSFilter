@@ -223,6 +223,7 @@ CWord::CWord( const CWord& src):m_str(src.m_str)
     m_ktype                                      = src.m_ktype;
     m_kstart                                     = src.m_kstart;
     m_kend                                       = src.m_kend;
+    m_startsSyllable                             = src.m_startsSyllable;
     m_width                                      = src.m_width;
     m_ascent                                     = src.m_ascent;
     m_descent                                    = src.m_descent;
@@ -246,7 +247,7 @@ bool CWord::Append(const SharedPtrCWord& w)
           (m_mod_style != w->m_mod_style &&
               (!m_mod_style || !w->m_mod_style || !(*m_mod_style == *w->m_mod_style))) ||
           m_fLineBreak || w->m_fLineBreak || 
-          w->m_kstart != w->m_kend || m_ktype != w->m_ktype)
+          w->m_startsSyllable || w->m_kstart != w->m_kend || m_ktype != w->m_ktype)
           return(false);
     m_fWhiteSpaceChar = m_fWhiteSpaceChar && w->m_fWhiteSpaceChar;
     CStringW *str = DEBUG_NEW CStringW();//Fix me: anyway to avoid this flyweight update?
@@ -915,6 +916,7 @@ bool CWord::operator==( const CWord& rhs ) const
         m_ktype           == rhs.m_ktype           &&
         m_kstart          == rhs.m_kstart          &&
         m_kend            == rhs.m_kend            &&
+        m_startsSyllable  == rhs.m_startsSyllable  &&
         m_width           == rhs.m_width           &&
         m_ascent          == rhs.m_ascent          &&
         m_descent         == rhs.m_descent         &&
@@ -2677,9 +2679,13 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, const FwST
     if(!sub) return;
     const bool mod = IsVsFilterModMode();
     auto append = [&](const CStringW& text) {
-        sub->m_words.AddTail(std::make_shared<CText>(style, text, m_ktype, m_kstart, KaraokeEndMs(),
+        auto word = std::make_shared<CText>(style, text, m_ktype, m_kstart, KaraokeEndMs(),
             m_target_scale_x, m_target_scale_y, m_text_renderer_mode, mod_style,
-            sub->m_scalex, sub->m_scaley, mod));
+            sub->m_scalex, sub->m_scaley, mod);
+        // An explicit syllable may have zero duration, just like a continuation.
+        word->m_startsSyllable = m_pendingSyllable;
+        m_pendingSyllable = false;
+        sub->m_words.AddTail(word);
         m_kstart = KaraokeEndMs();
     };
     str.Replace(L"\\N", L"\n");
@@ -2738,6 +2744,7 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, const CStringW& str, co
         sub->m_words.AddTail(recent.front());
     }
     m_kstart = KaraokeEndMs();
+    m_pendingSyllable = false;
 }
 
 bool CRenderedTextSubtitle::ParseSSATag( AssTagList *assTags, const CStringW& str )
@@ -3464,6 +3471,7 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
             {
                 sub->m_karaoke = true;
                 sub->m_animatedOutput = true;
+                m_pendingSyllable = IsVsFilterModMode();
                 if (cmd_type == CMD_kt) {
                     m_kEndTicks = IsVsFilterModMode() ? KaraokeTicks(value) : static_cast<int>(value * 10) * 10000LL;
                     m_kstart = KaraokeEndMs();
@@ -3893,6 +3901,7 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
         sub->m_karaoke = true;
         m_ktype = 1;
         m_kstart = KaraokeEndMs();
+        m_pendingSyllable = IsVsFilterModMode();
         m_kEndTicks += wcstol(params[0], NULL, 10) * 10000LL; // HTML uses milliseconds.
     }
     else
@@ -4018,6 +4027,7 @@ CRenderedTextSubtitle::SubtitleLookup CRenderedTextSubtitle::GetSubtitle(int ent
     m_animAccel             = 1;
     m_ktype = m_kstart = 0;
     m_kEndTicks = 0;
+    m_pendingSyllable = false;
     m_fontOrientation = 0;
     m_nPolygon              = 0;
     m_polygonBaselineOffset = 0;
@@ -4559,6 +4569,41 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         int alpha = 0x00;
         CPoint org2;
         CPoint mod_clip_offset(0, 0);
+        // Banner and Scroll override only their own axis after movement.
+        if (s->m_mod_effects) {
+            const ModEffectState& effect = *s->m_mod_effects;
+            auto sample = [&](const int times[2], const ModPoint points[2], bool curved = false) {
+                const bool moving = curved || points[0].x != points[1].x || points[0].y != points[1].y;
+                const auto interval = motionInterval(times, moving);
+                return ModMotionSample{m_time, interval.first, interval.second};
+            };
+            auto layoutPoint = [&](ModPoint p) {
+                return CPoint(int(p.x * s->m_scalex * MAX_SUB_PIXEL), int(p.y * s->m_scaley * MAX_SUB_PIXEL));
+            };
+            if (effect.feature_mask & MOD_EFFECT_MOVE) {
+                const auto& move = effect.move;
+                const auto at = sample(effect.move_t, move.points, move.type != ModMotion::Linear);
+                const CPoint point = layoutPoint(at.Position(move));
+                const int x = (s->m_scrAlignment%3) == 1 ? point.x
+                    : (s->m_scrAlignment%3) == 0 ? point.x - spaceNeeded.cx
+                    : point.x - (spaceNeeded.cx+1)/2;
+                const int y = s->m_scrAlignment <= 3 ? point.y - spaceNeeded.cy
+                    : s->m_scrAlignment <= 6 ? point.y - (spaceNeeded.cy+1)/2 : point.y;
+                r = CRect(CPoint(x, y), spaceNeeded);
+                fPosOverride = true;
+            }
+            if (effect.feature_mask & MOD_EFFECT_MOVING_ORG) {
+                const auto* p = effect.org_points;
+                org2 = layoutPoint(sample(effect.org_t, p).Interpolate(p[0], p[1]));
+                fOrgOverride = true;
+            }
+            if (effect.feature_mask & MOD_EFFECT_MOVING_CLIP) {
+                const auto* p = effect.clip_points;
+                const auto offset = sample(effect.clip_t, p).Interpolate(p[0], p[1]);
+                mod_clip_offset.x = static_cast<int>(offset.x * s->m_scalex * s->m_target_scale_x);
+                mod_clip_offset.y = static_cast<int>(offset.y * s->m_scaley * s->m_target_scale_y);
+            }
+        }
         for(int k = 0; k < EF_NUMBEROFEFFECTS; k++)
         {
             if(!s->m_effects[k]) continue;
@@ -4645,40 +4690,6 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
                 break;
             default:
                 break;
-            }
-        }
-        if (s->m_mod_effects) {
-            const ModEffectState& effect = *s->m_mod_effects;
-            auto sample = [&](const int times[2], const ModPoint points[2], bool curved = false) {
-                const bool moving = curved || points[0].x != points[1].x || points[0].y != points[1].y;
-                const auto interval = motionInterval(times, moving);
-                return ModMotionSample{m_time, interval.first, interval.second};
-            };
-            auto layoutPoint = [&](ModPoint p) {
-                return CPoint(int(p.x * s->m_scalex * MAX_SUB_PIXEL), int(p.y * s->m_scaley * MAX_SUB_PIXEL));
-            };
-            if (effect.feature_mask & MOD_EFFECT_MOVE) {
-                const auto& move = effect.move;
-                const auto at = sample(effect.move_t, move.points, move.type != ModMotion::Linear);
-                const CPoint point = layoutPoint(at.Position(move));
-                const int x = (s->m_scrAlignment%3) == 1 ? point.x
-                    : (s->m_scrAlignment%3) == 0 ? point.x - spaceNeeded.cx
-                    : point.x - (spaceNeeded.cx+1)/2;
-                const int y = s->m_scrAlignment <= 3 ? point.y - spaceNeeded.cy
-                    : s->m_scrAlignment <= 6 ? point.y - (spaceNeeded.cy+1)/2 : point.y;
-                r = CRect(CPoint(x, y), spaceNeeded);
-                fPosOverride = true;
-            }
-            if (effect.feature_mask & MOD_EFFECT_MOVING_ORG) {
-                const auto* p = effect.org_points;
-                org2 = layoutPoint(sample(effect.org_t, p).Interpolate(p[0], p[1]));
-                fOrgOverride = true;
-            }
-            if (effect.feature_mask & MOD_EFFECT_MOVING_CLIP) {
-                const auto* p = effect.clip_points;
-                const auto offset = sample(effect.clip_t, p).Interpolate(p[0], p[1]);
-                mod_clip_offset.x = static_cast<int>(offset.x * s->m_scalex * s->m_target_scale_x);
-                mod_clip_offset.y = static_cast<int>(offset.y * s->m_scaley * s->m_target_scale_y);
             }
         }
         if(!fPosOverride && !fOrgOverride && !s->m_dynamicLayout)

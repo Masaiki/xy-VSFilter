@@ -125,6 +125,7 @@ public:
     // deliberately bypasses the source word's \\fscx/\\fscy in Transform().
     bool              m_is_opaque_box;
     int               m_ktype, m_kstart, m_kend;
+    bool              m_startsSyllable = false;
     int               m_width, m_ascent, m_descent;
     double            m_target_scale_x, m_target_scale_y;
     // Script-to-render scale used by VSFilterMod's perspective projection.
@@ -528,6 +529,7 @@ private:
     double                   m_animAccel;
     int                      m_ktype, m_kstart;
     REFERENCE_TIME           m_kEndTicks;
+    bool                     m_pendingSyllable;
     int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
     double                   m_fontOrientation; // degrees before GDI quantization
     int                      m_nPolygon;
