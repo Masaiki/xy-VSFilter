@@ -360,20 +360,20 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     PathDataCacheKey base_key(*word);
     base_key.UpdateHashValue();
 
-    word->m_mod_scale_x *= 2;
+    word->m_projection_scale_x *= 2;
     PathDataCacheKey scale_x_key(*word);
     scale_x_key.UpdateHashValue();
     EXPECT_FALSE(base_key == scale_x_key);
     EXPECT_NE(base_key.GetHashValue(), scale_x_key.GetHashValue());
 
-    word->m_mod_scale_x /= 2;
-    word->m_mod_scale_y *= 2;
+    word->m_projection_scale_x /= 2;
+    word->m_projection_scale_y *= 2;
     PathDataCacheKey scale_y_key(*word);
     scale_y_key.UpdateHashValue();
     EXPECT_FALSE(base_key == scale_y_key);
     EXPECT_NE(base_key.GetHashValue(), scale_y_key.GetHashValue());
 
-    word->m_mod_scale_y /= 2;
+    word->m_projection_scale_y /= 2;
 
     // Force a collision on both architectures, including the Win32 case.
     auto first = std::make_shared<ModStyleState>();

@@ -90,8 +90,8 @@ public:
         , double target_scale_x=1.0, double target_scale_y=1.0
         , bool round_to_whole_pixel_after_scale_to_target = false
         , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , double mod_scale_x = 1.0, double mod_scale_y = 1.0
-        , bool mod_compatibility_mode = false);
+        , double projection_scale_x = 1.0, double projection_scale_y = 1.0
+        , bool script_scaled_projection = false);
     CWord(const CWord&);
     virtual ~CWord();
 
@@ -122,11 +122,10 @@ public:
     bool              m_startsSyllable = false;
     int               m_width, m_ascent, m_descent;
     double            m_target_scale_x, m_target_scale_y;
-    // Script-to-render scale used by VSFilterMod's perspective projection.
-    double            m_mod_scale_x, m_mod_scale_y;
-    // Selects the VSFilterMod transform/blur semantics without forcing an
-    // otherwise empty ModStyleState allocation.
-    bool              m_mod_compatibility_mode;
+    // Perspective uses script-scaled focal lengths in MOD and a fixed
+    // focal length in xy. A generated opaque box has its own script scale.
+    double            m_projection_scale_x, m_projection_scale_y;
+    bool              m_script_scaled_projection;
     bool              m_round_to_whole_pixel_after_scale_to_target;//it is necessary to avoid some artifacts
 
     //friend class CWordCache;
@@ -164,8 +163,8 @@ public:
         , double target_scale_x=1.0, double target_scale_y=1.0
         , TextRendererMode text_renderer_mode=TEXT_RENDERER_LEGACY_GDI
         , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , double mod_scale_x = 1.0, double mod_scale_y = 1.0
-        , bool mod_compatibility_mode = false);
+        , double projection_scale_x = 1.0, double projection_scale_y = 1.0
+        , bool script_scaled_projection = false);
     CText(const CText& src);
 
     virtual SharedPtrCWord Copy();
@@ -205,7 +204,7 @@ public:
         , double target_scale_x=1.0, double target_scale_y=1.0
         , bool round_to_whole_pixel_after_scale_to_target = false
         , const SharedPtrConstModStyleState& mod_style = SharedPtrConstModStyleState()
-        , bool mod_compatibility_mode = false);
+        , bool script_scaled_projection = false);
     CPolygon(const CPolygon&);
     virtual ~CPolygon();
 
@@ -275,7 +274,7 @@ private:
     GrayImage2* Paint();
 public:
     CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, bool inverse
-        , double target_scale_x=1.0, double target_scale_y=1.0, bool mod = false);
+        , double target_scale_x=1.0, double target_scale_y=1.0);
     void SetEffect(const Effect& effect, int effectType);
     virtual ~CClipper();
 

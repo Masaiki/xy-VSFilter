@@ -102,9 +102,6 @@
     <ClCompile Include="xy_bitmap.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="xy_widen_region.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="xy_filter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -216,12 +213,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="xy_bitmap.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="xy_circular_array_queue.h">
-      <Filter>Source Files</Filter>
-    </ClInclude>
-    <ClInclude Include="xy_widen_regoin.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="hdmv_subtitle_provider.h">

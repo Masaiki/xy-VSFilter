@@ -73,14 +73,8 @@ public:
         m_text_renderer_mode = text ? text->m_text_renderer_mode : TEXT_RENDERER_LEGACY_GDI;
         if (word.m_mod_style && word.m_mod_style->PathFeatures())
             m_mod_geometry = word.m_mod_style;
-        m_mod_compatibility_mode = word.m_mod_compatibility_mode;
-        if (m_mod_compatibility_mode) {
-            m_mod_scale_x = word.m_mod_scale_x;
-            m_mod_scale_y = word.m_mod_scale_y;
-        } else {
-            m_mod_scale_x = 0;
-            m_mod_scale_y = 0;
-        }
+        m_projection_scale_x = word.m_projection_scale_x;
+        m_projection_scale_y = word.m_projection_scale_y;
         m_str_id = word.m_str.GetId();
     }
     PathDataCacheKey(const PathDataCacheKey& key)
@@ -90,9 +84,8 @@ public:
         ,m_style(key.m_style)
         ,m_text_renderer_mode(key.m_text_renderer_mode)
         ,m_mod_geometry(key.m_mod_geometry)
-        ,m_mod_compatibility_mode(key.m_mod_compatibility_mode)
-        ,m_mod_scale_x(key.m_mod_scale_x)
-        ,m_mod_scale_y(key.m_mod_scale_y)
+        ,m_projection_scale_x(key.m_projection_scale_x)
+        ,m_projection_scale_y(key.m_projection_scale_y)
         ,m_hash_value(key.m_hash_value){}
     bool operator==(const PathDataCacheKey& key)const
     {
@@ -102,9 +95,8 @@ public:
             && m_text_renderer_mode==key.m_text_renderer_mode
             && (m_mod_geometry == key.m_mod_geometry ||
                 (m_mod_geometry && key.m_mod_geometry && m_mod_geometry->SamePath(*key.m_mod_geometry)))
-            && m_mod_compatibility_mode==key.m_mod_compatibility_mode
-            && m_mod_scale_x==key.m_mod_scale_x
-            && m_mod_scale_y==key.m_mod_scale_y
+            && m_projection_scale_x==key.m_projection_scale_x
+            && m_projection_scale_y==key.m_projection_scale_y
             && ( m_style==key.m_style || CompareSTSStyle(m_style, key.m_style) );
     }
     bool operator==(const CWord& key)const
@@ -127,8 +119,7 @@ protected:
     FwSTSStyle m_style;
     TextRendererMode m_text_renderer_mode;
     SharedPtrConstModStyleState m_mod_geometry;
-    bool m_mod_compatibility_mode;
-    double m_mod_scale_x, m_mod_scale_y;
+    double m_projection_scale_x, m_projection_scale_y;
 };
 
 class ScanLineData2CacheKey: public PathDataCacheKey
@@ -190,8 +181,8 @@ public:
 class ScanLineDataCacheKey
 {
 public:
-    ScanLineDataCacheKey(const SharedPtrConstPathData& path_data, bool mod_compatibility_mode)
-        : m_path_data(path_data), m_mod_compatibility_mode(mod_compatibility_mode) {}
+    explicit ScanLineDataCacheKey(const SharedPtrConstPathData& path_data)
+        : m_path_data(path_data) {}
     bool operator==(const ScanLineDataCacheKey& key)const;
 
     ULONG UpdateHashValue();
@@ -202,15 +193,13 @@ public:
 public:
     ULONG m_hash_value;
     SharedPtrConstPathData m_path_data;
-    bool m_mod_compatibility_mode;
 };
 
 class OverlayNoOffsetKey:public ScanLineDataCacheKey
 {
 public:
-    OverlayNoOffsetKey(const SharedPtrConstPathData& path_data, int xsub, int ysub, int border_x, int border_y,
-                       bool mod_compatibility_mode)
-        : ScanLineDataCacheKey(path_data, mod_compatibility_mode)
+    OverlayNoOffsetKey(const SharedPtrConstPathData& path_data, int xsub, int ysub, int border_x, int border_y)
+        : ScanLineDataCacheKey(path_data)
         , m_border( border_x+(border_y<<16) )
         , m_rasterize_sub( xsub+(ysub<<16) ) {}
     bool operator==(const OverlayNoOffsetKey& key)const;

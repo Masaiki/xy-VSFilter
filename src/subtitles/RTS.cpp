@@ -181,17 +181,17 @@ CWord::CWord( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , bool round_to_whole_pixel_after_scale_to_target/*=false*/
     , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , double mod_scale_x/*=1.0*/, double mod_scale_y/*=1.0*/
-    , bool mod_compatibility_mode/*=false*/)
+    , double projection_scale_x/*=1.0*/, double projection_scale_y/*=1.0*/
+    , bool script_scaled_projection/*=false*/)
     : m_style(style), m_str(DEBUG_NEW CStringW(str))
     , m_mod_style(mod_style)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_target_scale_x(target_scale_x), m_target_scale_y(target_scale_y)
-    , m_mod_scale_x(mod_compatibility_mode ? mod_scale_x : 1.0)
-    , m_mod_scale_y(mod_compatibility_mode ? mod_scale_y : 1.0)
-    , m_mod_compatibility_mode(mod_compatibility_mode)
+    , m_projection_scale_x(script_scaled_projection ? projection_scale_x : 1.0)
+    , m_projection_scale_y(script_scaled_projection ? projection_scale_y : 1.0)
+    , m_script_scaled_projection(script_scaled_projection)
     , m_round_to_whole_pixel_after_scale_to_target(round_to_whole_pixel_after_scale_to_target)
     //, m_pOpaqueBox(NULL)
 {
@@ -218,9 +218,9 @@ CWord::CWord( const CWord& src):m_str(src.m_str)
     m_descent                                    = src.m_descent;
     m_target_scale_x                             = src.m_target_scale_x;
     m_target_scale_y                             = src.m_target_scale_y;
-    m_mod_scale_x                                = src.m_mod_scale_x;
-    m_mod_scale_y                                = src.m_mod_scale_y;
-    m_mod_compatibility_mode                     = src.m_mod_compatibility_mode;
+    m_projection_scale_x                         = src.m_projection_scale_x;
+    m_projection_scale_y                         = src.m_projection_scale_y;
+    m_script_scaled_projection                   = src.m_script_scaled_projection;
     m_round_to_whole_pixel_after_scale_to_target = src.m_round_to_whole_pixel_after_scale_to_target;
 }
 
@@ -261,7 +261,7 @@ void CWord::ApplyBlur(SharedPtrOverlay& overlay, const STSStyle& style) const
 bool CWord::PaintFromScanLineData2(const CPointCoor2& psub, const ScanLineData2& scan_line_data2, const OverlayKey& key, SharedPtrOverlay* overlay)
 {
     auto raster = std::make_shared<Overlay>();
-    if (!Rasterizer::Rasterize(scan_line_data2, psub.x, psub.y, raster, m_mod_compatibility_mode)) return false;
+    if (!Rasterizer::Rasterize(scan_line_data2, psub.x, psub.y, raster)) return false;
     CacheManager::GetOverlayNoBlurMruCache()->UpdateCache(key, raster);
     *overlay = std::move(raster);
     return true;
@@ -289,9 +289,7 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
     }
 
     OverlayNoOffsetMruCache* overlay_key_cache = CacheManager::GetOverlayNoOffsetMruCache();
-    // Identical paths can produce different widened outlines and raster heights in MOD.
-    OverlayNoOffsetKey overlay_no_offset_key(shared_ptr_path_data2, psub.x, psub.y, border_x, border_y,
-                                             m_mod_compatibility_mode);
+    OverlayNoOffsetKey overlay_no_offset_key(shared_ptr_path_data2, psub.x, psub.y, border_x, border_y);
     overlay_no_offset_key.UpdateHashValue();
     POSITION pos_key = overlay_key_cache->Lookup(overlay_no_offset_key);
     POSITION pos = NULL;
@@ -328,7 +326,7 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
             ScanLineData *tmp = DEBUG_NEW ScanLineData();
             scan_line_data.reset(tmp);
             ScanLineData::Scratch scratch;
-            if(!tmp->ScanConvert(*path_data2, size, scratch, m_mod_compatibility_mode))
+            if(!tmp->ScanConvert(*path_data2, size, scratch))
             {
                 return false;
             }
@@ -338,7 +336,7 @@ bool CWord::PaintFromPathData(const CPointCoor2& psub, const CPointCoor2& trans_
         SharedPtrScanLineData2 scan_line_data2( tmp );
         if(m_style.get().borderStyle == 0 && (m_style.get().outlineWidthX+m_style.get().outlineWidthY > 0))
         {
-            if(!tmp->CreateWidenedRegion(border_x, border_y, m_mod_compatibility_mode))
+            if(!tmp->CreateWidenedRegion(border_x, border_y))
             {
                 return false;
             }
@@ -472,6 +470,10 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
     const float cay = static_cast<float>(rotation_y.cosine);
     const float say = static_cast<float>(rotation_y.sine);
 
+    // Planar transforms have no depth. Projecting them anyway introduces
+    // rounding differences that depend on the focal length.
+    const bool perspective = sax || say || mod.z || mod.random_z;
+
     // A constant depth is shared by all four lanes. Only per-point
     // perturbations need the scalar path below.
     if (!(mod.feature_mask & (MOD_FEATURE_RANDOM | MOD_FEATURE_DISTORT))) {
@@ -491,8 +493,8 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
         const __m128 sax_vec = _mm_set1_ps(sax);
         const __m128 cay_vec = _mm_set1_ps(cay);
         const __m128 say_vec = _mm_set1_ps(say);
-        const __m128 xzoomf = _mm_set1_ps(static_cast<float>(m_mod_scale_x * 20000.0));
-        const __m128 yzoomf = _mm_set1_ps(static_cast<float>(m_mod_scale_y * 20000.0));
+        const __m128 xzoomf = _mm_set1_ps(static_cast<float>(m_projection_scale_x * 20000.0));
+        const __m128 yzoomf = _mm_set1_ps(static_cast<float>(m_projection_scale_y * 20000.0));
         const __m128 min_focal = _mm_set1_ps(1000.0f);
         const __m128 target_scale_x = _mm_set1_ps(static_cast<float>(m_target_scale_x));
         const __m128 target_scale_y = _mm_set1_ps(static_cast<float>(m_target_scale_y));
@@ -564,12 +566,14 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
             zz = _mm_mul_ps(point_z, cay_vec);
             point_z = _mm_sub_ps(xx, zz);
 
-            __m128 denominator = _mm_add_ps(point_z, xzoomf);
-            xx = _mm_mul_ps(point_x, xzoomf);
-            point_x = _mm_div_ps(xx, _mm_max_ps(denominator, min_focal));
-            denominator = _mm_add_ps(point_z, yzoomf);
-            yy = _mm_mul_ps(point_y, yzoomf);
-            point_y = _mm_div_ps(yy, _mm_max_ps(denominator, min_focal));
+            if (perspective) {
+                __m128 denominator = _mm_add_ps(point_z, xzoomf);
+                xx = _mm_mul_ps(point_x, xzoomf);
+                point_x = _mm_div_ps(xx, _mm_max_ps(denominator, min_focal));
+                denominator = _mm_add_ps(point_z, yzoomf);
+                yy = _mm_mul_ps(point_y, yzoomf);
+                point_y = _mm_div_ps(yy, _mm_max_ps(denominator, min_focal));
+            }
 
             point_x = _mm_mul_ps(point_x, target_scale_x);
             point_y = _mm_mul_ps(point_y, target_scale_y);
@@ -678,10 +682,10 @@ void CWord::Transform(PathData* path_data, const CPointCoor2& org, const STSStyl
         // VSFilterMod uses the script-to-render scale as the focal length.
         // Keeping this separate from m_target_scale is important when the
         // video is rendered at a different size than PlayRes.
-        const float xzoomf = static_cast<float>(m_mod_scale_x * 20000.0);
-        const float yzoomf = static_cast<float>(m_mod_scale_y * 20000.0);
-        const float projected_x = xx * xzoomf / max(zz + xzoomf, 1000.0f);
-        const float projected_y = yy * yzoomf / max(zz + yzoomf, 1000.0f);
+        const float xzoomf = static_cast<float>(m_projection_scale_x * 20000.0);
+        const float yzoomf = static_cast<float>(m_projection_scale_y * 20000.0);
+        const float projected_x = perspective ? xx * xzoomf / max(zz + xzoomf, 1000.0f) : xx;
+        const float projected_y = perspective ? yy * yzoomf / max(zz + yzoomf, 1000.0f) : yy;
 
         const float scaled_x = projected_x * static_cast<float>(m_target_scale_x);
         const float scaled_y = projected_y * static_cast<float>(m_target_scale_y);
@@ -717,7 +721,7 @@ bool CWord::CreateOpaqueBox()
                -w, m_ascent+m_descent+h);
     m_pOpaqueBox.reset( DEBUG_NEW CPolygon(FwSTSStyle(style), str, 0, 0, 0, 1.0/MAX_SUB_PIXEL, 1.0/MAX_SUB_PIXEL, 0,
         m_target_scale_x, m_target_scale_y, false, m_mod_style,
-        m_mod_compatibility_mode) );
+        m_script_scaled_projection) );
     return(!!m_pOpaqueBox);
 }
 
@@ -739,9 +743,9 @@ bool CWord::operator==( const CWord& rhs ) const
         m_descent         == rhs.m_descent         &&
         m_target_scale_x  == rhs.m_target_scale_x  &&
         m_target_scale_y  == rhs.m_target_scale_y &&
-        m_mod_scale_x     == rhs.m_mod_scale_x     &&
-        m_mod_scale_y     == rhs.m_mod_scale_y &&
-        m_mod_compatibility_mode == rhs.m_mod_compatibility_mode);
+        m_projection_scale_x     == rhs.m_projection_scale_x     &&
+        m_projection_scale_y     == rhs.m_projection_scale_y &&
+        m_script_scaled_projection == rhs.m_script_scaled_projection);
     //m_pOpaqueBox
 }
 
@@ -752,10 +756,10 @@ CText::CText( const FwSTSStyle& style, const CStringW& str, int ktype, int kstar
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , TextRendererMode text_renderer_mode/*=TEXT_RENDERER_LEGACY_GDI*/
     , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , double mod_scale_x/*=1.0*/, double mod_scale_y/*=1.0*/
-    , bool mod_compatibility_mode/*=false*/ )
+    , double projection_scale_x/*=1.0*/, double projection_scale_y/*=1.0*/
+    , bool script_scaled_projection/*=false*/ )
     : CWord(style, str, ktype, kstart, kend, target_scale_x, target_scale_y, false, mod_style,
-        mod_scale_x, mod_scale_y, mod_compatibility_mode)
+        projection_scale_x, projection_scale_y, script_scaled_projection)
     , m_text_renderer_mode(NormalizeTextRendererMode(text_renderer_mode))
 {
     if(m_str.Get() == L" ")
@@ -966,10 +970,10 @@ CPolygon::CPolygon( const FwSTSStyle& style, const CStringW& str, int ktype, int
     , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/
     , bool round_to_whole_pixel_after_scale_to_target/*=false*/
     , const SharedPtrConstModStyleState& mod_style/*=SharedPtrConstModStyleState()*/
-    , bool mod_compatibility_mode/*=false*/)
+    , bool script_scaled_projection/*=false*/)
     : CWord(style, str, ktype, kstart, kend, target_scale_x, target_scale_y,
         round_to_whole_pixel_after_scale_to_target, mod_style, scalex, scaley,
-        mod_compatibility_mode)
+        script_scaled_projection)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
     ParseStr();
@@ -1179,9 +1183,9 @@ bool CPolygon::CreatePath(PathData* path_data)
 // CClipper
 
 CClipper::CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, bool inverse
-    , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/, bool mod)
+    , double target_scale_x/*=1.0*/, double target_scale_y/*=1.0*/)
     : m_polygon( DEBUG_NEW CPolygon(FwSTSStyle(), str, 0, 0, 0, scalex, scaley, 0,
-        target_scale_x, target_scale_y, true, SharedPtrConstModStyleState(), mod) )
+        target_scale_x, target_scale_y, true) )
     , m_size(size), m_inverse(inverse)
     , m_effectType(-1), m_painted(false)
 {
@@ -3017,14 +3021,14 @@ bool CRenderedTextSubtitle::ParseSSATag( CSubtitle* sub, const AssTagList& assTa
                 {
                     sub->m_pClipper.reset( DEBUG_NEW CClipper(params[0].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
-                        sub->m_scalex, sub->m_scaley, invert, m_target_scale_x, m_target_scale_y, IsVsFilterModMode()) );
+                        sub->m_scalex, sub->m_scaley, invert, m_target_scale_x, m_target_scale_y) );
                 }
                 else if(params.GetCount() == 2 && !sub->m_pClipper)
                 {
                     int scale = max(static_cast<int>(value), 1);
                     sub->m_pClipper.reset( DEBUG_NEW CClipper(params[1].text,
                         CSize(m_video_rect.Width()>>3, m_video_rect.Height()>>3),
-                        sub->m_scalex/(1<<(scale-1)), sub->m_scaley/(1<<(scale-1)), invert, m_target_scale_x, m_target_scale_y, IsVsFilterModMode()) );
+                        sub->m_scalex/(1<<(scale-1)), sub->m_scaley/(1<<(scale-1)), invert, m_target_scale_x, m_target_scale_y) );
                 }
                 else if(params.GetCount() == 4)
                 {
@@ -4530,15 +4534,15 @@ SharedPtrOverlay CWord::RasterizePolygon(CPoint p, CPoint org, const STSStyle& s
     CPoint offset;
     CSize size;
     path.AlignLeftTop(&offset, &size);
-    if (!batch.lines->ScanConvert(path, size, batch.scratch, m_mod_compatibility_mode)) return {};
+    if (!batch.lines->ScanConvert(path, size, batch.scratch)) return {};
     ScanLineData2 outline(offset, batch.lines);
     if (style.outlineWidthX + style.outlineWidthY > 0)
         outline.CreateWidenedRegion(int(style.outlineWidthX * m_target_scale_x + 0.5),
-                                    int(style.outlineWidthY * m_target_scale_y + 0.5), m_mod_compatibility_mode);
+                                    int(style.outlineWidthY * m_target_scale_y + 0.5));
 
     CPoint sub = control.GetSubpixel(p);
     auto overlay = std::make_shared<Overlay>();
-    if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay, m_mod_compatibility_mode)) return {};
+    if (!Rasterizer::Rasterize(outline, sub.x, sub.y, overlay)) return {};
     ApplyBlur(overlay, style);
     if (control.UseBilinearShift() && ((p.x | p.y) & 7))
         overlay.reset(overlay->GetSubpixelVariance(p.x & 7, p.y & 7));

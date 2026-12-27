@@ -55,7 +55,6 @@ ULONG ClipperTraits::Hash( const CClipper& key )
     ULONG hash = key.m_polygon->m_str.GetId();
     hash += (hash<<5);
     hash += key.m_inverse;
-    hash += (hash << 5) + key.m_polygon->m_mod_compatibility_mode;
     hash += (hash<<5);
     hash += key.m_effectType;
     hash += (hash<<5);
@@ -139,14 +138,10 @@ ULONG PathDataCacheKey::UpdateHashValue()
     const uint64_t mod_hash = m_mod_geometry ? m_mod_geometry->path_hash : 0;
     m_hash_value += static_cast<ULONG>(mod_hash ^ (mod_hash >> 32));
     m_hash_value += (m_hash_value<<5);
-    m_hash_value += m_mod_compatibility_mode;
+    m_hash_value += hash_value(m_projection_scale_x);
     m_hash_value += (m_hash_value<<5);
-    if (m_mod_compatibility_mode) {
-        m_hash_value += hash_value(m_mod_scale_x);
-        m_hash_value += (m_hash_value<<5);
-        m_hash_value += hash_value(m_mod_scale_y);
-        m_hash_value += (m_hash_value<<5);
-    }
+    m_hash_value += hash_value(m_projection_scale_y);
+    m_hash_value += (m_hash_value<<5);
     m_hash_value += style.charSet;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += CStringElementTraits<CString>::Hash(style.fontName);
@@ -267,13 +262,12 @@ ULONG OverlayKey::UpdateHashValue()
 bool ScanLineDataCacheKey::operator==( const ScanLineDataCacheKey& key ) const
 {
     AddFuncCalls(ScanLineDataCacheKey_EQUAL);
-    if (m_mod_compatibility_mode != key.m_mod_compatibility_mode) return false;
     return (m_path_data && key.m_path_data) ? *m_path_data==*key.m_path_data : m_path_data==key.m_path_data;
 }
 
 ULONG ScanLineDataCacheKey::UpdateHashValue()
 {
-    m_hash_value = PathDataTraits::Hash(*m_path_data) * 33 + m_mod_compatibility_mode;
+    m_hash_value = PathDataTraits::Hash(*m_path_data);
     return m_hash_value;
 }
 
@@ -323,7 +317,6 @@ bool ClipperAlphaMaskCacheKey::operator==( const ClipperAlphaMaskCacheKey& key )
             && fabs(lhs.m_polygon->m_scaley - rhs.m_polygon->m_scaley) < 0.000001
             && lhs.m_size == rhs.m_size        
             && lhs.m_inverse == rhs.m_inverse
-            && lhs.m_polygon->m_mod_compatibility_mode == rhs.m_polygon->m_mod_compatibility_mode
             && lhs.m_effectType == rhs.m_effectType
             && lhs.m_effect == rhs.m_effect);//fix me: unsafe code
     }

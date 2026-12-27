@@ -30,17 +30,6 @@
 #include "xy_logger.h"
 #include "xy_bitmap.h"
 #include "subtitle_blend.h"
-#include "xy_widen_region.h"
-
-#ifndef _MAX	/* avoid collision with common (nonconforming) macros */
-#define _MAX	(std::max)
-#define _MIN	(std::min)
-#define _IMPL_MAX std::max
-#define _IMPL_MIN std::min
-#else
-#define _IMPL_MAX _MAX
-#define _IMPL_MIN _MIN
-#endif
 
 typedef const UINT8 CUINT8, *PCUINT8;
 
@@ -284,7 +273,7 @@ bool Overlay::AllocatePlanes()
 }
 
 bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int ysub,
-    SharedPtrOverlay overlay, bool vsfilter_mod_compatibility)
+    SharedPtrOverlay overlay)
 {
     if(!overlay)
     {
@@ -303,9 +292,9 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     const int64_t padding = overlay->mfWideOutlineEmpty ? 0
         : (int64_t(scan_line_data2.mWideBorder) + 7) & ~7LL;
     const int64_t width = scan_line_data.mWidth + 2 * padding + xsub;
-    // MOD keeps the vertical subpixel offset out of the raster height.
-    const int64_t mod_height = scan_line_data.mHeight + 2 * padding;
-    const int64_t height = mod_height + (vsfilter_mod_compatibility ? 0 : ysub);
+    // Reserve the worst-case vertical subpixel shift in the guard row.
+    // Keep the canvas height independent of the sampled position.
+    const int64_t height = scan_line_data.mHeight + 2 * padding;
     if (padding < 0 || width > INT_MAX || height > INT_MAX ||
         scan_line_data2.mPathOffsetX - padding - xsub < INT_MIN ||
         scan_line_data2.mPathOffsetY - padding - ysub < INT_MIN) return false;
@@ -317,13 +306,11 @@ bool Rasterizer::Rasterize(const ScanLineData2& scan_line_data2, int xsub, int y
     overlay->mWidth = static_cast<int>(width);
     overlay->mHeight = static_cast<int>(height);
     overlay->mOverlayWidth = static_cast<int>((width + 7) >> 3) + 1;
-    overlay->mOverlayHeight = static_cast<int>((height + (vsfilter_mod_compatibility ? 14 : 7)) >> 3) + 1;
+    overlay->mOverlayHeight = static_cast<int>((height + 14) >> 3) + 1;
     overlay->mBodyLeft = xsub;
     overlay->mBodyWidth = scan_line_data.mWidth - 1; // Scan conversion includes both endpoints.
-    // VSFilterMod omitted the vertical subpixel offset and used its own
-    // rounding rule when choosing the full-height gradient denominator.
     overlay->mVsFilterModGradientWidth = overlay->mOverlayWidth;
-    overlay->mVsFilterModGradientHeight = static_cast<int>((mod_height + 14) >> 3) + 1;
+    overlay->mVsFilterModGradientHeight = overlay->mOverlayHeight;
     if (!overlay->AllocatePlanes()) return false;
     BYTE* body = overlay->mBody.get();
     BYTE* border = overlay->mBorder.get();
@@ -605,99 +592,49 @@ static __forceinline void packed_pix_add_sse2(BYTE* dst, const BYTE* alpha, int 
 
 ///////////////////////////////////////////////////////////////////////////
 
-static void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy, tSpanBuffer& temp)
+static void OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy, tSpanBuffer& previous)
 {
-    temp.clear();
-    if (temp.capacity() < dst.size() + src.size())
-        temp.reserve(_MAX(dst.size() + src.size(), temp.capacity() * 2));
-    dst.swap(temp);
-    tSpanBuffer::iterator itA = temp.begin();
-    tSpanBuffer::iterator itAE = temp.end();
-    tSpanBuffer::const_iterator itB = src.begin();
-    tSpanBuffer::const_iterator itBE = src.end();
-    // Don't worry -- even if dy<0 this will still work! // G: hehe, the evil twin :)
-    unsigned __int64 offset1 = (((__int64)dy)<<32) - dx;
-    unsigned __int64 offset2 = (((__int64)dy)<<32) + dx;
-    while(itA != itAE && itB != itBE)
+    previous.clear();
+    previous.swap(dst);
+    if (dst.capacity() < previous.size() + src.size())
+        dst.reserve(max(previous.size() + src.size(), dst.capacity() * 2));
+
+    // Widening preserves the packed (y, x) order but can make adjacent
+    // source spans overlap. Count each subpixel only once.
+    const auto row = static_cast<unsigned __int64>(dy) << 32;
+    const auto leftOffset = row - dx;
+    const auto rightOffset = row + dx;
+    auto existing = previous.cbegin();
+    auto source = src.begin();
+    while (source != src.end())
     {
-        if((*itB).first + offset1 < (*itA).first)
-        {
-            // B span is earlier.  Use it.
-            unsigned __int64 x1 = (*itB).first + offset1;
-            unsigned __int64 x2 = (*itB).second + offset2;
-            ++itB;
-            // B spans don't overlap, so begin merge loop with A first.
-            for(;;)
-            {
-                while (itA != itAE && (*itA).first <= x2) {
-                    x2 = _MAX(x2, (*itA).second);
-                    ++itA;
-                }
+        auto start = source->first + leftOffset;
+        auto end = source->second + rightOffset;
+        ++source;
+        while (existing != previous.cend() && existing->second < start)
+            dst.push_back(*existing++);
+        if (existing != previous.cend() && existing->first <= end) {
+            start = min(start, existing->first);
+            end = max(end, existing->second);
+            ++existing;
+        }
 
-                // If we run out of B spans or the B span doesn't overlap,
-                // then the next A span can't either (because A spans don't
-                // overlap) and we exit.
-                if(itB == itBE || (*itB).first + offset1 > x2)
-                    break;
-                do {x2 = _MAX(x2, (*itB).second + offset2); ++itB;}
-                while(itB != itBE && (*itB).first + offset1 <= x2);
-                // If we run out of A spans or the A span doesn't overlap,
-                // then the next B span can't either (because B spans don't
-                // overlap) and we exit.
-
-                if (itA == itAE || (*itA).first > x2)
-                    break;
+        // Either input can extend this run into the next span of the other.
+        for (;;) {
+            if (source != src.end() && source->first + leftOffset <= end) {
+                end = max(end, source->second + rightOffset);
+                ++source;
+            } else if (existing != previous.cend() && existing->first <= end) {
+                end = max(end, existing->second);
+                ++existing;
+            } else {
+                break;
             }
-            // Flush span.
-            dst.push_back(tSpan(x1, x2));
         }
-        else
-        {
-            // A span is earlier.  Use it.
-            unsigned __int64 x1 = (*itA).first;
-            unsigned __int64 x2 = (*itA).second;
-            ++itA;
-            // A spans don't overlap, so begin merge loop with B first.
-            for(;;)
-            {
-                while (itB != itBE && (*itB).first + offset1 <= x2) {
-                    x2 = _MAX(x2, (*itB).second + offset2);
-                    ++itB;
-                }
-
-                // If we run out of A spans or the A span doesn't overlap,
-                // then the next B span can't either (because B spans don't
-                // overlap) and we exit.
-
-                if(itA == itAE || (*itA).first > x2)
-                    break;
-                do {x2 = _MAX(x2, (*itA).second); ++itA;}
-                while(itA != itAE && (*itA).first <= x2);
-                // If we run out of B spans or the B span doesn't overlap,
-                // then the next A span can't either (because A spans don't
-                // overlap) and we exit.
-                if(itB == itBE || (*itB).first + offset1 > x2)
-                    break;
-            }
-            // Flush span.
-            dst.push_back(tSpan(x1, x2));
-        }
+        dst.emplace_back(start, end);
     }
-    // Copy over leftover spans.
-    dst.insert(dst.end(), itA, itAE);
-    while(itB != itBE)
-    {
-        unsigned __int64 x1 = (*itB).first + offset1;
-        unsigned __int64 x2 = (*itB).second + offset2;
-        ++itB;
-        while (itB != itBE && (*itB).first + offset1 <= x2) {
-            x2 = _MAX(x2, (*itB).second + offset2);
-            ++itB;
-        }
-        dst.push_back(tSpan(x1, x2));
-    }
+    dst.insert(dst.end(), existing, previous.cend());
 }
-
 
 // A particle has a single color and no clip mask. Fuse coverage and blending
 // so that even a one-pixel shape does not allocate a temporary alpha plane.
@@ -1706,8 +1643,8 @@ void ScanLineData::_EvaluateBezier(const PathData& path_data, int ptbase, Curve 
     }
     // A spline endpoint is the next segment's start. Summing the four
     // coefficients can lose a 1/64-pixel unit when converted to integers.
-    double x = curve == Curve::ModBSpline ? (x1 + 4*x2 + x3) / 6.0 : cx0 + cx1 + cx2 + cx3;
-    double y = curve == Curve::ModBSpline ? (y1 + 4*y2 + y3) / 6.0 : cy0 + cy1 + cy2 + cy3;
+    double x = curve == Curve::BSpline ? (x1 + 4*x2 + x3) / 6.0 : cx0 + cx1 + cx2 + cx3;
+    double y = curve == Curve::BSpline ? (y1 + 4*y2 + y3) / 6.0 : cy0 + cy1 + cy2 + cy3;
     _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
 }
 
@@ -1773,7 +1710,7 @@ void ScanLineData::_EvaluateLine(int x0, int y0, int x1, int y1)
     }
 }
 
-bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch, bool mod_compatibility_mode)
+bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scratch& scratch)
 {
     int lastmoveto = -1;
     int i;
@@ -1796,7 +1733,6 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scr
     const size_t initial = mHeight < 128 ? 2 * mHeight + 1 : 2048;
     if (edges.size() < initial) edges.resize(initial);
     rows.assign(mHeight, 0);
-    const Curve spline = mod_compatibility_mode ? Curve::ModBSpline : Curve::BSpline;
     // Unfortunately, Windows 95/98 GDI has a bad habit of giving us text
     // paths with all but the first figure left open, so we can't rely
     // on the PT_CLOSEFIGURE flag being used appropriately.
@@ -1825,11 +1761,11 @@ bool ScanLineData::ScanConvert(const PathData& path_data, const CSize& size, Scr
             i += 2;
             break;
         case PT_BSPLINETO:
-            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, spline);
+            if(path_data.mPathPoints - (i-1) >= 4) _EvaluateBezier(path_data, i-1, Curve::BSpline);
             i += 2;
             break;
         case PT_BSPLINEPATCHTO:
-            if(path_data.mPathPoints - (i-3) >= 4) _EvaluateBezier(path_data, i-3, spline);
+            if(path_data.mPathPoints - (i-3) >= 4) _EvaluateBezier(path_data, i-3, Curve::BSpline);
             break;
         }
     }
@@ -1899,7 +1835,7 @@ void ScanLineData::DeleteOutlines()
     mOutline.clear();
 }
 
-bool ScanLineData2::CreateWidenedRegion(int rx, int ry, bool vsfilter_mod_compatibility)
+bool ScanLineData2::CreateWidenedRegion(int rx, int ry)
 {
     if(rx < 0) rx = 0;
     if(ry < 0) ry = 0;
@@ -1907,30 +1843,13 @@ bool ScanLineData2::CreateWidenedRegion(int rx, int ry, bool vsfilter_mod_compat
     mWideOutline.clear();
 
     const tSpanBuffer& out_line = m_scan_line_data->mOutline;
-    tSpanBuffer scratch; // Alternate buffers across offsets instead of allocating for every row.
-    if (ry > 0 && vsfilter_mod_compatibility)
-    {
-        // VSFilterMod widens an outline by applying the integer half-circle
-        // offsets in this order.  Keep this branch isolated from xy's
-        // WidenRegionCreater so the default renderer retains its existing
-        // geometry and cache behavior.
-        for (int y = -ry; y <= ry; ++y)
-        {
-            const int x = static_cast<int>(
-                0.5f + sqrtf(static_cast<float>(ry * ry - y * y))
-                    * static_cast<float>(rx) / static_cast<float>(ry));
+    tSpanBuffer scratch;
+    if (ry > 0) {
+        for (int y = -ry; y <= ry; ++y) {
+            const int x = static_cast<int>(0.5 + sqrt(float(double(ry) * ry - double(y) * y)) * float(rx) / float(ry));
             OverlapRegion(mWideOutline, out_line, x, y, scratch);
         }
-    }
-    else if (ry > 0)
-    {
-        WidenRegionCreater *widen_region_creater = WidenRegionCreater::GetDefaultWidenRegionCreater();
-        widen_region_creater->xy_overlap_region(&mWideOutline, out_line, rx, ry);
-    }
-    else if (ry == 0 && rx > 0)
-    {
-        // There are artifacts if we don't make at least two overlaps of the line, even at same Y coord
-        OverlapRegion(mWideOutline, out_line, rx, 0, scratch);
+    } else if (rx > 0) {
         OverlapRegion(mWideOutline, out_line, rx, 0, scratch);
     }
     return true;

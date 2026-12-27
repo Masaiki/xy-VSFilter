@@ -345,18 +345,18 @@ TEST(OverallTest, ExplicitKaraokeBoundariesSurviveWordMerging)
     }
 }
 
-TEST(OverallTest, ModSplineUsesTheNextSegmentsStartAsItsEndpoint)
+TEST(OverallTest, SplineUsesTheNextSegmentsStartAsItsEndpoint)
 {
-    auto check = [](const string& path, int x, int y, int xy, int mod) {
+    auto check = [](const string& path, int x, int y, int expected) {
         auto sample = [&](const string& renderer) {
             return RenderDrawing("\\pos(40,40)", path, 1, {}, renderer)[(y * 640 + x) * 4];
         };
-        EXPECT_EQ(xy, sample("vsfilter_textsub"));
-        EXPECT_EQ(mod, sample("vsfilter_textsub_mod"));
-        EXPECT_EQ(xy, sample("vsfilter_textsub"));
+        EXPECT_EQ(expected, sample("vsfilter_textsub"));
+        EXPECT_EQ(expected, sample("vsfilter_textsub_mod"));
+        EXPECT_EQ(expected, sample("vsfilter_textsub"));
     };
-    check("m 4.1875 9.015625 s 2.453125 0.546875 6.90625 2.890625 4.4375 1.046875 c", 43, 42, 195, 195);
-    check("m 0.859375 8.484375 s 1.703125 0.15625 7.828125 4.5625 7.296875 10 c", 46, 44, 199, 201);
+    check("m 4.1875 9.015625 s 2.453125 0.546875 6.90625 2.890625 4.4375 1.046875 c", 43, 42, 195);
+    check("m 0.859375 8.484375 s 1.703125 0.15625 7.828125 4.5625 7.296875 10 c", 46, 44, 201);
 }
 
 TEST(OverallTest, ModClippedGradientRoundsCoverageOnce)
