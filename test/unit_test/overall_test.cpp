@@ -1018,8 +1018,20 @@ static void CheckVirtualDubReload(VDXFilterActivation& fa, VDXFilterFunctions& h
     } cleanup{file};
 
     auto write = [&](const char* text, DWORD fraction) {
-        HANDLE handle = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) return false;
+        // A reload holds a read snapshot that denies writers. Wait for that
+        // read to finish before publishing the next revision of the fixture.
+        const auto deadline = GetTickCount64() + 2000;
+        HANDLE handle;
+        for (;;) {
+            handle = CreateFileA(file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (handle != INVALID_HANDLE_VALUE) break;
+            const DWORD error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION || GetTickCount64() >= deadline) {
+                ADD_FAILURE() << "Cannot write subtitle fixture, Win32 error " << error;
+                return false;
+            }
+            Sleep(10);
+        }
         DWORD written;
         // Keep all revisions within the same second, including a backwards edit.
         ULARGE_INTEGER time;
