@@ -78,6 +78,8 @@ def generate(args):
                      for y in range(16) for x in range(16)])
     texture.save(fixtures / "texture.png")
     cases = {
+        "thin_outline_shadow": r"\bord0.01\shad3",
+        "signed_zero": r"\blur2\bord3", "layout_edges": r"\bord0\shad0\p1",
         "plain": "", "fractional": r"\pos(30.375,40.625)",
         "rotation": r"\frz27\frx15\fry-20", "scale": r"\fscx125\fscy75\fsp1.5",
         "shear": r"\fax.25\fay-.12", "opaque_box": r"\bord4",
@@ -114,6 +116,13 @@ def generate(args):
         head = HEADER.replace(",1,2,2,7,", ",3,2,2,7,") if name == "opaque_box" else HEADER
         body = "Pixel test AV gy" if name != "polygon" else r"{\p1}m 0 0 l 130 0 130 50 0 50"
         position = "" if name in ("mover", "moves3", "moves4") else r"\pos(30.375,40.625)"
+        if name == "signed_zero":
+            body = r"Te{\fax-0}st"
+        elif name == "layout_edges":
+            # This layout exposes reciprocal rounding on both output edges.
+            head = head.replace("[Script Info]", "[Script Info]\nLayoutResX: 1916\nLayoutResY: 1916")
+            position = r"\pos(0,0)"
+            body = "m 0 0 l 324 0 324 244 0 244"
         content = head + f"Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{{{position}{tags}}}{body}\n"
         if name == "overlap":
             content += r"Dialogue: 1,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\pos(50.625,50.375)\alpha&H80&\blur3}OVERLAP" + "\n"

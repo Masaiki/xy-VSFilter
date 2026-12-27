@@ -35,7 +35,7 @@ process, only for the single `user/` subtitle source in the manifest. Extract
 attachments from the original media before testing. Do not resume completed jobs
 after changing their inputs, fonts, renderer, or configuration; start new results.
 
-The generated matrix contains 45 synthetic fixtures, all `test/*.ass` files, and
+The generated matrix contains 48 synthetic fixtures, all `test/*.ass` files, and
 the optional real subtitle. Synthetic cases span both compatibility modes, all
 five subpixel levels, RGB32/RGBA/planar AYUV, and two output sizes. Corpus files
 use both modes and all three surfaces at 640x360. The real subtitle uses 1920x1080,
