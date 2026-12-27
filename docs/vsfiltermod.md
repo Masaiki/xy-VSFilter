@@ -13,13 +13,17 @@ The filter remembers the compatibility mode when you switch to libass.
 It takes effect again when you return to VSFilter. Choose **xy-VSFilter (default)**
 to use standard ASS tag names.
 
-The two VSFilter modes share text layout, animation timing, karaoke,
-outlines, blur and color blending. Standard two-dimensional scripts use
-the same rendering path in both modes. MOD adds the extensions listed
-below and keeps the fork's 3D perspective. When the output differs from
-PlayRes, switching modes can change the apparent tilt of a sign with
-`\frx` or `\fry`. Scaled drawings such as `\p2` can show this difference
-even at PlayRes. Ordinary `\frz` rotation stays the same.
+Both VSFilter modes use the same renderer for standard ASS, including
+`\frx` and `\fry` perspective. MOD enables the extended syntax below.
+Drawing precision (`\p1`, `\p2`, etc.) and opaque boxes no longer change
+the camera distance.
+
+Set both `LayoutResX` and `LayoutResY` in `[Script Info]` to keep the
+same perspective when resizing a video. Missing or invalid pairs use
+the original video size. Keep `PlayResX` and `PlayResY` for script
+coordinates. Layout resolution also affects blur and unscaled borders
+and shadows. See the [layout example](vsfiltermod-reference.md#projection-and-layout)
+before adjusting older MOD scripts.
 
 Automatic detection would be ambiguous. For example, MOD interprets `\rnd20`
 as random displacement. In xy mode, the same text starts with the standard

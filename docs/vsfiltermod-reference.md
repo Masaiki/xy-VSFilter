@@ -5,7 +5,7 @@
 MOD mode targets the ASS extensions in
 [Masaiki/VSFilterMod](https://github.com/Masaiki/VSFilterMod).
 The x64 Release comparison below uses fork revision
-`dc213c8a5dde213df18f37bf9e4ffa916b9d3084`. Record the exact revisions
+`9a5eb3e006793e845abbf94399bfdb19f0a9d0af`. Record the exact revisions
 of both DLLs. Different builds can share a version number.
 
 ## What the compatibility switch controls
@@ -15,21 +15,66 @@ same metrics, override timing, clipping, karaoke divider, scan conversion,
 ellipse outline, blur and source-over compositing. The output format
 selects direct drawing or bitmap delivery. libass is independent.
 
-- The tag dialect selects MOD extensions, including alternate argument
-  lists for `\pos` and `\org`. In xy mode, `\rnd20` resets to style `nd20`.
-  In MOD mode it sets random displacement. Keep parsed tags separated by
-  dialect even when other caches can share entries.
-- Perspective uses a fixed focal length in xy. MOD scales it by the
-  conversion from each path's coordinates to render coordinates.
-  For example, with 320x240 PlayRes, a `\fry50` drawing in `\p1` mode
-  matches at 320x240 and differs at 640x480. With `\p2` the drawing
-  scale is halved, so the same comparison matches at 640x480 instead.
-  Flat paths skip projection. The cache key includes both projection scales.
+The switch selects the tag dialect, including alternate argument lists
+for `\pos` and `\org`. In xy mode, `\rnd20` resets to style `nd20`. In MOD
+mode it sets random displacement. Keep parsed tags separated by dialect
+even when other caches can share entries.
+
+## Projection and layout
+
+Use `PlayResX` and `PlayResY` for script coordinates. A positive pair of
+`LayoutResX` and `LayoutResY` overrides the video dimensions for layout.
+The native renderer ignores an incomplete or invalid pair. With explicit
+layout it scales each axis to the output and skips additional pixel aspect
+compensation. Blur uses layout pixels. With `ScaledBorderAndShadow: no`,
+borders and shadows use layout pixels too. Scaled borders and shadows
+follow PlayRes.
+
+Both modes project text, drawings and opaque boxes at a distance of 312.5
+layout pixels before scaling to the output. Flat paths skip projection.
+The MOD tags `\z` and `\rndz` still contribute depth. The transformed path
+and clip mask caches distinguish different output scales.
+
+For a 320x240 PlayRes script displayed at 640x480, draw this white shape
+over black with zero outline and shadow.
+
+```ass
+{\an7\pos(80,90)\org(160,120)\fry50\p1}m 0 0 l 160 0 160 60 0 60
+```
+
+At a channel threshold of 128, the bounds are `(x, y, width, height)`.
+The table also applies to `\p2` with doubled coordinates. These bounds
+agree with libass 0.17.5 for this example.
+
+| Layout | `\fry50` | Replace with `\frx50` |
+| --- | --- | --- |
+| Video size | (151, 141, 243, 198) | (133, 206, 374, 79) |
+| 320x240 | (192, 165, 214, 150) | (148, 204, 344, 78) |
+| 853x480 | (104, 115, 284, 250) | (133, 206, 374, 79) |
+
+For older MOD signs authored at a uniform scale, setting layout equal to
+PlayRes can approximate the former tilt of text and `\p1` drawings.
+Check the other effects before applying it to a whole script. There is
+no single layout that reproduces the old per-path focal lengths.
+
+When part of the shape passes behind the camera, the VSFilter projection
+still limits the denominator to at least 1,000 in 1/64-pixel units.
+At 1920x1080 layout the `\fry50` example gives (0, 8, 367, 464) in both
+modes and the fork. libass gives (0, 0, 367, 480).
 
 For old xy screenshots, check thick outlines, overlapping translucent
 layers, negative spacing, fractional positions and karaoke timing. For
 old MOD screenshots, check blurred edges and translucent fills. The
 rasterization checks below describe the shared rules.
+
+## Fade masks
+
+Banner and scroll masks match the output in pixels. Older xy builds
+used dimensions in eighths of a pixel for both axes, placing the right
+fade outside the picture. For `Banner;10;0;32` at 320x180 PlayRes and
+output, the mask is 320x180. At mid-height, coverage is 0 at X=0,
+64 at X=160 and 2 at X=319. A fade shorter than one output pixel keeps
+the base mask.
 
 ## Precision changes since d7e24cb
 
@@ -169,7 +214,7 @@ comparisons used `3531836`. The previous baseline was `d7e24cb`.
 ```powershell
 git clone https://github.com/Masaiki/VSFilterMod.git
 Set-Location VSFilterMod
-git switch --detach dc213c8a5dde213df18f37bf9e4ffa916b9d3084
+git switch --detach 9a5eb3e006793e845abbf94399bfdb19f0a9d0af
 msbuild VSFilterMod.sln /m '/p:Configuration=Release (MOD)' /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 ```
 
@@ -199,8 +244,12 @@ script, keeping at most 100 evenly spaced samples per file. Repeat the
 first three requests at the end. At 640x360, all 874 timestamps matched
 on each background (2,622 frames total).
 
+Repeat the synthetic comparison with `LayoutResX` and `LayoutResY` inserted
+after `[Script Info]`, first at 320x240 and then at 853x480. All 5,940
+additional frames matched. Repeat the 34-file comparison with 854x480
+layout, preserving each file's encoding. All 2,622 frames matched.
+
 For an independent check, switch the second renderer to `vsfilter_textsub`
-and use gray 128. On the original files, 203 of the 874 frames differed,
-all in `3.ass`, `23.ass` and `24.ass`. Removing only numeric `\frx` and
-`\fry` overrides from the input to both renderers gave 874 matches.
+and use gray 128. All 874 frames matched between modes on the original
+files, including `\frx` and `\fry`. All 874 matched with 854x480 layout.
 Other hosts, installed fonts and pixel formats require separate testing.
