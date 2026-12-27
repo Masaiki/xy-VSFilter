@@ -863,6 +863,7 @@ bool Rasterizer::IsItReallyBlur(float be_strength, double gaussian_blur_strength
 static bool AllocateBlurOverlay(const Overlay& src, Overlay& dst, int pad_x, int pad_y)
 {
     dst.CleanUp();
+    if (!src.mBody || (!src.mfWideOutlineEmpty && !src.mBorder)) return false;
     if (pad_x < 0 || pad_y < 0 ||
         src.mWidth + 16LL * pad_x > INT_MAX || src.mHeight + 16LL * pad_y > INT_MAX ||
         src.mOffsetX - 8LL * pad_x < INT_MIN || src.mOffsetY - 8LL * pad_y < INT_MIN)

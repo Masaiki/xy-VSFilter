@@ -744,6 +744,29 @@ TEST(VsFilterModTest, OverlayChecksAlignedDimensionsBeforeAllocatingPlanes)
     EXPECT_FALSE(overlay.mBorder);
 }
 
+TEST(VsFilterModTest, BlurRejectsIncompletePlanesAndRecovers)
+{
+    Overlay input;
+    input.mWidth = input.mHeight = 64;
+    input.mOverlayWidth = 9;
+    input.mOverlayHeight = 10;
+    ASSERT_TRUE(input.AllocatePlanes());
+    auto output = std::make_shared<Overlay>();
+    for (bool mod : {false, true}) {
+        auto blur = [&] { return Rasterizer::Blur(input, 1, 0, 1, 1, output, mod); };
+        ASSERT_TRUE(blur());
+        for (auto* plane : {&input.mBody, &input.mBorder}) {
+            auto saved = *plane;
+            plane->reset();
+            EXPECT_FALSE(blur());
+            EXPECT_FALSE(output->mBody || output->mBorder);
+            *plane = saved;
+            ASSERT_TRUE(blur());
+            EXPECT_TRUE(output->mBody && output->mBorder);
+        }
+    }
+}
+
 TEST(VsFilterModTest, ModGaussianTruncatesBothPassesAndKeepsPaddingClear)
 {
     Overlay input;
