@@ -1162,7 +1162,6 @@ CClipper::CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, 
     : m_polygon( DEBUG_NEW CPolygon(FwSTSStyle(), str, 0, 0, 0, scalex, scaley, 0,
         target_scale_x, target_scale_y, true) )
     , m_size(size), m_inverse(inverse)
-    , m_effectType(-1), m_painted(false)
 {
 }
 
@@ -1340,9 +1339,9 @@ GrayImage2* CClipper::PaintScrollClipper()
 GrayImage2* CClipper::Paint()
 {
     GrayImage2* result = NULL;
-    switch(m_effectType)
+    switch(m_effect.type)
     {
-    case -1:
+    case EF_NONE:
         if (!m_inverse)
         {
             result = PaintSimpleClipper();
@@ -1360,12 +1359,6 @@ GrayImage2* CClipper::Paint()
         break;
     }
     return result;
-}
-
-void CClipper::SetEffect( const Effect& effect, int effectType )
-{
-    m_effectType = effectType;
-    m_effect     = effect;
 }
 
 SharedPtrGrayImage2 CClipper::GetAlphaMask( const SharedPtrCClipper& clipper )
@@ -1751,35 +1744,23 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
     return(ret);
 }
 
-void CSubtitle::CreateClippers( CSize size1, const CSizeCoor2& size_scale_to )
+void CSubtitle::CreateClippers(CSize layout8, const CSizeCoor2& output8)
 {
-    size1.cx >>= 3;
-    size1.cy >>= 3;
-    if(m_effects[EF_BANNER] && m_effects[EF_BANNER]->param[2])
-    {
-        int w = size1.cx, h = size1.cy;
-        if(!m_pClipper)
-        {
-            CStringW str;
-            str.Format(L"m %d %d l %d %d %d %d %d %d", 0, 0, w, 0, w, h, 0, h);
-            m_pClipper.reset( DEBUG_NEW CClipper(str, size_scale_to, 1, 1, false, m_target_scale_x, m_target_scale_y) );
-            if(!m_pClipper) return;
-        }
-        m_pClipper->SetEffect( *m_effects[EF_BANNER], EF_BANNER );
+    const Effect* effect = m_effects[EF_BANNER];
+    if (!effect || !effect->param[2]) {
+        effect = m_effects[EF_SCROLL];
+        if (!effect || !effect->param[4]) return;
     }
-    else if(m_effects[EF_SCROLL] && m_effects[EF_SCROLL]->param[4])
-    {
-        int height = m_effects[EF_SCROLL]->param[4];
-        int w = size1.cx, h = size1.cy;
-        if(!m_pClipper)
-        {
-            CStringW str;
-            str.Format(L"m %d %d l %d %d %d %d %d %d", 0, 0, w, 0, w, h, 0, h);
-            m_pClipper.reset( DEBUG_NEW CClipper(str, size_scale_to, 1, 1, false, m_target_scale_x, m_target_scale_y) ); 
-            if(!m_pClipper) return;
-        }
-        m_pClipper->SetEffect(*m_effects[EF_SCROLL], EF_SCROLL);
+
+    if (!m_pClipper) {
+        // The path is in layout pixels. The fade mask covers the output in pixels.
+        const int w = layout8.cx >> 3, h = layout8.cy >> 3;
+        const CSize output(output8.cx >> 3, output8.cy >> 3);
+        CStringW path;
+        path.Format(L"m 0 0 l %d 0 %d %d 0 %d", w, w, h, h);
+        m_pClipper = std::make_shared<CClipper>(path, output, 1, 1, false, m_target_scale_x, m_target_scale_y);
     }
+    m_pClipper->SetEffect(*effect);
 }
 
 // Only called for a single, uniformly styled text run. Compact() may have

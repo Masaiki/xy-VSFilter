@@ -355,6 +355,33 @@ TEST(VsFilterModTest, VectorClipCacheTracksLayoutToOutputScale)
     EXPECT_GT(tall->size.cy, original->size.cy);
 }
 
+TEST(VsFilterModTest, BannerFadeReachesBothEdgesOfTheOutput)
+{
+    for (const auto layout : {CSize(0, 0), CSize(640, 360)}) {
+        CCritSec lock;
+        CRenderedTextSubtitle renderer(&lock);
+        renderer.m_render_backend = SUBTITLE_RENDER_BACKEND_VSFILTER;
+        renderer.m_dstScreenSize = CSize(320, 180);
+        renderer.m_layoutRes = layout;
+        renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+        renderer.Add(L"Banner", true, 0, 2000, L"Default", L"", L"Banner;10;0;32");
+        renderer.Sort();
+
+        const CRect output(0, 0, 320, 180);
+        ASSERT_TRUE(renderer.Init(output, output, output.Size()));
+        CSubtitle2List subtitles;
+        ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000LL, 25, &subtitles));
+        ASSERT_FALSE(subtitles.IsEmpty());
+        const auto mask = CClipper::GetAlphaMask(subtitles.GetHead().s->m_pClipper);
+        ASSERT_TRUE(mask && mask->data);
+        ASSERT_EQ(output.Size(), mask->size);
+        const BYTE* row = mask->data.get() + 90 * mask->pitch;
+        EXPECT_EQ(0, row[0]);
+        EXPECT_EQ(64, row[160]);
+        EXPECT_LT(row[319], 4);
+    }
+}
+
 TEST(VsFilterModTest, DownscaledFadeShorterThanOnePixelKeepsTheBaseMask)
 {
     for (auto type : {EF_BANNER, EF_SCROLL}) {
@@ -363,7 +390,7 @@ TEST(VsFilterModTest, DownscaledFadeShorterThanOnePixelKeepsTheBaseMask)
         Effect effect;
         effect.type = type;
         effect.param[type == EF_BANNER ? 2 : 4] = 1;
-        clip->SetEffect(effect, type);
+        clip->SetEffect(effect);
         const auto mask = CClipper::GetAlphaMask(clip);
         ASSERT_TRUE(mask && mask->data);
         EXPECT_EQ(64, mask->data.get()[16 * mask->pitch + 16]);

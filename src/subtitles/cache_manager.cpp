@@ -56,7 +56,7 @@ ULONG ClipperTraits::Hash( const CClipper& key )
     hash += (hash<<5);
     hash += key.m_inverse;
     hash += (hash<<5);
-    hash += key.m_effectType;
+    hash += key.m_effect.type;
     hash += (hash<<5);
     hash += key.m_size.cx;
     hash += (hash<<5);
@@ -327,8 +327,7 @@ bool ClipperAlphaMaskCacheKey::operator==( const ClipperAlphaMaskCacheKey& key )
             && lhs.m_polygon->m_target_scale_y == rhs.m_polygon->m_target_scale_y
             && lhs.m_size == rhs.m_size
             && lhs.m_inverse == rhs.m_inverse
-            && lhs.m_effectType == rhs.m_effectType
-            && (lhs.m_effectType == -1 || lhs.m_effect == rhs.m_effect));
+            && lhs.m_effect == rhs.m_effect);
     }
     return result;
 }

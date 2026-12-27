@@ -210,6 +210,7 @@ public:
 
 enum eftype
 {
+    EF_NONE = -1,
     EF_ORG = 0,     // {\org(x=param[0], y=param[1])}
     EF_FADE,        // {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])} or {\fad(t1=t[1], t2=t[2])
     EF_BANNER,      // Banner;delay=param[0][;lefttoright=param[1];fadeawaywidth=param[2]]
@@ -243,7 +244,7 @@ public:
             && !memcmp(t, rhs.t, sizeof(t));
     }
 public:
-    enum eftype type;
+    enum eftype type = EF_NONE;
     int param[8];
     int t[4];
 };
@@ -255,8 +256,6 @@ private:
     CSizeCoor2        m_size;
     bool              m_inverse;
     Effect            m_effect;
-    int               m_effectType;
-    bool              m_painted;
 
     GrayImage2* PaintSimpleClipper();
     GrayImage2* PaintBaseClipper();
@@ -267,7 +266,7 @@ private:
 public:
     CClipper(CStringW str, CSizeCoor2 size, double scalex, double scaley, bool inverse
         , double target_scale_x=1.0, double target_scale_y=1.0);
-    void SetEffect(const Effect& effect, int effectType);
+    void SetEffect(const Effect& effect) { m_effect = effect; }
     virtual ~CClipper();
 
     static SharedPtrGrayImage2 GetAlphaMask(const SharedPtrCClipper& clipper);
@@ -347,7 +346,7 @@ public:
     virtual ~CSubtitle();
     virtual void Empty();
 
-    void CreateClippers(CSize size1, const CSizeCoor2& size_scale_to);
+    void CreateClippers(CSize layout8, const CSizeCoor2& output8);
 
     bool PolygonRotationChanged() const;
     bool HasFixedCoverage() const;
