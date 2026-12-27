@@ -225,6 +225,26 @@ TEST(VsFilterModTest, PaintOnlyStateDoesNotFragmentPathCache)
     EXPECT_NE(plain_state.path_hash, gradient_state.path_hash);
 }
 
+TEST(VsFilterModTest, PathEqualityAndHashIgnoreSignedZero)
+{
+    ModStyleState original;
+    original.feature_mask = MOD_FEATURE_DISTORT;
+    original.distort_x[0] = 1.05;
+    original.RecomputePathHash();
+
+    ModStyleState equivalent = original;
+    equivalent.z = -0.0;
+    equivalent.RecomputePathHash();
+    EXPECT_TRUE(original.SamePath(equivalent));
+    EXPECT_EQ(original.path_hash, equivalent.path_hash);
+
+    equivalent.distort_y[0] = -0.0;
+    equivalent.distort_x[2] = -0.0;
+    equivalent.RecomputePathHash();
+    EXPECT_TRUE(original.SamePath(equivalent));
+    EXPECT_EQ(original.path_hash, equivalent.path_hash);
+}
+
 TEST(VsFilterModTest, SwitchesSemanticsWithoutDiscardingLexicalTagCache)
 {
     CCritSec lock;

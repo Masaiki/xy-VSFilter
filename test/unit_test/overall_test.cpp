@@ -374,6 +374,24 @@ TEST(OverallTest, SignedZeroKeepsAdjacentTextTogether)
     }
 }
 
+TEST(OverallTest, EquivalentModOverridesKeepAdjacentTextTogether)
+{
+    auto draw = [](const string& text, const string& tags = "") {
+        return RenderDrawing("\\p0\\pos(80,60)\\fs38\\blur2\\bord3" + tags, text, 1, {}, "vsfilter_textsub_mod");
+    };
+    const auto plain = draw("Test");
+    ASSERT_TRUE(any_of(plain.begin(), plain.end(), [](unsigned char c) { return c != 128; }));
+    for (const string& tag : {"\\z0", "\\frs0", "\\fsvp0", "\\rnd0", "\\rnds0"}) {
+        EXPECT_EQ(plain, draw("Te{" + tag + "}st")) << tag;
+    }
+
+    const string distort = "\\distort(1.05,0,1,1,0,1)";
+    const auto warped = draw("Test", distort);
+    ASSERT_NE(plain, warped);
+    EXPECT_EQ(warped, draw("Te{\\distort(1.05,-0,1,1,0,1)}st", distort));
+    EXPECT_NE(warped, draw("Te{\\distort(1.25,0,1,1,0,1)}st", distort));
+}
+
 TEST(OverallTest, LayoutResUsesBothAxesAndKeepsPlayResCoordinates)
 {
     const string layout = "LayoutResX: 320\nLayoutResY: 240\n";

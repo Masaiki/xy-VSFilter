@@ -28,6 +28,13 @@ void HashValue(size_t& hash, const T& value)
     HashBytes(hash, &value, sizeof(value));
 }
 
+// Match numeric equality for all path coordinates, including signed zero.
+void HashValue(size_t& hash, double value)
+{
+    const double normalized = value == 0.0 ? 0.0 : value;
+    HashBytes(hash, &normalized, sizeof(normalized));
+}
+
 void HashString(size_t& hash, const CStringW& value)
 {
     HashBytes(hash, value.GetString(), static_cast<size_t>(value.GetLength()) * sizeof(wchar_t));
@@ -523,12 +530,6 @@ ModStyleState::ModStyleState()
     , random_seed(0)
     , font_orientation(0)
 {
-    distort_x[0] = 1;
-    distort_y[0] = 0;
-    distort_x[1] = 1;
-    distort_y[1] = 1;
-    distort_x[2] = 0;
-    distort_y[2] = 1;
 }
 
 bool ModStyleState::operator==(const ModStyleState& rhs) const
@@ -558,8 +559,8 @@ bool ModStyleState::SamePath(const ModStyleState& rhs) const
         && random_z == rhs.random_z
         && random_seed == rhs.random_seed
         && font_orientation == rhs.font_orientation
-        && memcmp(distort_x, rhs.distort_x, sizeof(distort_x)) == 0
-        && memcmp(distort_y, rhs.distort_y, sizeof(distort_y)) == 0;
+        && distort_x == rhs.distort_x
+        && distort_y == rhs.distort_y;
 }
 
 void ModStyleState::RecomputePathHash()
@@ -572,8 +573,8 @@ void ModStyleState::RecomputePathHash()
     HashValue(path_value, random_z);
     HashValue(path_value, random_seed);
     HashValue(path_value, font_orientation);
-    HashBytes(path_value, distort_x, sizeof(distort_x));
-    HashBytes(path_value, distort_y, sizeof(distort_y));
+    for (double x : distort_x) HashValue(path_value, x);
+    for (double y : distort_y) HashValue(path_value, y);
     path_hash = path_value;
 }
 
@@ -634,6 +635,11 @@ SharedPtrConstModStyleState FreezeModStyleState(SharedPtrModStyleState state)
         paint.image_x_offset = trunc(fmod(paint.image_x_offset, paint.image->GetWidth()));
         paint.image_y_offset = trunc(fmod(paint.image_y_offset, paint.image->GetHeight()));
     }
+    // A default override must join adjacent text just like an absent MOD style.
+    // Paint and the random seed can still differ with an empty feature mask.
+    static const ModStyleState plain;
+    if (word == plain) return {};
+
     word.RecomputePathHash();
     return state;
 }

@@ -8,6 +8,7 @@
  */
 
 #include "xy_bitmap.h"
+#include <array>
 #include <cstdint>
 #include <vector>
 #include <atlstr.h>
@@ -118,8 +119,8 @@ struct ModStyleState
     double random_z;
     int random_seed;
     double font_orientation;
-    double distort_x[3];
-    double distort_y[3];
+    std::array<double, 3> distort_x = {1, 1, 0};
+    std::array<double, 3> distort_y = {0, 1, 1};
     ModJitterState jitter;
     ModPaintLayerState paint[4];
 

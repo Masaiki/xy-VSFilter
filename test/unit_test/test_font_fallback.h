@@ -167,9 +167,13 @@ TEST(FontFallbackTest, ModQuantizesGlyphOrientationAtGdiPrecision)
     const auto plain = words.GetNext(pos);
     for (double angle : {0.0, 0.0, 0.1, 0.1, -0.1, 0.1}) {
         const auto word = words.GetNext(pos);
-        ASSERT_TRUE(word->m_mod_style);
-        EXPECT_DOUBLE_EQ(angle, word->m_mod_style->font_orientation);
-        if (angle == 0) EXPECT_EQ(plain->m_width, word->m_width);
+        if (angle == 0) {
+            EXPECT_FALSE(word->m_mod_style);
+            EXPECT_EQ(plain->m_width, word->m_width);
+        } else {
+            ASSERT_TRUE(word->m_mod_style);
+            EXPECT_DOUBLE_EQ(angle, word->m_mod_style->font_orientation);
+        }
         PathDataCacheKey key(*word), plainKey(*plain);
         key.UpdateHashValue();
         plainKey.UpdateHashValue();
