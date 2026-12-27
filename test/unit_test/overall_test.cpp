@@ -47,7 +47,7 @@ constexpr const char* suffix = "_debug";
 constexpr const char* suffix = "";
 #endif
 
-vector<unsigned char> RenderSample(csri_inst* inst)
+vector<unsigned char> RenderSample(csri_inst* inst, initializer_list<double> warmup = {})
 {
     const csri_fmt fmt = {CSRI_F_BGR_, 640, 360};
     vector<unsigned char> pixels(fmt.width * fmt.height * 4);
@@ -60,6 +60,10 @@ vector<unsigned char> RenderSample(csri_inst* inst)
     frame.pixfmt = fmt.pixfmt;
     frame.strides[0] = fmt.width * 4;
     frame.planes[0] = pixels.data();
+    for (double earlier : warmup) {
+        csri_render(inst, &frame, earlier);
+        fill(pixels.begin(), pixels.end(), 0);
+    }
     csri_render(inst, &frame, 1.5);
     csri_close(inst);
     EXPECT_TRUE(any_of(pixels.begin(), pixels.end(), [](unsigned char c) { return c != 0; }));
@@ -100,6 +104,30 @@ TEST(OverallTest, ClosingHtmlFontRestoresOuterAttributes)
               RenderSrt(inner + "A</font><font outline-level=\"2\" shadow-level=\"3\">B</font>"));
     EXPECT_EQ(RenderSrt(outer + "A<i>B</font>C</i>"),
               RenderSrt(outer + "A<i>B</i></font><i>C</i>"));
+}
+
+TEST(OverallTest, OpaqueBoxTextStaysInPlaceOnCacheHit)
+{
+    static const char script[] = R"ass([Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,32,&H00FFFFFF,&H0000FFFF,&H00302010,&H00605040,0,0,0,0,100,100,0,0,3,2,0,7,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\pos(50,50)\t(0,2000,\bord5)}Test
+)ass";
+    for (const string& name : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        SCOPED_TRACE(name);
+        auto* renderer = csri_renderer_byname((name + suffix).c_str(), nullptr);
+        ASSERT_NE(nullptr, renderer);
+        auto open = [&] { return csri_open_mem(renderer, script, sizeof(script) - 1, nullptr); };
+        const auto cold = RenderSample(open());
+        EXPECT_EQ(cold, RenderSample(open(), {1.25}));
+    }
 }
 
 TEST(OverallTest, AssEffectAndTextCanShareAPrefix)
