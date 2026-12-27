@@ -4700,13 +4700,22 @@ HRESULT CRenderedTextSubtitle::ParseScript(REFERENCE_TIME rt, double fps, CSubti
         // The rectangular clip can still have fractional edges after chained
         // transforms. Quantize once, in output pixels, before intersecting it
         // with the visible region and any banner/scroll restrictions.
+        // In MOD a precomputed ratio can lose a column even for a full
+        // frame (854 scaled to 1920). Scale both rectangles in the same order.
+        const bool mod = IsVsFilterModMode();
+        auto outputX = [&](double x) {
+            return mod ? x * m_video_rect.Width() / m_size.cx : x * m_target_scale_x;
+        };
+        auto outputY = [&](double y) {
+            return mod ? y * m_video_rect.Height() / m_size.cy : y * m_target_scale_y;
+        };
         const auto& clip = s->m_clip;
         CRectCoor2 clipRect_coor2(
-            int(floor(clip.left * m_target_scale_x)), int(floor(clip.top * m_target_scale_y)),
-            int(floor(clip.right * m_target_scale_x)), int(floor(clip.bottom * m_target_scale_y)));
+            int(floor(outputX(clip.left))), int(floor(outputY(clip.top))),
+            int(floor(outputX(clip.right))), int(floor(outputY(clip.bottom))));
         clipRect_coor2 &= CRect(
-            int(clipRect.left * m_target_scale_x), int(clipRect.top * m_target_scale_y),
-            int(clipRect.right * m_target_scale_x), int(clipRect.bottom * m_target_scale_y));
+            int(outputX(clipRect.left)), int(outputY(clipRect.top)),
+            int(outputX(clipRect.right)), int(outputY(clipRect.bottom)));
         // The ATL overload taking an element copies it. Move into a default-constructed node.
         outputSub2List->GetAt(outputSub2List->AddTail()) = {
             s, clipRect_coor2, org, org2, p2, alpha, m_time, mod_clip_offset, rt, std::move(lookup.temporary)
