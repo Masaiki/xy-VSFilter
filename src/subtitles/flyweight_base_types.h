@@ -4,6 +4,7 @@
 #include <boost/flyweight/set_factory.hpp>
 #include <boost/flyweight/no_tracking.hpp>
 #include <boost/flyweight/no_locking.hpp>
+#include <functional>
 #include <memory>
 #include <afx.h>
 #include <mutex>
@@ -114,13 +115,8 @@ typedef XyFlyWeight<CStringW, 16*1024, CStringElementTraits<CStringW>> XyFwStrin
 
 static inline std::size_t hash_value(const double& d)
 {
-    std::size_t hash = 515;
-    const int32_t* tmp = reinterpret_cast<const int32_t*>(&d);
-    hash += (hash<<5);
-    hash += *(tmp++);
-    hash += (hash<<5);
-    hash += *(tmp++);
-    return hash;
+    // Style equality treats +0 and -0 alike. They must share a flyweight.
+    return std::hash<double>{}(d);
 }
 
 static inline std::size_t hash_value(const CStringW& s)

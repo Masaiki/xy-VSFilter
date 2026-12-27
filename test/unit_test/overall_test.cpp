@@ -361,6 +361,19 @@ TEST(OverallTest, StandardAssSharesPixelsAtAnyScale)
     }
 }
 
+TEST(OverallTest, SignedZeroKeepsAdjacentTextTogether)
+{
+    for (const string& renderer : {"vsfilter_textsub", "vsfilter_textsub_mod"}) {
+        auto draw = [&](const string& tag) {
+            return RenderDrawing("\\p0\\pos(21.9,37.8)\\fs38\\blur2\\bord3", "Te{" + tag + "}st", 1, {}, renderer);
+        };
+        const auto positive = draw("\\fax0");
+        ASSERT_TRUE(any_of(positive.begin(), positive.end(), [](unsigned char c) { return c != 128; }));
+        EXPECT_EQ(positive, draw("\\fax-0"));
+        EXPECT_EQ(positive, draw("\\frz-0"));
+    }
+}
+
 TEST(OverallTest, LayoutResUsesBothAxesAndKeepsPlayResCoordinates)
 {
     const string layout = "LayoutResX: 320\nLayoutResY: 240\n";
