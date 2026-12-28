@@ -1,2 +1,2 @@
 @echo off
-regsvr32.exe VSFilter.dll
+regsvr32.exe "%~dp0VSFilter.dll"
