@@ -202,7 +202,6 @@ public:
 [uuid("19078713-500E-4D36-B5FF-B42BE9C3DB9D")]
 class CDVSLibassPPage : public CDVSBasePPage
 {
-    bool m_fLibassBackend;
     int m_libass_hinting_mode;
     double m_libass_font_scale;
     double m_libass_line_spacing;
@@ -241,7 +240,7 @@ class CDVSLibassPPage : public CDVSBasePPage
     CSpinButtonCtrl m_libass_bitmap_cache_max_spin;
     CEdit m_libass_prune_delay_edit;
 
-    void EnableLibassControls(bool enable);
+    void RefreshLibassControls();
 protected:
     virtual bool OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam);
     virtual void UpdateControlData(bool fSave);

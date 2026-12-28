@@ -3,6 +3,7 @@
 #include "DirectVobSub.h"
 #include "../../../subtitles/SubtitleInputPin.h"
 #include "../../../subtitles/VobSubFile.h"
+#include "../../../dsutil/DSUtil.h"
 #include <algorithm>
 #include <vector>
 
@@ -183,8 +184,155 @@ HRESULT SubtitleStreams::GetStyles(SubStyle* styles, int count) const
     return S_OK;
 }
 
+static void AppendAssStyleOverrides(const STSStyle *before, const STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
+    if (!after) return;
+    CStringA prefix;
+    if (name) {
+        prefix = UTF16To8(name);
+        prefix.AppendChar('.');
+    }
+    else prefix = "";
+    const char *prefix_cstr = prefix.GetString();
+    if (!before || before->fontName != after->fontName) {
+        CStringA tmp;
+        CStringA font_name_utf8 = UTF16To8(after->fontName);
+        tmp.Format("%sFontName=%s", prefix_cstr, font_name_utf8.GetString());
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->colors[0] != after->colors[0] || before->alpha[0] != after->alpha[0]) {
+        CStringA tmp;
+        tmp.Format("%sPrimaryColour=&H%8X", prefix_cstr, (after->alpha[0] << 24) | after->colors[0]);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->colors[1] != after->colors[1] || before->alpha[1] != after->alpha[1]) {
+        CStringA tmp;
+        tmp.Format("%sSecondaryColour=&H%8X", prefix_cstr, (after->alpha[1] << 24) | after->colors[1]);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->colors[2] != after->colors[2] || before->alpha[2] != after->alpha[2]) {
+        CStringA tmp;
+        tmp.Format("%sOutlineColour=&H%8X", prefix_cstr, (after->alpha[2] << 24) | after->colors[2]);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->colors[3] != after->colors[3] || before->alpha[3] != after->alpha[3]) {
+        CStringA tmp;
+        tmp.Format("%sBackColour=&H%8X", prefix_cstr, (after->alpha[3] << 24) | after->colors[3]);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontSize != after->fontSize) {
+        CStringA tmp;
+        tmp.Format("%sFontSize=%f", prefix_cstr, after->fontSize);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontWeight != after->fontWeight) {
+        CStringA tmp;
+        tmp.Format("%sBold=%d", prefix_cstr, after->fontWeight);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fItalic != after->fItalic) {
+        CStringA tmp;
+        tmp.Format("%sItalic=%d", prefix_cstr, after->fItalic ? 1 : 0);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fUnderline != after->fUnderline) {
+        CStringA tmp;
+        tmp.Format("%sUnderline=%d", prefix_cstr, after->fUnderline ? 1 : 0);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fStrikeOut != after->fStrikeOut) {
+        CStringA tmp;
+        tmp.Format("%sStrikeOut=%d", prefix_cstr, after->fStrikeOut ? 1 : 0);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontSpacing != after->fontSpacing) {
+        CStringA tmp;
+        tmp.Format("%sSpacing=%f", prefix_cstr, after->fontSpacing);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontAngleZ != after->fontAngleZ) {
+        CStringA tmp;
+        tmp.Format("%sAngle=%f", prefix_cstr, after->fontAngleZ);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->borderStyle != after->borderStyle) {
+        CStringA tmp;
+        tmp.Format("%sBorderStyle=%d", prefix_cstr, after->borderStyle ? 3 : 1);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->scrAlignment != after->scrAlignment) {
+        int Alignment = ((after->scrAlignment - 1) % 3) + 1;  // horizontal alignment
+        if (after->scrAlignment <= 3)
+            Alignment |= VALIGN_SUB;
+        else if (after->scrAlignment <= 6)
+            Alignment |= VALIGN_CENTER;
+        else
+            Alignment |= VALIGN_TOP;
+        CStringA tmp;
+        tmp.Format("%sAlignment=%d", prefix_cstr, Alignment);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->marginRect != after->marginRect) {
+        const CRect &r = after->marginRect.get();
+        CStringA tmp1, tmp2, tmp3;
+        tmp1.Format("%sMarginL=%ld", prefix_cstr, r.left);
+        tmp2.Format("%sMarginR=%ld", prefix_cstr, r.right);
+        tmp3.Format("%sMarginV=%ld", prefix_cstr, r.bottom); // may not equal to r.top
+        styles_overrides.push_back(std::move(tmp1));
+        styles_overrides.push_back(std::move(tmp2));
+        styles_overrides.push_back(std::move(tmp3));
+    }
+    if (!before || before->charSet != after->charSet) {
+        CStringA tmp;
+        tmp.Format("%sEncoding=%d", prefix_cstr, after->charSet);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontScaleX != after->fontScaleX) {
+        CStringA tmp;
+        tmp.Format("%sScaleX=%f", prefix_cstr, after->fontScaleX / 100.0);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fontScaleY != after->fontScaleY) {
+        CStringA tmp;
+        tmp.Format("%sScaleY=%f", prefix_cstr, after->fontScaleY / 100.0);
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->outlineWidthX != after->outlineWidthX) {
+        CStringA tmp;
+        tmp.Format("%sOutline=%f", prefix_cstr, after->outlineWidthX); // equal to outlineWidthY
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->shadowDepthX != after->shadowDepthX) {
+        CStringA tmp;
+        tmp.Format("%sShadow=%f", prefix_cstr, after->shadowDepthX); // equal to shadowDepthY
+        styles_overrides.push_back(std::move(tmp));
+    }
+    if (!before || before->fGaussianBlur != after->fGaussianBlur) {
+        CStringA tmp;
+        tmp.Format("%sBlur=%f", prefix_cstr, after->fGaussianBlur); // maybe not equal to fBlur
+        styles_overrides.push_back(std::move(tmp));
+    }
+}
+
+void DirectVobSubImpl::UpdateAssStyleOverrides(CRenderedTextSubtitle& text, const STSStyle& defaultStyle, bool forceDefault)
+{
+    if (!text.HasAssSource()) return;
+
+    // Reapply every edit after a track rebuild or a force-default toggle.
+    std::vector<CStringA> overrides;
+    if (forceDefault) {
+        AppendAssStyleOverrides(nullptr, &defaultStyle, nullptr, overrides);
+    } else {
+        for (const auto& original : text.m_original_styles) {
+            STSStyle* current;
+            if (text.m_styles.Lookup(original.first, current))
+                AppendAssStyleOverrides(&original.second, current, original.first, overrides);
+        }
+    }
+    text.m_ass_context.SetExtraStyleOverrides(std::move(overrides));
+}
+
 HRESULT DirectVobSubImpl::ApplyStyleEdits(CRenderedTextSubtitle* text, const SubStyle* styles,
-                                         int count, bool rememberOriginals)
+                                         int count)
 {
     if (!text) return E_FAIL;
     if (count != text->m_styles.GetCount()) return E_INVALIDARG;
@@ -202,7 +350,8 @@ HRESULT DirectVobSubImpl::ApplyStyleEdits(CRenderedTextSubtitle* text, const Sub
         if (!styles[i].style) continue;
         const auto& edited = *static_cast<const STSStyle*>(styles[i].style);
         auto& current = *targets[i];
-        if (rememberOriginals && text->HasAssSource() && current != edited)
+        if (current == edited) continue;
+        if (text->HasAssSource())
             text->m_original_styles.emplace(styles[i].name, current);
         current = edited;
         changed = true;
@@ -233,8 +382,8 @@ void DirectVobSubImpl::ConfigureTextRenderer(CRenderedTextSubtitle& text) const
     text.SetLibassRenderOptions(GetLibassRenderOptions());
 }
 
-// Pins supply defaults for future connections. Already-open text streams need
-// only the changed setting: reapplying libass options would drop cached frames.
+// Apply only the changed setting to opened streams. Reapplying libass options
+// would drop cached frames. Text pins also supply defaults for future connections.
 bool DirectVobSubImpl::UpdateRendererOption(unsigned field, const CAtlArray<CSubtitleInputPin*>& pins,
                                            const SubtitleStreams& streams)
 {
@@ -247,6 +396,12 @@ bool DirectVobSubImpl::UpdateRendererOption(unsigned field, const CAtlArray<CSub
     };
 
     switch (field) {
+    case BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS:
+        for (const auto& source : streams.Sources()) {
+            if (auto* vob = dynamic_cast<CVobSubSettings*>(source.stream.p))
+                vob->m_fOnlyShowForcedSubs = m_xy_bool_opt[field];
+        }
+        break;
     case INT_SUBTITLE_RENDER_BACKEND: {
         const auto backend = NormalizeBackend(m_xy_int_opt[field]);
         m_xy_int_opt[field] = backend;

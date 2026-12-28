@@ -56,135 +56,6 @@ const SubRenderOptionsImpl::OptionMap options[] =
 // Constructor
 //
 
-static void detect_style_changes(const STSStyle *before, const STSStyle *after, const wchar_t *name, std::vector<CStringA> &styles_overrides) {
-    if (!after) return;
-    CStringA prefix;
-    if (name) {
-        prefix = UTF16To8(name);
-        prefix.AppendChar('.');
-    }
-    else prefix = "";
-    const char *prefix_cstr = prefix.GetString();
-    if (!before || before->fontName != after->fontName) {
-        CStringA tmp;
-        CStringA font_name_utf8 = UTF16To8(after->fontName);
-        tmp.Format("%sFontName=%s", prefix_cstr, font_name_utf8.GetString());
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->colors[0] != after->colors[0] || before->alpha[0] != after->alpha[0]) {
-        CStringA tmp;
-        tmp.Format("%sPrimaryColour=&H%8X", prefix_cstr, (after->alpha[0] << 24) | after->colors[0]);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->colors[1] != after->colors[1] || before->alpha[1] != after->alpha[1]) {
-        CStringA tmp;
-        tmp.Format("%sSecondaryColour=&H%8X", prefix_cstr, (after->alpha[1] << 24) | after->colors[1]);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->colors[2] != after->colors[2] || before->alpha[2] != after->alpha[2]) {
-        CStringA tmp;
-        tmp.Format("%sOutlineColour=&H%8X", prefix_cstr, (after->alpha[2] << 24) | after->colors[2]);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->colors[3] != after->colors[3] || before->alpha[3] != after->alpha[3]) {
-        CStringA tmp;
-        tmp.Format("%sBackColour=&H%8X", prefix_cstr, (after->alpha[3] << 24) | after->colors[3]);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontSize != after->fontSize) {
-        CStringA tmp;
-        tmp.Format("%sFontSize=%f", prefix_cstr, after->fontSize);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontWeight != after->fontWeight) {
-        CStringA tmp;
-        tmp.Format("%sBold=%d", prefix_cstr, after->fontWeight);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fItalic != after->fItalic) {
-        CStringA tmp;
-        tmp.Format("%sItalic=%d", prefix_cstr, after->fItalic ? 1 : 0);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fUnderline != after->fUnderline) {
-        CStringA tmp;
-        tmp.Format("%sUnderline=%d", prefix_cstr, after->fUnderline ? 1 : 0);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fStrikeOut != after->fStrikeOut) {
-        CStringA tmp;
-        tmp.Format("%sStrikeOut=%d", prefix_cstr, after->fStrikeOut ? 1 : 0);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontSpacing != after->fontSpacing) {
-        CStringA tmp;
-        tmp.Format("%sSpacing=%f", prefix_cstr, after->fontSpacing);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontAngleZ != after->fontAngleZ) {
-        CStringA tmp;
-        tmp.Format("%sAngle=%f", prefix_cstr, after->fontAngleZ);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->borderStyle != after->borderStyle) {
-        CStringA tmp;
-        tmp.Format("%sBorderStyle=%d", prefix_cstr, after->borderStyle ? 3 : 1);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->scrAlignment != after->scrAlignment) {
-        int Alignment = ((after->scrAlignment - 1) % 3) + 1;  // horizontal alignment
-        if (after->scrAlignment <= 3)
-            Alignment |= VALIGN_SUB;
-        else if (after->scrAlignment <= 6)
-            Alignment |= VALIGN_CENTER;
-        else
-            Alignment |= VALIGN_TOP;
-        CStringA tmp;
-        tmp.Format("%sAlignment=%d", prefix_cstr, Alignment);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->marginRect != after->marginRect) {
-        const CRect &r = after->marginRect.get();
-        CStringA tmp1, tmp2, tmp3;
-        tmp1.Format("%sMarginL=%ld", prefix_cstr, r.left);
-        tmp2.Format("%sMarginR=%ld", prefix_cstr, r.right);
-        tmp3.Format("%sMarginV=%ld", prefix_cstr, r.bottom); // may not equal to r.top
-        styles_overrides.push_back(std::move(tmp1));
-        styles_overrides.push_back(std::move(tmp2));
-        styles_overrides.push_back(std::move(tmp3));
-    }
-    if (!before || before->charSet != after->charSet) {
-        CStringA tmp;
-        tmp.Format("%sEncoding=%d", prefix_cstr, after->charSet);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontScaleX != after->fontScaleX) {
-        CStringA tmp;
-        tmp.Format("%sScaleX=%f", prefix_cstr, after->fontScaleX / 100.0);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fontScaleY != after->fontScaleY) {
-        CStringA tmp;
-        tmp.Format("%sScaleY=%f", prefix_cstr, after->fontScaleY / 100.0);
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->outlineWidthX != after->outlineWidthX) {
-        CStringA tmp;
-        tmp.Format("%sOutline=%f", prefix_cstr, after->outlineWidthX); // equal to outlineWidthY
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->shadowDepthX != after->shadowDepthX) {
-        CStringA tmp;
-        tmp.Format("%sShadow=%f", prefix_cstr, after->shadowDepthX); // equal to shadowDepthY
-        styles_overrides.push_back(std::move(tmp));
-    }
-    if (!before || before->fGaussianBlur != after->fGaussianBlur) {
-        CStringA tmp;
-        tmp.Format("%sBlur=%f", prefix_cstr, after->fGaussianBlur); // maybe not equal to fBlur
-        styles_overrides.push_back(std::move(tmp));
-    }
-}
-
 XySubFilter::XySubFilter( LPUNKNOWN punk, 
     HRESULT* phr, const GUID& clsid /*= __uuidof(XySubFilter)*/ )
     : CBaseFilter(NAME("XySubFilter"), punk, &m_csFilter, clsid)
@@ -307,7 +178,6 @@ STDMETHODIMP XySubFilter::NonDelegatingQueryInterface(REFIID riid, void** ppv)
         QI(ISpecifyPropertyPages)
         QI(IAMStreamSelect)
         QI(ISubRenderProvider)
-        QI(ISubRenderFrame)
         QI(IXySubFilterGraphMutex)
         (riid==__uuidof(ISubRenderOptions)) ? GetInterface((ISubRenderProvider*)this, ppv) :
         __super::NonDelegatingQueryInterface(riid, ppv);
@@ -566,7 +436,6 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
         UpdateSubtitle();
         break;
     case BOOL_VOBSUBSETTINGS_BUFFER:
-    case BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS:
     case BOOL_VOBSUBSETTINGS_POLYGONIZE:
     case BIN2_TEXT_SETTINGS:
     case BIN2_SUBTITLE_TIMING:
@@ -776,7 +645,7 @@ HRESULT XySubFilter::GetCurStyles(SubStyle styles[], int count)
 HRESULT XySubFilter::SetCurStyles(const SubStyle styles[], int count)
 {
     CAutoLock lock(&m_csFilter);
-    return ApplyStyleEdits(m_streams.Text(), styles, count, true);
+    return ApplyStyleEdits(m_streams.Text(), styles, count);
 }
 
 //
@@ -1617,14 +1486,12 @@ bool XySubFilter::Open(bool reload)
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
-            CString error;
-            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), reload ? nullptr : &error) && pRTS->GetStreamCount() > 0)
+            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
                 const CString style = path + _T(".style");
                 files.emplace(style, SubtitleFileWatcher::LastWrite(style));
             }
-            else if (!error.IsEmpty()) AfxMessageBox(error, MB_OK | MB_ICONERROR);
         }
 
         if (pSubStream) {
@@ -1696,21 +1563,7 @@ void XySubFilter::UpdateSubtitle()
                 XY_LOG_ERROR("Failed to set default style");
             }
             pRTS->SetForceDefaultStyle(m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]);
-            if (pRTS->HasAssSource()) {
-                // Always derive the full set of edits from the original styles.
-                // A toggle or track rebuild must not lose earlier property edits.
-                std::vector<CStringA> overrides;
-                if (m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]) {
-                    detect_style_changes(nullptr, &m_defStyle, nullptr, overrides);
-                } else {
-                    for (const auto& original : pRTS->m_original_styles) {
-                        STSStyle* current;
-                        if (pRTS->m_styles.Lookup(original.first, current))
-                            detect_style_changes(&original.second, current, original.first, overrides);
-                    }
-                }
-                pRTS->m_ass_context.SetExtraStyleOverrides(std::move(overrides));
-            }
+            UpdateAssStyleOverrides(*pRTS, m_defStyle, m_xy_bool_opt[BOOL_FORCE_DEFAULT_STYLE]);
 
             pRTS->m_ePARCompensationType = CSimpleTextSubtitle::EPCTDisabled;
             pRTS->m_dPARCompensation = 1.00;

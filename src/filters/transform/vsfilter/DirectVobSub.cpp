@@ -1260,6 +1260,8 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), TEXT_RENDERER_LEGACY_GDI)));
     m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE] = static_cast<int>(NormalizeVsFilterCompatibilityMode(
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), VSFILTER_COMPATIBILITY_XY)));
+    m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = NormalizeBackend(
+        theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), SUBTITLE_RENDER_BACKEND_LIBASS));
     LoadLibassRenderOptionsFromRegistry();
     m_xy_bool_opt[BOOL_FLIP_PICTURE]  = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPPICTURE), 0);
     m_xy_bool_opt[BOOL_FLIP_SUBTITLE] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPSUBTITLES), 0);
@@ -1477,6 +1479,7 @@ STDMETHODIMP CDirectVobSub::UpdateRegistry()
     theApp.WriteProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), style <<= m_defStyle);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     SaveLibassRenderOptionsToRegistry();
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPPICTURE), m_xy_bool_opt[BOOL_FLIP_PICTURE]);
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPSUBTITLES), m_xy_bool_opt[BOOL_FLIP_SUBTITLE]);
@@ -1655,6 +1658,8 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), TEXT_RENDERER_LEGACY_GDI)));
     m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE] = static_cast<int>(NormalizeVsFilterCompatibilityMode(
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), VSFILTER_COMPATIBILITY_XY)));
+    m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = NormalizeBackend(
+        theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), SUBTITLE_RENDER_BACKEND_LIBASS));
     LoadLibassRenderOptionsFromRegistry();
 
     m_SubtitleDelay                         =   theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), 0);
@@ -1892,6 +1897,7 @@ STDMETHODIMP CDVS4XySubFilter::UpdateRegistry()
     theApp.WriteProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), style <<= m_defStyle);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     SaveLibassRenderOptionsToRegistry();
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), m_SubtitleDelay);
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDMUL), m_SubtitleSpeedMul);
