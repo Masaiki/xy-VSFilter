@@ -51,12 +51,21 @@ STDMETHODIMP XySubRenderProviderWrapper::Connect( IXyOptions *consumer )
     return hr;
 }
 
+namespace {
+template<class Provider>
+struct UnlockSubPicProvider
+{
+    Provider* provider;
+    ~UnlockSubPicProvider() { provider->Unlock(); }
+};
+}
+
 STDMETHODIMP XySubRenderProviderWrapper::RequestFrame( IXySubRenderFrame**subRenderFrame, REFERENCE_TIME now  )
 {
-    ASSERT(m_consumer);
     double fps;
     CheckPointer(subRenderFrame, E_POINTER);
     *subRenderFrame = NULL;
+    if (!m_consumer) return VFW_E_NOT_CONNECTED;
 
     HRESULT hr = m_consumer->XyGetDouble(DirectVobSubXyOptions::DOUBLE_FPS, &fps);
     if (FAILED(hr))
@@ -96,6 +105,9 @@ STDMETHODIMP XySubRenderProviderWrapper::RequestFrame( IXySubRenderFrame**subRen
         }
     }
 
+    hr = m_provider->Lock();
+    if (FAILED(hr)) return hr;
+    const UnlockSubPicProvider<ISubPicProviderEx> unlock{m_provider};
     POSITION pos = m_provider->GetStartPosition(now, fps);
     if (!pos)
     {
@@ -138,10 +150,6 @@ HRESULT XySubRenderProviderWrapper::Render( REFERENCE_TIME now, POSITION pos, do
         return E_FAIL;
     }
     ASSERT(m_pSubPic);
-
-    if(FAILED(m_provider->Lock())) {
-        return hr;
-    }
 
     CMemSubPic * mem_subpic = dynamic_cast<CMemSubPic*>((ISubPicEx *)m_pSubPic);
     ASSERT(mem_subpic);
@@ -201,7 +209,6 @@ HRESULT XySubRenderProviderWrapper::Render( REFERENCE_TIME now, POSITION pos, do
         }
     }
 
-    m_provider->Unlock();
     if (hr == S_OK)
     {
         CRect video_rect(CPoint(0,0), m_original_video_size);
@@ -327,6 +334,7 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
 {
     CheckPointer(subRenderFrame, E_POINTER);
     *subRenderFrame = NULL;
+    if (!m_consumer) return VFW_E_NOT_CONNECTED;
     Params params;
     HRESULT hr = params.Read(m_consumer);
     if (FAILED(hr)) return hr;
@@ -335,14 +343,15 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
         return S_FALSE;
     }
 
+    hr = m_provider->Lock();
+    if (FAILED(hr)) return hr;
+    const UnlockSubPicProvider<ISubPicProviderEx2> unlock{m_provider};
     POSITION pos = m_provider->GetStartPosition(now, params.fps);
     if (!pos) return S_FALSE;
     REFERENCE_TIME start, stop;
     m_provider->GetStartStop(pos, params.fps, start, stop);
     if (now < start || now >= stop) return S_FALSE;
 
-    hr = m_provider->Lock();
-    if (FAILED(hr)) return hr;
     CComQIPtr<ISubPicProviderEx3> provider3 = m_provider;
     if (provider3)
         hr = provider3->SetMaxBitmapCount(params.max_bitmap_count);
@@ -358,7 +367,6 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
         start = now;
         stop = now + 1;
     }
-    m_provider->Unlock();
     if (FAILED(hr) || !frame) return hr;
 
     int count = 0;

@@ -88,11 +88,12 @@ protected:
 
     void ConfigureSubtitlePin(CSubtitleInputPin& pin) const;
     void ConfigureTextRenderer(CRenderedTextSubtitle& text) const;
+    static void UpdateAssStyleOverrides(CRenderedTextSubtitle& text, const STSStyle& defaultStyle, bool forceDefault);
     bool UpdateRendererOption(unsigned field, const CAtlArray<CSubtitleInputPin*>& pins,
                               const SubtitleStreams& streams);
     void ConfigureVobSub(CVobSubSettings& settings) const;
     HRESULT ApplyStyleEdits(CRenderedTextSubtitle* text, const SubStyle* styles,
-                            int count, bool rememberOriginals);
+                            int count);
 
     virtual HRESULT GetCurStyles(SubStyle sub_style[], int count) { return E_NOTIMPL; }
     virtual HRESULT SetCurStyles(const SubStyle sub_style[], int count) { return E_NOTIMPL; }

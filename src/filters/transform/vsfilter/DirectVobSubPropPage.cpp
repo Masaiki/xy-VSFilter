@@ -1399,6 +1399,7 @@ void CDVSMorePPage::UpdateControlData(bool fSave)
 CDVSLibassPPage::CDVSLibassPPage(LPUNKNOWN pUnk, HRESULT* phr, TCHAR* pName) :
     CDVSBasePPage(pName, pUnk, IDD_DVSLIBASSPAGE, IDD_DVSLIBASSPAGE)
 {
+    m_fDisableInstantUpdate = true;
     BindControl(IDC_COMBO_LIBASS_HINTING_MODE, m_libass_hinting_mode_combo);
     BindControl(IDC_COMBO_LIBASS_SHAPER, m_libass_shaper_combo);
     BindControl(IDC_COMBO_LIBASS_STYLE_OVERRIDE, m_libass_style_override_combo);
@@ -1422,8 +1423,14 @@ CDVSLibassPPage::CDVSLibassPPage(LPUNKNOWN pUnk, HRESULT* phr, TCHAR* pName) :
     BindControl(IDC_EDIT_LIBASS_PRUNE_DELAY, m_libass_prune_delay_edit);
 }
 
-void CDVSLibassPPage::EnableLibassControls(bool enable)
+void CDVSLibassPPage::RefreshLibassControls()
 {
+    int backend;
+    const HRESULT hr = m_pDirectVobSubXy->XyGetInt(DirectVobSubXyOptions::INT_SUBTITLE_RENDER_BACKEND, &backend);
+    CHECK_N_LOG(hr, "Failed to get subtitle rendering backend");
+    const bool enable = SUCCEEDED(hr) && NormalizeBackend(backend) == SUBTITLE_RENDER_BACKEND_LIBASS;
+    if (enable == (m_libass_font_scale_edit.IsWindowEnabled() != FALSE)) return;
+
     m_libass_hinting_mode_combo.EnableWindow(enable);
     m_libass_shaper_combo.EnableWindow(enable);
     m_libass_style_override_combo.EnableWindow(enable);
@@ -1451,6 +1458,13 @@ bool CDVSLibassPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     switch(uMsg)
     {
+    case WM_PAINT:
+        // OLE property frames can repaint an existing page when switching tabs.
+        if (m_libass_font_scale_edit.GetSafeHwnd()) {
+            AFX_MANAGE_STATE(AfxGetStaticModuleState());
+            RefreshLibassControls();
+        }
+        break;
     case WM_COMMAND:
         {
             switch(HIWORD(wParam))
@@ -1488,8 +1502,9 @@ bool CDVSLibassPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                         LPITEMIDLIST iil;
                         if(iil = SHBrowseForFolder(&bi))
                         {
-                            SHGetPathFromIDList(iil, pathbuff);
-                            m_libass_fonts_dir_edit.SetWindowText(pathbuff);
+                            if (SHGetPathFromIDList(iil, pathbuff))
+                                m_libass_fonts_dir_edit.SetWindowText(pathbuff);
+                            CoTaskMemFree(iil);
                         }
                         return(true);
                     }
@@ -1543,14 +1558,10 @@ void CDVSLibassPPage::UpdateObjectData(bool fSave)
         CHECK_N_LOG(hr, "Failed to set option");
         hr = m_pDirectVobSubXy->XySetInt(DirectVobSubXyOptions::INT_LIBASS_BITMAP_CACHE_MAX_SIZE, m_libass_bitmap_cache_max_size);
         CHECK_N_LOG(hr, "Failed to set option");
+        UpdateObjectData(false);
     }
     else
     {
-        int backend;
-        hr = m_pDirectVobSubXy->XyGetInt(DirectVobSubXyOptions::INT_SUBTITLE_RENDER_BACKEND, &backend);
-        CHECK_N_LOG(hr, "Failed to get option");
-        m_fLibassBackend = NormalizeBackend(backend) == SUBTITLE_RENDER_BACKEND_LIBASS;
-
         hr = m_pDirectVobSubXy->XyGetInt(DirectVobSubXyOptions::INT_LIBASS_HINTING_MODE, &m_libass_hinting_mode);
         m_libass_hinting_mode = NormalizeLibassHintingMode(m_libass_hinting_mode);
         CHECK_N_LOG(hr, "Failed to get option");
@@ -1635,12 +1646,6 @@ void CDVSLibassPPage::UpdateControlData(bool fSave)
     {
         CString str;
 
-        // Refresh the backend state so the enable state survives Apply + tab switches.
-        int backend = SUBTITLE_RENDER_BACKEND_LIBASS;
-        if (SUCCEEDED(m_pDirectVobSubXy->XyGetInt(DirectVobSubXyOptions::INT_SUBTITLE_RENDER_BACKEND, &backend))) {
-            m_fLibassBackend = NormalizeBackend(backend) == SUBTITLE_RENDER_BACKEND_LIBASS;
-        }
-
         m_libass_font_scale_spin.SetRange32(0, 10000);
         m_libass_font_scale_spin.SetPos32(static_cast<int>(m_libass_font_scale * 100 + 0.5));
 
@@ -1668,7 +1673,7 @@ void CDVSLibassPPage::UpdateControlData(bool fSave)
         m_libass_bitmap_cache_max_spin.SetRange32(0, INT_MAX);
         m_libass_bitmap_cache_max_spin.SetPos32(m_libass_bitmap_cache_max_size);
 
-        EnableLibassControls(m_fLibassBackend);
+        RefreshLibassControls();
     }
 }
 
@@ -2085,8 +2090,9 @@ bool CDVSPathsPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                             LPITEMIDLIST iil;
                             if(iil = SHBrowseForFolder(&bi))
                             {
-                                SHGetPathFromIDList(iil, pathbuff);
-                                m_path.SetWindowText(pathbuff);
+                                if (SHGetPathFromIDList(iil, pathbuff))
+                                    m_path.SetWindowText(pathbuff);
+                                CoTaskMemFree(iil);
                             }
 
                             return(true);

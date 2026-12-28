@@ -11,7 +11,11 @@ struct IDirectVobSub;
 class SubtitleFileWatcher
 {
 public:
-    using Files = std::map<CString, FILETIME>;
+    struct PathLess
+    {
+        bool operator()(const CString& left, const CString& right) const { return left.CompareNoCase(right) < 0; }
+    };
+    using Files = std::map<CString, FILETIME, PathLess>;
     static FILETIME LastWrite(const CString& path);
     void SetFiles(Files files);
     bool IsWatched(const CString& path) const { return m_files.count(path) != 0; }

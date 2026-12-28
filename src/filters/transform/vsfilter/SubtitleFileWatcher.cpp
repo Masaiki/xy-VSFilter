@@ -14,6 +14,11 @@ FILETIME SubtitleFileWatcher::LastWrite(const CString& path)
 
 void SubtitleFileWatcher::SetFiles(Files files)
 {
+    for (auto file = files.begin(); file != files.end(); ) {
+        // URLs cannot be monitored with local directory notifications.
+        if (file->first.Find(_T("://")) >= 0) file = files.erase(file);
+        else ++file;
+    }
     m_files = std::move(files);
     m_refresh.Set();
 }
@@ -45,7 +50,7 @@ DWORD SubtitleFileWatcher::Run(CCritSec& lock, IDirectVobSub& filter, const std:
         if (result == WAIT_OBJECT_0 + 1) {
             closeDirectories();
             poll = false;
-            std::set<CString> directories;
+            std::set<CString, PathLess> directories;
             for (const auto& file : m_files) {
                 CString path = file.first;
                 path.Replace('/', '\\');

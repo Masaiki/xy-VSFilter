@@ -1422,14 +1422,12 @@ bool CDirectVobSubFilter::Open(bool reload)
             pRTS && (pRTS->m_warning_callback = [this](const CString& message) {
                 ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
             });
-            CString error;
-            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET, CString(), reload ? nullptr : &error) && pRTS->GetStreamCount() > 0)
+            if(pRTS && pRTS->Open(path, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
                 const CString style = path + _T(".style");
                 files.emplace(style, SubtitleFileWatcher::LastWrite(style));
             }
-            else if (!error.IsEmpty()) AfxMessageBox(error, MB_OK | MB_ICONERROR);
         }
 
 		if(!pSubStream)
@@ -1539,6 +1537,7 @@ void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
 				pRTS->m_dPARCompensation = 1.00;
 			}
 
+            UpdateAssStyleOverrides(*pRTS, s, false);
             pRTS->Deinit();
             playres = pRTS->m_dstScreenSize;
         }
@@ -1839,10 +1838,10 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
     case BOOL_OVERRIDE_PLACEMENT:
     case SIZE_PLACEMENT_PERC:
     case INT_ASPECT_RATIO_SETTINGS:
+    case BIN2_CUR_STYLES:
         UpdateSubtitle(false);
         break;
     case BOOL_VOBSUBSETTINGS_BUFFER:
-    case BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS:
     case BOOL_VOBSUBSETTINGS_POLYGONIZE:
     case BIN2_TEXT_SETTINGS:
     case BIN2_SUBTITLE_TIMING:
@@ -1898,7 +1897,7 @@ HRESULT CDirectVobSubFilter::GetCurStyles(SubStyle styles[], int count)
 HRESULT CDirectVobSubFilter::SetCurStyles(const SubStyle styles[], int count)
 {
     CAutoLock lock(&m_csSubLock);
-    return ApplyStyleEdits(m_streams.Text(), styles, count, false);
+    return ApplyStyleEdits(m_streams.Text(), styles, count);
 }
 
 //
