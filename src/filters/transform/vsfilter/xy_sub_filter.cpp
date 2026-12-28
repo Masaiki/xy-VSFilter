@@ -19,6 +19,7 @@
 #include "moreuuids.h"
 #include <Mfidl.h>
 #include <evr.h>
+#include <limits>
 
 #include "SubFrame.h"
 
@@ -37,6 +38,8 @@
 #endif
 
 using namespace DirectVobSubXyOptions;
+
+static constexpr REFERENCE_TIME UnknownMediaPosition = std::numeric_limits<REFERENCE_TIME>::lowest();
 
 const SubRenderOptionsImpl::OptionMap options[] = 
 {
@@ -68,6 +71,7 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     , m_segment_start(0)
     , m_playback_rate(1.0)
     , m_paused_stream_time(0)
+    , m_paused_position(UnknownMediaPosition)
     , m_workaround_mpc_hc(false)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
@@ -324,11 +328,20 @@ STDMETHODIMP XySubFilter::Run(REFERENCE_TIME tStart)
         if (m_State == State_Stopped) return VFW_E_WRONG_STATE;
         hr = CBaseFilter::Run(tStart);
         CRefTime now;
+        const auto tolerance = std::min<REFERENCE_TIME>(1000000, m_paused_stream_time / 2);
         updateSegment = SUCCEEDED(hr) && SUCCEEDED(StreamTime(now))
-            && (now <= 0 || now < m_paused_stream_time - 1000000);
+            && (now <= 0 || now < m_paused_stream_time - tolerance);
     }
     if (updateSegment) UpdateSegment();
     return hr;
+}
+
+static REFERENCE_TIME ReadGraphPosition(IFilterGraph* graph)
+{
+    CComQIPtr<IMediaSeeking> seeking = graph;
+    REFERENCE_TIME position;
+    if (seeking && seeking->GetCurrentPosition(&position) == S_OK) return position;
+    return UnknownMediaPosition;
 }
 
 STDMETHODIMP XySubFilter::Pause()
@@ -337,19 +350,24 @@ STDMETHODIMP XySubFilter::Pause()
     // Players stop the graph to seek or change the rate; frames are requested
     // before Run, so pick up the new segment here.
     bool stopped;
+    CComPtr<IFilterGraph> pausingGraph;
     {
         CAutoLock lock(&m_csFilter);
         stopped = m_State == State_Stopped;
+        if (m_State == State_Running && m_playback_rate != 1.0) pausingGraph = m_pGraph;
     }
     if (stopped) UpdateSegment();
+    const auto pausedPosition = ReadGraphPosition(pausingGraph);
 
     CComPtr<IFilterGraph> graph;
     bool loadEmbedded, hasStreams;
     {
         CAutoLock lock(&m_csFilter);
-        CRefTime now;
-        if (m_State == State_Running && SUCCEEDED(StreamTime(now)))
-            m_paused_stream_time = now;
+        if (m_State == State_Running) {
+            CRefTime now;
+            if (SUCCEEDED(StreamTime(now))) m_paused_stream_time = now;
+            m_paused_position = pausingGraph == m_pGraph ? pausedPosition : UnknownMediaPosition;
+        }
         if (m_not_first_pause) {
             return m_fLoading ? VFW_E_WRONG_STATE : CBaseFilter::Pause();
         }
@@ -396,6 +414,7 @@ void XySubFilter::UpdateSegment()
     m_segment_start = pos;
     m_playback_rate = rate;
     m_paused_stream_time = 0;
+    m_paused_position = pos;
 }
 
 //
@@ -1047,6 +1066,19 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 
     HRESULT hr;
 
+    CComPtr<IFilterGraph> pausedGraph;
+    REFERENCE_TIME previousPausedPosition = UnknownMediaPosition;
+    {
+        CAutoLock lock(&m_csFilter);
+        if (m_State == State_Paused && m_playback_rate != 1.0 && m_streams.UsesMediaTime()) {
+            pausedGraph = m_pGraph;
+            previousPausedPosition = m_paused_position;
+        }
+    }
+    // A seek can deliver a still frame without another Pause or Run call.
+    // Query the selected media position without holding either filter lock.
+    const auto pausedPosition = ReadGraphPosition(pausedGraph);
+
     CComPtr<ISubRenderConsumer> consumer;
     CComPtr<IXySubRenderFrame> sub_render_frame;
     {
@@ -1062,15 +1094,33 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
             return hr;
         }
 
-        //
-        REFERENCE_TIME media_start = start, media_stop = stop;
-        if (m_streams.IsExternal() && m_playback_rate != 1.0)
+        REFERENCE_TIME media_start = start;
+        if (m_streams.UsesMediaTime() && m_playback_rate != 1.0)
         {
-            media_start = m_segment_start + static_cast<REFERENCE_TIME>((start - m_segment_start) * m_playback_rate);
-            media_stop = m_segment_start + static_cast<REFERENCE_TIME>((stop - m_segment_start) * m_playback_rate);
+            const auto mediaTime = [&](REFERENCE_TIME segmentStart) {
+                return segmentStart + static_cast<REFERENCE_TIME>((start - segmentStart) * m_playback_rate);
+            };
+            media_start = mediaTime(m_segment_start);
+            if (m_State == State_Paused && pausedGraph == m_pGraph && pausedPosition != UnknownMediaPosition
+                && previousPausedPosition == m_paused_position) {
+                if (m_paused_position == UnknownMediaPosition) {
+                    m_paused_position = pausedPosition;
+                } else if (pausedPosition != m_paused_position && stop > start) {
+                    // A paused seek can start a new segment without another Pause.
+                    // A request close to the new cursor can identify the first
+                    // frame of the new segment. Keep the offset within that frame.
+                    const auto frame = static_cast<REFERENCE_TIME>((stop - start) / std::min<double>(1.0, m_playback_rate));
+                    const auto firstFrameOffset = std::abs(start - pausedPosition);
+                    if (firstFrameOffset <= frame && std::abs(media_start - pausedPosition) > firstFrameOffset + frame) {
+                        m_segment_start = pausedPosition;
+                        m_paused_position = pausedPosition;
+                        m_paused_stream_time = 0;
+                        media_start = mediaTime(m_segment_start);
+                    }
+                }
+            }
         }
         REFERENCE_TIME subtitleStart = (media_start - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv; // no, it won't overflow if we use normal parameters (__int64 is enough for about 2000 hours if we multiply it by the max: 65536 as m_SubtitleSpeedMul)
-        REFERENCE_TIME subtitleStop = (media_stop - 10000i64*m_SubtitleDelay) * m_SubtitleSpeedMul / m_SubtitleSpeedDiv;
         REFERENCE_TIME now = subtitleStart; //NOTE: It seems that the physically right way is (start + stop) / 2, but...
         m_last_requested = now;
 
@@ -1780,8 +1830,8 @@ HRESULT XySubFilter::UpdateParamFromConsumer(ISubRenderConsumer* consumer)
     //fix me: is it right?
     //fix me: use REFERENCE_TIME instead?
     double fps = 10000000.0/rt_fps;
-    if (m_streams.IsExternal())
-        fps /= m_playback_rate; // external subtitles advance rate * frame duration per frame
+    if (m_streams.UsesMediaTime())
+        fps /= m_playback_rate;
     bool update_subtitle = false;
 
     if (m_xy_size_opt[SIZE_ORIGINAL_VIDEO]!=originalVideoSize)

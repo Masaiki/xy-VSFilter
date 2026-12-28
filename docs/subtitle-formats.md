@@ -23,7 +23,7 @@ WebVTT decodes decimal and hexadecimal character references and common named ref
 
 A UTF-8 track can supply the `WEBVTT` header in codec private data or in a first sample with a blank line after the header. A preloaded document remains available across seeks until the first streamed cue replaces it. Streamed cues clear on seek and the track keeps its styles.
 
-A single cue uses the sample interval when available. A fragment with multiple cues, or a timed cue without a sample interval, uses the timestamps in the text. Plain cue text requires sample timing. WebM blocks can include an ID line and a settings line before the text. The parser applies alignment and hides those fields. Empty fields still separate the header from dialogue, so text starting with `Note` remains visible. Without a settings line or an empty field separator, the first line remains visible even if it contains only digits.
+Cues with explicit timestamps use those media times. Plain cue text requires sample timing, which the filter converts from the segment clock to media time using the segment start and playback rate. WebM blocks can include an ID line and a settings line before the text. The parser applies alignment and hides those fields. Empty fields still separate the header from dialogue, so text starting with `Note` remains visible. Without a settings line or an empty field separator, the first line remains visible even if it contains only digits.
 
 ### XSUB playback
 

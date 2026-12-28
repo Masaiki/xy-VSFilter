@@ -200,7 +200,7 @@ HRESULT CDirectVobSubFilter::Transform(IMediaSample* pIn)
         const auto segmentStart = m_pInput->CurrentStartTime();
         {
             CAutoLock lock(&m_csSubLock);
-            m_tPrev = segmentStart + timing.start * (m_streams.IsExternal() ? dRate : 1);
+            m_tPrev = segmentStart + timing.start * (m_streams.UsesMediaTime() ? dRate : 1);
         }
 
 		REFERENCE_TIME rtAvgTimePerFrame = timing.Duration();

@@ -3,6 +3,7 @@
 #include "DirectVobSub.h"
 #include "../../../subtitles/SubtitleInputPin.h"
 #include "../../../subtitles/VobSubFile.h"
+#include "../../../subtitles/XSUBSubtitle.h"
 #include "../../../dsutil/DSUtil.h"
 #include <algorithm>
 #include <vector>
@@ -24,6 +25,15 @@ bool SubtitleStreams::HasExternalSource(const CString& path) const
 {
     return !path.IsEmpty() && std::any_of(m_sources.begin(), m_sources.end(),
         [&path](const Source& source) { return !source.path.CompareNoCase(path); });
+}
+
+bool SubtitleStreams::UsesMediaTime() const
+{
+    if (!m_current) return false;
+    if (!m_current->path.IsEmpty() || dynamic_cast<CXSUBSubtitle*>(Current())) return true;
+    // The input pin puts every WebVTT cue on the media clock.
+    const auto* text = Text();
+    return text && text->m_textFormat == SubtitleTextFormat::WebVTT;
 }
 
 void SubtitleStreams::AddEmbedded(ISubStream* stream)

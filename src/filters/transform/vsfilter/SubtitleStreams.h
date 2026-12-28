@@ -36,7 +36,7 @@ public:
     void Select(int& language, bool hidden);
 
     ISubStream* Current() const { return m_current ? m_current->stream.p : nullptr; }
-    bool IsExternal() const { return m_current && !m_current->path.IsEmpty(); }
+    bool UsesMediaTime() const;
     CRenderedTextSubtitle* Text() const;
     SubtitleRenderBackend ActualBackend() const;
     ColorConvTable::YuvMatrixType ScriptMatrix() const;

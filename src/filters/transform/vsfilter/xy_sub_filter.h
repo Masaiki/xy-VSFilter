@@ -159,6 +159,7 @@ private:
     REFERENCE_TIME m_segment_start;
     double m_playback_rate;
     REFERENCE_TIME m_paused_stream_time;
+    REFERENCE_TIME m_paused_position;
 
     bool m_workaround_mpc_hc;//enable workaround for MPC-HC to prevent be removed from the graph
 

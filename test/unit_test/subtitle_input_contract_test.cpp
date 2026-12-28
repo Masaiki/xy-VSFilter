@@ -38,9 +38,9 @@ namespace
             m_helper = CreateHelper(m_mt, this);
             return m_helper != NULL;
         }
-        HRESULT Segment(REFERENCE_TIME start)
+        HRESULT Segment(REFERENCE_TIME start, double rate = 1.0)
         {
-            return m_helper->NewSegment(start, 1000000000, 1.0);
+            return m_helper->NewSegment(start, 1000000000, rate);
         }
         HRESULT Sample(IMediaSample* sample)
         {
@@ -516,6 +516,46 @@ namespace
         ASSERT_NE(nullptr, segment);
         EXPECT_EQ(2000, segment->start);
         EXPECT_EQ(3000, segment->end);
+    }
+
+    TEST_F(SubtitleInputContractTest, WebVTTRendersExplicitAndSampleTimedCuesAtMediaTime)
+    {
+        const CSize size(640, 360);
+        const CRect video(CPoint(0, 0), size);
+        const struct {
+            GUID subtype;
+            REFERENCE_TIME segment;
+            double rate;
+        } cases[] = {
+            {MEDIASUBTYPE_WEBVTT, 0, 2.0},
+            {MEDIASUBTYPE_WEBVTT, 0, 1.5},
+            {MEDIASUBTYPE_UTF8, 110000000, 0.5},
+        };
+        for (const auto& test : cases) {
+            SCOPED_TRACE(test.rate);
+            ASSERT_TRUE(pin_->Install(SubtitleType(test.subtype, "")));
+            ASSERT_EQ(S_OK, pin_->Segment(test.segment, test.rate));
+            const auto sampleTime = [&](REFERENCE_TIME mediaTime) {
+                return static_cast<REFERENCE_TIME>((mediaTime - test.segment) / test.rate);
+            };
+            ASSERT_EQ(S_OK, Send("WEBVTT\n\n00:10.000 --> 00:12.000\nexplicit cue",
+                sampleTime(100000000), sampleTime(120000000)));
+            ASSERT_EQ(S_OK, Send("sample-timed cue", sampleTime(130000000), sampleTime(150000000)));
+            auto* text = pin_->Text();
+            const auto* sampled = text->SearchSubs2(13500, 25);
+            ASSERT_NE(nullptr, sampled);
+            EXPECT_EQ(13000, sampled->start);
+            text->CreateDefaultStyle(DEFAULT_CHARSET);
+            for (REFERENCE_TIME now : {105000000LL, 135000000LL}) {
+                SCOPED_TRACE(now);
+                CComPtr<IXySubRenderFrame> frame;
+                ASSERT_EQ(S_OK, text->RenderEx(&frame, MSP_RGBA, video, video, size, now, 25));
+                ASSERT_TRUE(frame);
+                int count = 0;
+                ASSERT_EQ(S_OK, frame->GetBitmapCount(&count));
+                EXPECT_GT(count, 0);
+            }
+        }
     }
 
     TEST_F(SubtitleInputContractTest, WebmEmptyFieldsKeepDialogueThatLooksLikeMetadata)
