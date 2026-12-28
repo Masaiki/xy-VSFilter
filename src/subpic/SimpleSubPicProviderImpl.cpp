@@ -11,13 +11,11 @@
 // SimpleSubPicProvider
 // 
 
-
-SimpleSubPicProvider::SimpleSubPicProvider( int alpha_blt_dst_type, SIZE spd_size, RECT video_rect, IXyOptions *consumer
+SimpleSubPicProvider::SimpleSubPicProvider( int alpha_blt_dst_type, SIZE spd_size, IXyOptions *consumer
     , HRESULT* phr/*=NULL*/ )
     : CUnknown(NAME("CSubPicQueueImpl"), NULL)
     , m_alpha_blt_dst_type(alpha_blt_dst_type)
     , m_spd_size(spd_size)
-    , m_video_rect(video_rect)
     , m_rtNow(0)
     , m_fps(25.0)
     , m_consumer(consumer)
@@ -25,11 +23,6 @@ SimpleSubPicProvider::SimpleSubPicProvider( int alpha_blt_dst_type, SIZE spd_siz
     if(phr) {
         *phr = consumer ? S_OK : E_INVALIDARG;
     }
-
-    m_prefered_colortype.AddTail(MSP_AYUV_PLANAR);
-    m_prefered_colortype.AddTail(MSP_AYUV);
-    m_prefered_colortype.AddTail(MSP_XY_AUYV);
-    m_prefered_colortype.AddTail(MSP_RGBA);
 }
 
 SimpleSubPicProvider::~SimpleSubPicProvider()
@@ -46,37 +39,26 @@ STDMETHODIMP SimpleSubPicProvider::NonDelegatingQueryInterface( REFIID riid, voi
 
 STDMETHODIMP SimpleSubPicProvider::SetSubPicProvider( IUnknown* subpic_provider )
 {
-    if (subpic_provider!=NULL)
-    {
-        CComQIPtr<ISubPicProviderEx2> tmp = subpic_provider;
-        if (tmp)
-        {
-            CAutoLock cAutoLock(&m_csSubPicProvider);
-            m_pSubPicProviderEx = tmp;
+    CComQIPtr<ISubPicProviderEx2> provider = subpic_provider;
+    if (subpic_provider && !provider) return E_NOTIMPL;
 
-            if(m_pSubPicProviderEx!=NULL)
-            {
-                POSITION pos = m_prefered_colortype.GetHeadPosition();
-                while(pos!=NULL)
-                {
-                    int color_type = m_prefered_colortype.GetNext(pos);
-                    if( m_pSubPicProviderEx->IsColorTypeSupported( color_type ) &&
-                        IsSpdColorTypeSupported( color_type ) )
-                    {
-                        m_spd_type = color_type;
-                        break;
-                    }
-                }
+    int format = -1;
+    if (provider) {
+        for (int type : {MSP_AYUV_PLANAR, MSP_AYUV, MSP_XY_AUYV, MSP_RGBA}) {
+            if (IsSpdColorTypeSupported(type) && provider->IsColorTypeSupported(type)) {
+                format = type;
+                break;
             }
-            Invalidate();
-
-            return S_OK;
         }
-
-        return E_NOTIMPL;
+        if (format == -1) return E_NOTIMPL;
     }
-    
-    return S_OK;
+
+    CComPtr<ISubPicProviderEx2> previous;
+    CAutoLock lock(&m_csLock);
+    previous.Attach(m_pSubPicProviderEx.Detach());
+    m_pSubPicProviderEx = provider;
+    m_spd_type = format;
+    return Invalidate();
 }
 
 STDMETHODIMP SimpleSubPicProvider::GetSubPicProvider( IUnknown** subpic_provider )
@@ -85,7 +67,8 @@ STDMETHODIMP SimpleSubPicProvider::GetSubPicProvider( IUnknown** subpic_provider
         return E_POINTER;
     }
 
-    CAutoLock cAutoLock(&m_csSubPicProvider);
+    CAutoLock lock(&m_csLock);
+    *subpic_provider = nullptr;
 
     if(m_pSubPicProviderEx) {
         *subpic_provider = m_pSubPicProviderEx;
@@ -97,6 +80,7 @@ STDMETHODIMP SimpleSubPicProvider::GetSubPicProvider( IUnknown** subpic_provider
 
 STDMETHODIMP SimpleSubPicProvider::SetFPS( double fps )
 {
+    CAutoLock lock(&m_csLock);
     if (m_fps != fps) {
         m_fps = fps;
         Invalidate();
@@ -106,6 +90,7 @@ STDMETHODIMP SimpleSubPicProvider::SetFPS( double fps )
 
 STDMETHODIMP SimpleSubPicProvider::SetTime( REFERENCE_TIME rtNow )
 {
+    CAutoLock lock(&m_csLock);
     m_rtNow = rtNow;
 
     return S_OK;
@@ -114,7 +99,6 @@ STDMETHODIMP SimpleSubPicProvider::SetTime( REFERENCE_TIME rtNow )
 STDMETHODIMP SimpleSubPicProvider::Invalidate( REFERENCE_TIME rtInvalidate /*= -1*/ )
 {
     CAutoLock cQueueLock(&m_csLock);
-
     if (m_pSubPic && (rtInvalidate == -1 || m_subpic_stop >= rtInvalidate))
     {
         m_pSubPic = NULL;
@@ -169,125 +153,75 @@ STDMETHODIMP SimpleSubPicProvider::GetStats( int nSubPic, REFERENCE_TIME& rtStar
     return S_OK;
 }
 
-bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME rtNow, IXySubRenderFrame** sub_render_frame)
+bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME now, IXySubRenderFrame** output)
 {
-    if(!sub_render_frame)
-        return(false);
+    if (!output) return false;
+    *output = nullptr;
 
-    *sub_render_frame = NULL;
-
-    if(m_pSubPic && m_subpic_start <= rtNow && rtNow < m_subpic_stop)
+    CComPtr<ISubPicProviderEx2> provider;
+    double fps;
+    int format;
     {
-        (*sub_render_frame = m_pSubPic)->AddRef();
-    }
-    else
-    {
-        CComPtr<ISubPicProviderEx2> pSubPicProvider;
-        if(SUCCEEDED(GetSubPicProviderEx(&pSubPicProvider)) && pSubPicProvider
-            && SUCCEEDED(pSubPicProvider->Lock()))
-        {
-            double fps = m_fps;
-
-            if(POSITION pos = pSubPicProvider->GetStartPosition(rtNow, fps))
-            {
-                REFERENCE_TIME rtStart = pSubPicProvider->GetStart(pos, fps);
-                REFERENCE_TIME rtStop = pSubPicProvider->GetStop(pos, fps);
-
-                if(rtStart <= rtNow && rtNow < rtStop)
-                {
-                    // A failed or empty render must not give the previous frame a new interval.
-                    m_pSubPic.Release();
-                    RenderTo(sub_render_frame, rtNow, rtNow+1, fps, true);
-                }
-            }
-
-            pSubPicProvider->Unlock();
-
-            if(*sub_render_frame)
-            {
-                CAutoLock cAutoLock(&m_csLock);
-
-                m_pSubPic = *sub_render_frame;
-            }
+        CAutoLock lock(&m_csLock);
+        if (m_pSubPic && m_subpic_start <= now && now < m_subpic_stop) {
+            m_pSubPic.CopyTo(output);
+            return true;
         }
+        provider = m_pSubPicProviderEx;
+        if (!provider) return false;
+        fps = m_fps;
+        format = m_spd_type;
     }
-    return(!!*sub_render_frame);
+
+    // The host lock keeps the provider and cache stable across rendering.
+    REFERENCE_TIME start = 0, stop = 0;
+    auto frame = RenderFrame(provider, now, fps, format, start, stop);
+    if (!frame) return false;
+
+    CAutoLock lock(&m_csLock);
+    m_subpic_start = start;
+    m_subpic_stop = stop;
+    m_pSubPic = frame;
+    *output = frame.Detach();
+    return true;
 }
 
-HRESULT SimpleSubPicProvider::GetSubPicProviderEx( ISubPicProviderEx2** pSubPicProviderEx )
+CComPtr<IXySubRenderFrame> SimpleSubPicProvider::RenderFrame(ISubPicProviderEx2* provider, REFERENCE_TIME now,
+                                                            double fps, int format, REFERENCE_TIME& start,
+                                                            REFERENCE_TIME& stop)
 {
-    if(!pSubPicProviderEx) {
-        return E_POINTER;
-    }
-
-    CAutoLock cAutoLock(&m_csSubPicProvider);
-
-    if(m_pSubPicProviderEx) {
-        *pSubPicProviderEx = m_pSubPicProviderEx;
-        (*pSubPicProviderEx)->AddRef();
-    }
-
-    return !!*pSubPicProviderEx ? S_OK : E_FAIL;
-}
-
-HRESULT SimpleSubPicProvider::RenderTo( IXySubRenderFrame** pSubPic, REFERENCE_TIME rtStart, REFERENCE_TIME rtStop, double fps, BOOL bIsAnimated )
-{
-    HRESULT hr = E_FAIL;
-
-    if(!pSubPic) {
-        return hr;
-    }
-
-    CComPtr<ISubPicProviderEx2> pSubPicProviderEx;
-    if(FAILED(GetSubPicProviderEx(&pSubPicProviderEx)) || !pSubPicProviderEx) {
-        return hr;
-    }
-
-    if(FAILED(pSubPicProviderEx->Lock())) {
-        return hr;
-    }
-
-    CAtlList<CRect> rectList;
-
-    CComPtr<IXySubRenderFrame> sub_render_frame;
-    SIZE size_render_with;
     ASSERT(m_consumer);
-    hr = m_consumer->XyGetSize(DirectVobSubXyOptions::SIZE_LAYOUT_WITH, &size_render_with);
-    if (FAILED(hr))
-    {
-        pSubPicProviderEx->Unlock();
-        return hr;
-    }
-    CComQIPtr<ISubPicProviderEx3> provider3 = pSubPicProviderEx;
-    if (provider3) {
-        int max_bitmap_count = 1;
-        if (FAILED(m_consumer->XyGetInt(DirectVobSubXyOptions::INT_MAX_BITMAP_COUNT2, &max_bitmap_count))) {
-            // Legacy consumers composite subtitles into the video frame and do not expose this option.
-            max_bitmap_count = 1;
+    if (FAILED(provider->Lock())) return {};
+    struct UnlockProvider {
+        ISubPicProviderEx2* provider;
+        ~UnlockProvider() { provider->Unlock(); }
+    } unlock{provider};
+
+    const POSITION pos = provider->GetStartPosition(now, fps);
+    if (!pos) return {};
+    provider->GetStartStop(pos, fps, start, stop);
+    if (now < start || now >= stop) return {};
+
+    SIZE layout;
+    if (FAILED(m_consumer->XyGetSize(DirectVobSubXyOptions::SIZE_LAYOUT_WITH, &layout))) return {};
+    if (CComQIPtr<ISubPicProviderEx3> provider3 = provider) {
+        int maxBitmapCount = 1;
+        if (FAILED(m_consumer->XyGetInt(DirectVobSubXyOptions::INT_MAX_BITMAP_COUNT2, &maxBitmapCount))) {
+            // Legacy consumers composite into the video and do not expose this option.
+            maxBitmapCount = 1;
         }
-        provider3->SetMaxBitmapCount(max_bitmap_count);
+        provider3->SetMaxBitmapCount(maxBitmapCount);
     }
 
-    hr = pSubPicProviderEx->RenderEx(pSubPic, m_spd_type,
-        CRect(CPoint(),m_spd_size), CRect(CPoint(),m_spd_size),
-        size_render_with, 
-        bIsAnimated ? rtStart : ((rtStart+rtStop)/2), fps);
-
-    POSITION pos = pSubPicProviderEx->GetStartPosition(rtStart, fps);
-
-    if (!pSubPicProviderEx->IsAnimated(pos))
-    {
-        pSubPicProviderEx->GetStartStop(pos, fps, m_subpic_start, m_subpic_stop);
+    const CRect bounds(CPoint(), m_spd_size);
+    CComPtr<IXySubRenderFrame> frame;
+    if (FAILED(provider->RenderEx(&frame, format, bounds, bounds, layout, now, fps))) return {};
+    // The legacy renderer discovers animation while preparing the active segment.
+    if (frame && provider->IsAnimated(pos)) {
+        start = now;
+        stop = now + 1;
     }
-    else
-    {
-        m_subpic_start = rtStart;
-        m_subpic_stop = rtStart+1;
-    }
-
-    pSubPicProviderEx->Unlock();
-
-    return hr;
+    return frame;
 }
 
 bool SimpleSubPicProvider::IsSpdColorTypeSupported( int type )
@@ -363,7 +297,7 @@ STDMETHODIMP SimpleSubPicProvider2::SetSubPicProvider( IUnknown* subpic_provider
             m_old_provider = NULL;
             if (!m_ex_provider)
             {
-                m_ex_provider = DEBUG_NEW SimpleSubPicProvider(m_alpha_blt_dst_type, m_cur_size, m_video_rect, m_consumer, &hr);
+                m_ex_provider = DEBUG_NEW SimpleSubPicProvider(m_alpha_blt_dst_type, m_cur_size, m_consumer, &hr);
                 m_ex_provider->SetFPS(m_fps);
                 m_ex_provider->SetTime(m_now);
             }
