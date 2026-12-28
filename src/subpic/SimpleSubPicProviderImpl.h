@@ -10,19 +10,17 @@ interface IXyOptions;
 // SimpleSubPicProvider
 // 
 
+// Internal backend of SimpleSubPicProvider2, with the same serialization contract.
 class SimpleSubPicProvider: public CUnknown, public ISimpleSubPicProvider
 {
 public:
-    SimpleSubPicProvider(int alpha_blt_dst_type, SIZE spd_size, RECT video_rect, IXyOptions *consumer, HRESULT* phr=NULL);
+    SimpleSubPicProvider(int alpha_blt_dst_type, SIZE spd_size, IXyOptions *consumer, HRESULT* phr=NULL);
     virtual ~SimpleSubPicProvider();
 
     DECLARE_IUNKNOWN;
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
 
     bool LookupSubPicEx(REFERENCE_TIME rtNow, IXySubRenderFrame** sub_render_frame);
-    HRESULT GetSubPicProviderEx(ISubPicProviderEx2** pSubPicProviderEx);
-    HRESULT RenderTo(IXySubRenderFrame** pSubPic, REFERENCE_TIME rtStart, REFERENCE_TIME rtStop, double fps, BOOL bIsAnimated);
-    bool IsSpdColorTypeSupported(int type);
 public:
     // ISimpleSubPicProvider
 
@@ -38,19 +36,16 @@ public:
     STDMETHODIMP GetStats(int& nSubPics, REFERENCE_TIME& rtNow, REFERENCE_TIME& rtStart, REFERENCE_TIME& rtStop);
     STDMETHODIMP GetStats(int nSubPic, REFERENCE_TIME& rtStart, REFERENCE_TIME& rtStop);
 private:
-    CCritSec m_csSubPicProvider;
-    CComPtr<ISubPicProviderEx2> m_pSubPicProviderEx;
+    CComPtr<IXySubRenderFrame> RenderFrame(ISubPicProviderEx2* provider, REFERENCE_TIME now, double fps,
+                                         int format, REFERENCE_TIME& start, REFERENCE_TIME& stop);
+    bool IsSpdColorTypeSupported(int type);
 
-    CAtlList<int> m_prefered_colortype;
-protected:
+    CComPtr<ISubPicProviderEx2> m_pSubPicProviderEx;
     int m_alpha_blt_dst_type;
     SIZE m_spd_size;
-    RECT m_video_rect;
-    int m_spd_type;
+    int m_spd_type = MSP_RGBA;
     double m_fps;
     REFERENCE_TIME m_rtNow;
-
-    CComPtr<ISubPicExAllocator> m_pAllocator;
 
     CCritSec m_csLock;
     REFERENCE_TIME m_subpic_start = 0, m_subpic_stop = 0;
@@ -64,6 +59,8 @@ protected:
 // SimpleSubPicProvider2
 // 
 
+// The host serializes calls and destruction with the lock it uses for subtitle
+// rendering (DirectVobSub's subtitle lock or the plugin's RenderLock).
 class SimpleSubPicProvider2: public CUnknown, public ISimpleSubPicProvider
 {
 public:
