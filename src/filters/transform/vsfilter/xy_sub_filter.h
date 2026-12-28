@@ -51,9 +51,9 @@ public:
     // XyOptionsImpl
     virtual HRESULT OnOptionChanged(unsigned field);
     virtual HRESULT DoGetField(unsigned field, void *value);
+    HRESULT DoSetField(unsigned field, const void* value) override;
 
     // IXyOptions
-    STDMETHODIMP XyGetString   (unsigned field, LPWSTR   *value, int *chars);
     STDMETHODIMP XySetBool     (unsigned field, bool      value);
 
     // DirectVobSubImpl
@@ -89,7 +89,7 @@ private:
     void UpdateSubtitle();
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
 
-    HRESULT UpdateParamFromConsumer(bool getNameAndVersion=false);
+    HRESULT UpdateParamFromConsumer(ISubRenderConsumer* consumer);
 
     int FindPreferedLanguage(bool fHideToo = true);
     void UpdatePreferedLanguages(CString l);
@@ -103,18 +103,17 @@ private:
 
     bool LoadExternalSubtitle(IFilterGraph* pGraph);
 
-    HRESULT GetRidOfVSFilter();
-    HRESULT StartStreaming();
+    HRESULT GetRidOfVSFilter(IFilterGraph* graph);
     void UpdateSegment();
 
     HRESULT FindAndConnectConsumer(IFilterGraph* pGraph);
-    void ConnectPotPlayerSubtitlePins();
-    void ConnectPotPlayerSubtitlePin(IPin* output);
+    void FinishConsumerTransition();
+    void ConnectPotPlayerSubtitlePins(IFilterGraph* graph);
+    void ConnectPotPlayerSubtitlePin(IFilterGraph* graph, IPin* output);
 
     SubtitleRenderBackend GetActualSubtitleRenderBackend();
 
     CStringW DumpProviderInfo();
-    CStringW DumpConsumerInfo();
     
 private:
     SubtitleFileWatcher m_watcher;
@@ -131,7 +130,9 @@ private:
                                 // it is needed because otherwise consumer has to hold m_csSubLock which may be holded 
                                 // by renderring thread for a long time
 
-    CCritSec m_csConsumer;      // critical section protecting m_consumer
+    // Serializes frame delivery with detachment. Take this before m_csFilter
+    // when both are needed, since DeliverFrame can call back into the filter.
+    CCritSec m_csConsumer;
 
     CComPtr<IXySubRenderProvider> m_sub_provider;
 
@@ -146,6 +147,9 @@ private:
     HANDLE m_hSystrayThread;
 
     CComPtr<ISubRenderConsumer> m_consumer;
+    enum class ConsumerTransition { Idle, Connecting, Cancelled, Disconnecting };
+    ConsumerTransition m_consumerTransition = ConsumerTransition::Idle;
+    bool m_connectAfterTransition = false;
     ULONGLONG m_context_id;
 
     REFERENCE_TIME m_last_requested;
@@ -158,7 +162,6 @@ private:
 
     bool m_workaround_mpc_hc;//enable workaround for MPC-HC to prevent be removed from the graph
 
-    bool m_disconnect_entered;
 
     CStringW m_filter_info_string;
 
