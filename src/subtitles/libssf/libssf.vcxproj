@@ -61,10 +61,8 @@
     <ClCompile Include="Node.cpp" />
     <ClCompile Include="NodeFactory.cpp" />
     <ClCompile Include="Rasterizer.cpp">
-      <AssemblerOutput>AssemblyAndSourceCode</AssemblerOutput>
     </ClCompile>
     <ClCompile Include="Renderer.cpp">
-      <AssemblerOutput>AssemblyAndSourceCode</AssemblerOutput>
     </ClCompile>
     <ClCompile Include="Split.cpp" />
     <ClCompile Include="stdafx.cpp">

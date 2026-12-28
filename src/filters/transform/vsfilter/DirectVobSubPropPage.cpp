@@ -25,6 +25,7 @@
 #include "DirectVobSubFilter.h"
 #include "DirectVobSubPropPage.h"
 #include "VSFilter.h"
+#include "version.h"
 #include "StyleEditorDialog.h"
 
 #include "../../../DSUtil/DSUtil.h"

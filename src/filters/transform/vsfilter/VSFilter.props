@@ -4,9 +4,11 @@
     <IncludePath>$(SolutionDir)include\;$(IncludePath)</IncludePath>
     <OutDir>$(OutDir)$(Configuration)\</OutDir>
     <TargetExt>.dll</TargetExt>
+    <VersionHeader>$(IntDir)version_in.h</VersionHeader>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions Condition="'$(VisualStudioVersion)'&gt;'10.0'">_AFX_NO_MFC_CONTROLS_IN_DIALOGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions Condition="'$(Configuration)|$(VisualStudioVersion)'=='Release|12.0'">/Gw %(AdditionalOptions)</AdditionalOptions>
       <AdditionalOptions Condition="'$(Configuration)|$(VisualStudioVersion)'=='Release|16.0' Or '$(Configuration)|$(VisualStudioVersion)'=='Release|17.0'">/Gw /Qfast_transcendentals %(AdditionalOptions)</AdditionalOptions>
@@ -16,8 +18,9 @@
     Runs after vcpkg installs libass so the version string comes from the header this build compiles against.
     _ZVcpkgCurrentInstalledDir is vcpkg.targets' per-triplet installed tree (the same one it adds to the include path).
   -->
-  <Target Name="UpdateVSFilterVersion" BeforeTargets="ClCompile" DependsOnTargets="VcpkgInstallManifestDependencies">
-    <Exec Command='powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)scripts\update_vsfilter_version.ps1" -VersionHeader "$(MSBuildThisFileDirectory)version_in.h" -SolutionDir "$(SolutionDir)." -Platform "$(Platform)" -LibassHeader "$(_ZVcpkgCurrentInstalledDir)include\ass\ass.h"' />
+  <Target Name="UpdateVSFilterVersion" BeforeTargets="ClCompile;ResourceCompile" DependsOnTargets="VcpkgInstallManifestDependencies">
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command='powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)scripts\update_vsfilter_version.ps1" -VersionHeader "$(VersionHeader)" -SolutionDir "$(SolutionDir)." -Platform "$(Platform)" -LibassHeader "$(_ZVcpkgCurrentInstalledDir)include\ass\ass.h"' />
   </Target>
   <ItemDefinitionGroup>
     <Link>
@@ -29,6 +32,7 @@
       <RegisterOutput>false</RegisterOutput>
     </Link>
     <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>AFX_RESOURCE_DLL;AFX_TARG_ENU;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
   </ItemDefinitionGroup>

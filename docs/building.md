@@ -116,13 +116,14 @@ The [manifest](../vcpkg.json) pins the registry baseline. MSBuild uses
 runtime. vcpkg supplies libass, FreeType, HarfBuzz, FriBidi, Boost.Flyweight,
 GoogleTest and the build tools, including YASM.
 
-[Project overlays](../vcpkg-configuration.json) customize four ports.
+[Project overlays](../vcpkg-configuration.json) customize five ports.
 
 | Port | Project-specific behavior |
 | --- | --- |
 | [BaseClasses](../ports/baseclasses) | Builds the DirectShow library from [v0lt/BaseClasses](https://github.com/v0lt/BaseClasses) and puts headers under `baseclasses/` to avoid SDK name conflicts. |
 | [log4cplus](../ports/log4cplus) | Disables the worker pool so DLL unload does not wait for logging threads under the Windows loader lock. |
 | [UnRAR](../ports/unrar) | Links the archive API statically for compressed VobSub subtitles. |
+| [VapourSynth headers](../ports/vapoursynth-headers) | Installs the public API headers used to build the VapourSynth plugin. |
 | [VirtualDub](../ports/virtualdub) | Builds Kasumi and system from MPC-HC and installs the filter SDK headers. |
 
 The Release CI jobs stage both DLLs and their install and uninstall scripts

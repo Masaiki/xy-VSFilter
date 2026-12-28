@@ -8,21 +8,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$versionMutex = New-Object System.Threading.Mutex($false, "Global\xy_vsfilter_update_version_in")
-$versionMutexAcquired = $false
-trap {
-    if ($versionMutexAcquired) {
-        $versionMutex.ReleaseMutex()
-    }
-    $versionMutex.Dispose()
-    throw $_
-}
-
-if (-not $versionMutex.WaitOne([TimeSpan]::FromSeconds(60))) {
-    throw "Timed out waiting for the version header update lock."
-}
-$versionMutexAcquired = $true
-
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if ($SolutionDir) {
     $RepoRoot = (Resolve-Path $SolutionDir).Path
@@ -36,38 +21,15 @@ if (-not [System.IO.Path]::IsPathRooted($VersionHeader)) {
     $VersionHeader = Join-Path (Get-Location) $VersionHeader
 }
 
-$existing = @{}
-if (Test-Path $VersionHeader) {
-    foreach ($line in Get-Content $VersionHeader) {
-        if ($line -match '^\s*#define\s+(\S+)\s+(.+?)\s*$') {
-            $existing[$Matches[1]] = $Matches[2]
-        }
-    }
-}
-
-function Get-ExistingNumber($name, $fallback) {
-    if ($existing.ContainsKey($name) -and $existing[$name] -match '^\d+$') {
-        return [int]$existing[$name]
-    }
-    return $fallback
-}
-
-function Get-ExistingString($name, $fallback) {
-    if ($existing.ContainsKey($name) -and $existing[$name] -match '^"(.*)"$') {
-        return $Matches[1]
-    }
-    return $fallback
-}
-
 function Invoke-Git([string[]]$arguments) {
     $previousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = & git -C $RepoRoot @arguments 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            return (($output | Out-String).Trim())
+        $output = & git -C $RepoRoot @arguments 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Git $arguments in $RepoRoot failed ($LASTEXITCODE): $output"
         }
-        return $null
+        return (($output | Out-String).Trim())
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
@@ -105,16 +67,11 @@ function Get-LibassVersionFromHeader([string]$path) {
     return $null
 }
 
-$major = Get-ExistingNumber "XY_VSFILTER_VERSION_MAJOR" 3
-$minor = Get-ExistingNumber "XY_VSFILTER_VERSION_MINOR" 0
-$patch = Get-ExistingNumber "XY_VSFILTER_VERSION_PATCH" 0
-$commit = Get-ExistingNumber "XY_VSFILTER_VERSION_COMMIT" 0
-$sha1 = Get-ExistingString "XY_VSFILTER_VERSION_COMMIT_SHA1" ""
-
-$gitSha1 = Invoke-Git @("rev-parse", "HEAD")
-if ($gitSha1) {
-    $sha1 = $gitSha1
-}
+# Date-based tags keep the established 3.0.0 file-version prefix.
+$major = 3
+$minor = 0
+$patch = 0
+$sha1 = Invoke-Git @("rev-parse", "HEAD")
 
 $tag = Invoke-Git @("describe", "--tag", "--abbrev=0")
 if ($tag -and $tag -match '^(\d+)\.(\d+)\.(\d+)') {
@@ -125,9 +82,7 @@ if ($tag -and $tag -match '^(\d+)\.(\d+)\.(\d+)') {
 
 $currentRevCount = Invoke-Git @("rev-list", "HEAD", "--count")
 $baseRevCount = Invoke-Git @("rev-list", "3.0.0.4", "--count")
-if ($currentRevCount -match '^\d+$' -and $baseRevCount -match '^\d+$') {
-    $commit = [int]$currentRevCount - [int]$baseRevCount + 4
-}
+$commit = [int]$currentRevCount - [int]$baseRevCount + 4
 
 $libassVersion = Get-LibassVersionFromHeader $LibassHeader
 if (-not $libassVersion) {
@@ -146,12 +101,23 @@ $content = @"
 #define BUILD_DATE_STRING "$buildDate"
 "@
 
+# MSBuild gives each project, configuration and platform its own output path.
+$versionHeaderExists = [IO.File]::Exists($VersionHeader)
+if ($versionHeaderExists -and
+    [IO.File]::ReadAllText($VersionHeader).TrimEnd() -ceq $content.TrimEnd()) {
+    return
+}
+
 $versionHeaderDir = Split-Path $VersionHeader -Parent
 $versionHeaderName = Split-Path $VersionHeader -Leaf
 $tempVersionHeader = Join-Path $versionHeaderDir "$versionHeaderName.tmp.$PID"
-Set-Content -Path $tempVersionHeader -Value $content -Encoding ASCII
-Move-Item -Path $tempVersionHeader -Destination $VersionHeader -Force
-
-$versionMutex.ReleaseMutex()
-$versionMutexAcquired = $false
-$versionMutex.Dispose()
+try {
+    Set-Content -LiteralPath $tempVersionHeader -Value $content -Encoding ASCII
+    if ($versionHeaderExists) {
+        [IO.File]::Replace($tempVersionHeader, $VersionHeader, [NullString]::Value)
+    } else {
+        [IO.File]::Move($tempVersionHeader, $VersionHeader)
+    }
+} finally {
+    [IO.File]::Delete($tempVersionHeader)
+}

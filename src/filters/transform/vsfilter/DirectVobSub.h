@@ -24,7 +24,6 @@
 #include "IDirectVobSub.h"
 #include "IDirectVobSubXy.h"
 #include "..\..\..\..\include\IFilterVersion.h"
-#include "version.h"
 #include "XyOptionsImpl.h"
 #include "../../../subtitles/LibassRenderOptions.h"
 

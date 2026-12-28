@@ -77,7 +77,7 @@ if ($msbuildCommand) {
 $solutionPath = Join-Path -Path $repoRoot -ChildPath 'VSFilter.sln'
 $unitTestProject = Join-Path -Path $repoRoot `
     -ChildPath 'test\unit_test\unit_test.vcxproj'
-$releaseProject = Join-Path -Path $repoRoot `
+$xySubFilterProject = Join-Path -Path $repoRoot `
     -ChildPath 'src\filters\transform\vsfilter\xy_sub_filter.vcxproj'
 $unitTestExe = Join-Path -Path $repoRoot -ChildPath (
     "bin\lib_17.0\$Platform\$Configuration\unit_test.exe")
@@ -254,26 +254,24 @@ try {
         -Arguments $unitTestProjectArguments `
         -Description 'Unit-test project'
 
-    if ($Configuration -eq 'Release') {
-        $releaseBuildLog = Join-Path -Path $resultsPath `
-            -ChildPath 'release-artifact-build.log'
-        $releaseBuildArguments = @(
-            $releaseProject,
-            '/t:Build',
-            '/m',
-            '/verbosity:minimal',
-            '/p:WindowsTargetPlatformVersion=10.0',
-            '/p:PlatformToolset=v143',
-            "/p:Configuration=$Configuration",
-            "/p:Platform=$Platform",
-            "/p:SolutionDir=$repoRoot\",
-            '/fl',
-            "/flp:logfile=$releaseBuildLog;verbosity=normal"
-        )
-        Invoke-CheckedProcess -FilePath $msbuildPath `
-            -Arguments $releaseBuildArguments `
-            -Description 'Release artifact solution target'
-    }
+    $xySubFilterBuildLog = Join-Path -Path $resultsPath `
+        -ChildPath 'xy-sub-filter-build.log'
+    $xySubFilterBuildArguments = @(
+        $xySubFilterProject,
+        '/t:Build',
+        '/m',
+        '/verbosity:minimal',
+        '/p:WindowsTargetPlatformVersion=10.0',
+        '/p:PlatformToolset=v143',
+        "/p:Configuration=$Configuration",
+        "/p:Platform=$Platform",
+        "/p:SolutionDir=$repoRoot\",
+        '/fl',
+        "/flp:logfile=$xySubFilterBuildLog;verbosity=normal"
+    )
+    Invoke-CheckedProcess -FilePath $msbuildPath `
+        -Arguments $xySubFilterBuildArguments `
+        -Description 'XySubFilter project'
 
     if (-not (Test-Path -LiteralPath $unitTestExe -PathType Leaf)) {
         throw "Unit-test executable was not produced: $unitTestExe"

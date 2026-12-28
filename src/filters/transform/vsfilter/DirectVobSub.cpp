@@ -22,6 +22,7 @@
 #include "stdafx.h"
 #include "DirectVobSub.h"
 #include "VSFilter.h"
+#include "version.h"
 #include "moreuuids.h"
 #include "../../../subtitles/GFN.h"
 #include "../../../subtitles/LibassRenderOptions.h"

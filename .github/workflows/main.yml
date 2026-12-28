@@ -78,9 +78,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
           restore-keys: |
-            vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**') }}-
             vcpkg-${{ matrix.platform }}-
 
       # Fingerprint paths, sizes, and write times rather than counting files:
@@ -173,7 +173,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
 
       - name: Upload test reports
         if: always()
@@ -224,7 +224,7 @@ jobs:
             $name = if ($port -like 'boost-*') { 'boost' } else { $port }
             Copy-Item -LiteralPath $copyright.FullName -Destination "$licenses\$name.txt" -Force
           }
-          foreach ($name in 'libass', 'freetype', 'harfbuzz', 'fribidi', 'boost', 'unrar', 'virtualdub', 'baseclasses') {
+          foreach ($name in 'libass', 'freetype', 'harfbuzz', 'fribidi', 'boost', 'unrar', 'virtualdub', 'baseclasses', 'vapoursynth-headers') {
             if (-not (Test-Path -LiteralPath "$licenses\$name.txt")) {
               throw "Missing license for $name in $share."
             }
