@@ -83,7 +83,7 @@ public:
     CTextSubtitleInputPinHepler(CRenderedTextSubtitle *pRTS, const CMediaType& mt);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
 private:
     CRenderedTextSubtitle * m_pRTS;
     const CMediaType& m_mt;
@@ -99,7 +99,7 @@ public:
     CSSFInputPinHepler(ssf::CRenderer* pSSF, const CMediaType& mt);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
 private:
     ssf::CRenderer* m_pSSF;
     const CMediaType& m_mt;
@@ -114,7 +114,7 @@ public:
     explicit CVobsubInputPinHepler(CVobSubStream* pVSS);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
 private:
     CVobSubStream* m_pVSS;
 };
@@ -128,7 +128,7 @@ public:
     CHdmvInputPinHepler(CRenderedHdmvSubtitle* pHdmvSubtitle, const CMediaType& mt);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
     STDMETHODIMP EndOfStream(void);
 private:
     CRenderedHdmvSubtitle* m_pHdmvSubtitle;
@@ -141,7 +141,7 @@ public:
     explicit CXSUBInputPinHepler(CXSUBSubtitle* pXSUBSubtitle);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
 private:
     CXSUBSubtitle* m_pXSUBSubtitle;
 };
@@ -275,7 +275,7 @@ static void ReadGabSample(CRenderedTextSubtitle& subtitles, BYTE* pData, int len
     }
 }
 
-STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
+STDMETHODIMP CTextSubtitleInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
     BYTE* pData = NULL;
     HRESULT hr = pSample->GetPointer(&pData);
@@ -283,6 +283,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
     if (!pData) return E_POINTER;
 
     int len = pSample->GetActualDataLength();
+    if (len <= 0) return S_FALSE;
 
     // GAB carries its own entry times or a complete subtitle file.
     if (m_mt.majortype == MEDIATYPE_Text && len >= (int)sizeof(__GAB1__)) {
@@ -290,6 +291,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
         const bool gab2 = !memcmp(pData, __GAB2__, sizeof(__GAB2__));
         if (gab1 || gab2) {
             ReadGabSample(*m_pRTS, pData, len, gab1);
+            invalidateFrom = -1;
             return S_OK;
         }
     }
@@ -297,7 +299,6 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
     REFERENCE_TIME tStart, tStop;
     if (m_mt.majortype == MEDIATYPE_Subtitle
             && (m_mt.subtype == MEDIASUBTYPE_UTF8 || m_mt.subtype == MEDIASUBTYPE_WEBVTT)) {
-        if (len <= 0) return S_FALSE;
         CStringW text = UTF8To16(CStringA(reinterpret_cast<const char*>(pData), len));
         text.TrimLeft(L"\ufeff");
         // Some splitters send the header in the first UTF-8 sample instead of CodecPrivate.
@@ -317,10 +318,11 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive( IMediaSample* pSample )
         }
         const auto cues = SubtitleTextFormats::ParseWebVTTSample(text, m_pRTS->m_webVTTContext);
         if (cues.empty()) return S_FALSE;
-        const bool sampleTime = cues.size() == 1 && pSample->GetTime(&tStart, &tStop) == S_OK && tStart < tStop;
-        if (!sampleTime && cues.front().start < 0) return S_FALSE;
+        const bool sampleTime = cues.front().start < 0;
+        if (sampleTime && (pSample->GetTime(&tStart, &tStop) != S_OK || tStart >= tStop)) return S_FALSE;
 
-        // A preloaded document survives seeks until the first streamed cue replaces it.
+        // The packet may replace a document or specify times before the sample timestamp.
+        if (!sampleTime || !m_sampleDrivenWebVTT) invalidateFrom = -1;
         if (!m_sampleDrivenWebVTT) {
             m_pRTS->ResetEmbeddedEvents();
             m_sampleDrivenWebVTT = true;
@@ -388,7 +390,7 @@ STDMETHODIMP CXSUBInputPinHepler::NewSegment(REFERENCE_TIME tStart, REFERENCE_TI
     return m_pXSUBSubtitle->NewSegment(tStart, tStop, dRate);
 }
 
-STDMETHODIMP CXSUBInputPinHepler::Receive(IMediaSample* pSample)
+STDMETHODIMP CXSUBInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
 {
     BYTE* pData = NULL;
     HRESULT hr = pSample->GetPointer(&pData);
@@ -417,7 +419,7 @@ HRESULT CSSFInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_TIME tS
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
-STDMETHODIMP CSSFInputPinHepler::Receive( IMediaSample* pSample )
+STDMETHODIMP CSSFInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
 {
     REFERENCE_TIME tStart, tStop;
     pSample->GetTime(&tStart, &tStop);
@@ -466,7 +468,7 @@ STDMETHODIMP CVobsubInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
-STDMETHODIMP CVobsubInputPinHepler::Receive( IMediaSample* pSample )
+STDMETHODIMP CVobsubInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
 {
     REFERENCE_TIME start, stop;
     HRESULT hr = pSample->GetTime(&start, &stop);
@@ -498,7 +500,7 @@ STDMETHODIMP CHdmvInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_T
     return m_pHdmvSubtitle->NewSegment (tStart, tStop, dRate);
 }
 
-STDMETHODIMP CHdmvInputPinHepler::Receive( IMediaSample* pSample )
+STDMETHODIMP CHdmvInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
 {
     return m_pHdmvSubtitle->ParseSample (pSample);
 }
@@ -624,6 +626,7 @@ STDMETHODIMP_(CSubtitleInputPinHelper*) CSubtitleInputPin::CreateHelper( const C
                 }
             }
 
+            if (pRTS->m_dstScreenSize == CSize(0, 0)) pRTS->m_dstScreenSize = CSize(384, 288);
             if (mt.subtype != MEDIASUBTYPE_WEBVTT && mt.subtype != MEDIASUBTYPE_UTF8) {
                 pRTS->OpenEmbeddedAss(reinterpret_cast<char*>(header), length, mt.subtype == MEDIASUBTYPE_ASS2,
                     pReceivePin, GetGraphFromFilter(m_pFilter));
@@ -760,7 +763,7 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
     CAutoLock cAutoLock(m_pSubLock);
     if (m_helper)
     {
-        hr = m_helper->Receive(pSample);
+        hr = m_helper->Receive(pSample, tStart);
         if (hr == S_OK) {
             TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(tStart));
             InvalidateSubtitle(tStart, m_helper->GetSubStream());

@@ -84,8 +84,8 @@ public:
     struct DVB_DISPLAY {
         BYTE            version_number;
         BYTE            display_window_flag;
-        short           width;
-        short           height;
+        int             width;
+        int             height;
         short           horizontal_position_minimun;
         short           horizontal_position_maximum;
         short           vertical_position_minimun;

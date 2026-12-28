@@ -94,7 +94,7 @@ STDMETHODIMP HdmvSubtitleProviderImpl::RequestFrame( IXySubRenderFrame**subRende
     if (!m_allocator || m_cur_output_size!=MaxTextureSize)
     {
         m_cur_output_size = MaxTextureSize;
-        if (m_cur_output_size.cx!=0 && m_cur_output_size.cy!=0)
+        if (m_cur_output_size.cx > 0 && m_cur_output_size.cy > 0)
         {
             hr = ResetAllocator();
             ASSERT(SUCCEEDED(hr));

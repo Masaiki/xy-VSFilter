@@ -35,6 +35,8 @@ A valid second-field offset can skip padding. If the offset is missing, out of b
 
 The SPU stop command takes priority over the sample end time. With neither a stop command nor a usable sample end, the picture stays visible until the next picture, a clear command or a segment change. A one-tick sample duration counts as a placeholder for raw DVD only. VobSub retains its zero-duration clear behavior.
 
+The forced-only setting uses the packet's forced display command for embedded VobSub and raw DVD subpictures.
+
 Raw DVD subpictures use the size supplied by the splitter. With no subtitle size, the filter checks the splitter's connected video output for 480 or 576 lines. If neither provides a size, the fallback is 720×576. The decoder skips bounded `CHG_COLCON` commands and uses the global palette. Regional color and contrast changes are unsupported.
 
 ### TTML timing and whitespace
