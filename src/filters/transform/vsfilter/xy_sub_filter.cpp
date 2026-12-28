@@ -69,7 +69,6 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     , m_playback_rate(1.0)
     , m_paused_stream_time(0)
     , m_workaround_mpc_hc(false)
-    , m_disconnect_entered(false)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
@@ -209,99 +208,84 @@ int XySubFilter::GetPinCount()
 
 STDMETHODIMP XySubFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName)
 {
-    if (!pGraph) Disconnect();
-    CAutoLock cAutoLock(&m_csFilter);
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this)<<" pGraph:"<<(void*)pGraph);
-    HRESULT hr = NOERROR;
-    if(pGraph)
+    if (!pGraph)
     {
-        bool found_vsfilter = false;
-        BeginEnumFilters(pGraph, pEF, pBF)
+        HRESULT hr;
         {
-            if(pBF != (IBaseFilter*)this)
-            {
-                if (CComQIPtr<IXySubFilterGraphMutex>(pBF))
-                {
-                    return E_FAIL;
-                }
-                CLSID clsid;
-                pBF->GetClassID(&clsid);
-                if (clsid==__uuidof(CDirectVobSubFilter) || clsid==__uuidof(CDirectVobSubFilter2))
-                {
-                    XY_LOG_INFO("I see VSFilter");
-                    if (!m_xy_bool_opt[BOOL_GET_RID_OF_VSFILTER])
-                    {
-                        XY_LOG_INFO("We do NOT want to get rid of VSFilter");
-                        return E_FAIL;
-                    }
-                    found_vsfilter = true;
-                }
-            }
+            CAutoLock lock(&m_csFilter);
+            hr = CBaseFilter::JoinFilterGraph(nullptr, pName);
+            m_workaround_mpc_hc = false;
+            m_not_first_pause = false;
+            m_fLoading = true;
+            m_connectAfterTransition = false;
         }
-        EndEnumFilters;
+        Disconnect();
+        ::DeleteSystray(&m_hSystrayThread, &m_tbid);
+        return hr;
+    }
 
-        bool under_mpc_hc = (theApp.m_AppName.MakeLower().Find(_T("mpc-hc"), 0)==0);
-        if (under_mpc_hc)
-        {
-            bool found_sub_pin = false;
-            bool accept_embedded = m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL]==LOADLEVEL_ALWAYS ||
-                (m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL]!=LOADLEVEL_DISABLED && m_xy_bool_opt[BOOL_LOAD_SETTINGS_EMBEDDED]);
+    bool getRidOfVSFilter, acceptEmbedded;
+    {
+        CAutoLock lock(&m_csFilter);
+        getRidOfVSFilter = m_xy_bool_opt[BOOL_GET_RID_OF_VSFILTER];
+        acceptEmbedded = IsEmbeddedLoadEnabled();
+    }
+
+    bool foundVSFilter = false;
+    BeginEnumFilters(pGraph, pEF, pBF)
+    {
+        if (pBF == static_cast<IBaseFilter*>(this)) continue;
+        if (CComQIPtr<IXySubFilterGraphMutex>(pBF)) return E_FAIL;
+        CLSID clsid;
+        if (SUCCEEDED(pBF->GetClassID(&clsid)) &&
+            (clsid == __uuidof(CDirectVobSubFilter) || clsid == __uuidof(CDirectVobSubFilter2))) {
+            if (!getRidOfVSFilter) return E_FAIL;
+            foundVSFilter = true;
+        }
+    }
+    EndEnumFilters;
+
+    CString appName = theApp.m_AppName;
+    bool workaroundMpcHc = false;
+    if (appName.MakeLower().Find(_T("mpc-hc")) == 0)
+    {
+        bool foundSubtitlePin = false;
+        if (acceptEmbedded) {
             CComPtr<IBaseFilter> pBF;
-            if (accept_embedded)
+            for (size_t i = 0; i < m_known_source_filters_guid.GetCount(); ++i) {
+                if ((pBF = FindFilter(m_known_source_filters_guid[i], pGraph))) break;
+            }
+            BeginEnumPins(pBF, pEP, pPin)
             {
-                for (int i=0, n=m_known_source_filters_guid.GetCount();i<n;i++)
+                BeginEnumMediaTypes(pPin, pEM, pmt)
                 {
-                    if (pBF = FindFilter(m_known_source_filters_guid[i], pGraph))
-                    {
+                    if (IsSubtitleMediaType(*pmt)) {
+                        foundSubtitlePin = true;
                         break;
                     }
                 }
-                BeginEnumPins(pBF, pEP, pPin)
-                {
-                    BeginEnumMediaTypes(pPin, pEM, pmt)
-                    {
-                        if(IsSubtitleMediaType(*pmt))
-                        {
-                            found_sub_pin = true;
-                            break;
-                        }
-                    }
-                    EndEnumMediaTypes(pmt);
-                    if(found_sub_pin) break;
-                }
-                EndEnumPins
+                EndEnumMediaTypes(pmt);
+                if (foundSubtitlePin) break;
             }
-            if (!found_sub_pin) {
-                m_workaround_mpc_hc = true;
-            }
+            EndEnumPins
         }
-        hr = __super::JoinFilterGraph(pGraph, pName);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to join filter graph");
-            return hr;
-        }
-        if (found_vsfilter && m_xy_bool_opt[BOOL_GET_RID_OF_VSFILTER])
-        {
-            hr = GetRidOfVSFilter();
-            if (FAILED(hr))
-            {
-                XY_LOG_FATAL("Failed to get rid of VSFilter");
-                return E_FAIL;
-            }
-        }
-        LoadExternalSubtitle(pGraph);
-        return hr;
+        workaroundMpcHc = !foundSubtitlePin;
     }
-    else
-    {
-        ::DeleteSystray(&m_hSystrayThread, &m_tbid);
-        m_workaround_mpc_hc   = false;
-        m_not_first_pause     = false;
 
-        return __super::JoinFilterGraph(pGraph, pName);
+    HRESULT hr;
+    {
+        CAutoLock lock(&m_csFilter);
+        m_workaround_mpc_hc = workaroundMpcHc;
+        hr = CBaseFilter::JoinFilterGraph(pGraph, pName);
     }
-    return E_FAIL;
+    if (FAILED(hr)) return hr;
+    if (foundVSFilter && FAILED(GetRidOfVSFilter(pGraph))) {
+        XY_LOG_ERROR("Failed to get rid of VSFilter");
+        return E_FAIL;
+    }
+    LoadExternalSubtitle(pGraph);
+    return hr;
 }
 
 STDMETHODIMP XySubFilter::QueryFilterInfo( FILTER_INFO* pInfo )
@@ -320,12 +304,30 @@ STDMETHODIMP XySubFilter::QueryFilterInfo( FILTER_INFO* pInfo )
 
 STDMETHODIMP XySubFilter::Run(REFERENCE_TIME tStart)
 {
-    HRESULT hr = CBaseFilter::Run(tStart);
+    // CBaseFilter::Run calls Pause under m_csFilter when starting from stopped.
+    // Prepare the graph before entering the base class's locked transition.
+    bool stopped;
+    {
+        CAutoLock lock(&m_csFilter);
+        stopped = m_State == State_Stopped;
+    }
+    if (stopped) {
+        HRESULT hr = Pause();
+        if (FAILED(hr)) return hr;
+    }
     // On a plain resume stream time continues from where it paused; after a seek
     // or rate change, even one done while paused, it restarts from zero.
-    CRefTime now;
-    if (SUCCEEDED(hr) && SUCCEEDED(StreamTime(now)) && (now <= 0 || now < m_paused_stream_time - 1000000))
-        UpdateSegment();
+    HRESULT hr;
+    bool updateSegment;
+    {
+        CAutoLock lock(&m_csFilter);
+        if (m_State == State_Stopped) return VFW_E_WRONG_STATE;
+        hr = CBaseFilter::Run(tStart);
+        CRefTime now;
+        updateSegment = SUCCEEDED(hr) && SUCCEEDED(StreamTime(now))
+            && (now <= 0 || now < m_paused_stream_time - 1000000);
+    }
+    if (updateSegment) UpdateSegment();
     return hr;
 }
 
@@ -334,57 +336,63 @@ STDMETHODIMP XySubFilter::Pause()
     XY_LOG_INFO(XY_LOG_VAR_2_STR(this));
     // Players stop the graph to seek or change the rate; frames are requested
     // before Run, so pick up the new segment here.
-    CRefTime now;
-    if (m_State == State_Stopped)
-        UpdateSegment();
-    else if (m_State == State_Running && SUCCEEDED(StreamTime(now)))
-        m_paused_stream_time = now;
-    HRESULT hr = NOERROR;
-    CAutoLock lck(&m_csFilter);
-    if (!m_not_first_pause)
+    bool stopped;
     {
-        m_not_first_pause = true;
-        // An embedded-only file may have no streams here yet. Leave PotPlayer's subtitles
-        // alone unless we have a consumer that can display them.
-        const bool loadEmbedded = IsPotPlayerProcess() && IsEmbeddedLoadEnabled();
-        if (!m_streams.Sources().empty() || m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL] == LOADLEVEL_ALWAYS
-            || (loadEmbedded && HasSubtitleOutputPin(m_pGraph)))
-        {
-            hr = FindAndConnectConsumer(m_pGraph);
-            if (FAILED(hr) || !m_consumer)
-            {
-                m_filter_info_string.Format(L"%s (=> !!!)", m_xy_str_opt[STRING_NAME].GetString());
-                XY_LOG_ERROR("Failed when find and connect consumer");
-            }
-            else if (loadEmbedded)
-            {
-                ConnectPotPlayerSubtitlePins();
-            }
-        }
-        if (SUCCEEDED(hr))
-        {
-            hr = StartStreaming();
-            if (FAILED(hr))
-            {
-                XY_LOG_ERROR("Failed to StartStreaming."<<XY_LOG_VAR_2_STR(hr));
-                return hr;
-            }
-        }
+        CAutoLock lock(&m_csFilter);
+        stopped = m_State == State_Stopped;
     }
+    if (stopped) UpdateSegment();
+
+    CComPtr<IFilterGraph> graph;
+    bool loadEmbedded, hasStreams;
+    {
+        CAutoLock lock(&m_csFilter);
+        CRefTime now;
+        if (m_State == State_Running && SUCCEEDED(StreamTime(now)))
+            m_paused_stream_time = now;
+        if (m_not_first_pause) {
+            return m_fLoading ? VFW_E_WRONG_STATE : CBaseFilter::Pause();
+        }
+
+        m_not_first_pause = true;
+        graph = m_pGraph;
+        loadEmbedded = IsPotPlayerProcess() && IsEmbeddedLoadEnabled();
+        hasStreams = !m_streams.Sources().empty() || m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL] == LOADLEVEL_ALWAYS;
+    }
+
+    // An embedded-only file can have no streams until PotPlayer's pins are
+    // reconnected. Only take those pins if a consumer can display them.
+    const bool needsConsumer = graph && (hasStreams || (loadEmbedded && HasSubtitleOutputPin(graph)));
+    if (needsConsumer && FindAndConnectConsumer(graph) == S_OK && loadEmbedded)
+        ConnectPotPlayerSubtitlePins(graph);
+
+    CAutoLock lock(&m_csFilter);
+    if (graph != m_pGraph) return VFW_E_WRONG_STATE;
+    if (needsConsumer && !m_consumer && m_consumerTransition == ConsumerTransition::Idle) {
+        m_filter_info_string.Format(L"%s (=> !!!)", m_xy_str_opt[STRING_NAME].GetString());
+        XY_LOG_ERROR("Failed to find and connect a consumer");
+    }
+    m_fLoading = false;
+    m_tbid.fRunOnce = true;
     return CBaseFilter::Pause();
 }
 
 // Only valid while stream time is zero, i.e. at the start of a segment.
 void XySubFilter::UpdateSegment()
 {
-    // Query the graph without holding m_csFilter: it may call into the renderer,
-    // whose threads take m_csFilter in RequestFrame.
-    CComQIPtr<IMediaSeeking> seeking = m_pGraph;
+    CComPtr<IFilterGraph> graph;
+    {
+        CAutoLock lock(&m_csFilter);
+        graph = m_pGraph;
+    }
+    // Seeking can call into the renderer, whose threads take m_csFilter.
+    CComQIPtr<IMediaSeeking> seeking = graph;
     LONGLONG pos;
     double rate;
     if (!seeking || FAILED(seeking->GetRate(&rate)) || rate <= 0 || FAILED(seeking->GetCurrentPosition(&pos)))
         return;
     CAutoLock lock(&m_csFilter);
+    if (graph != m_pGraph) return;
     m_segment_start = pos;
     m_playback_rate = rate;
     m_paused_stream_time = 0;
@@ -393,6 +401,21 @@ void XySubFilter::UpdateSegment()
 //
 // XyOptionsImpl
 //
+
+HRESULT XySubFilter::DoSetField(unsigned field, const void* value)
+{
+    HRESULT hr = DirectVobSubImpl::DoSetField(field, value);
+    if (field == STRING_FILE_NAME && hr == S_OK) {
+        CComPtr<IFilterGraph> graph;
+        {
+            CAutoLock lock(&m_csFilter);
+            if (!m_fLoading && !m_consumer) graph = m_pGraph;
+        }
+        if (graph && FAILED(FindAndConnectConsumer(graph)))
+            XY_LOG_INFO("Failed to find and connect a consumer after opening subtitles");
+    }
+    return hr;
+}
 
 HRESULT XySubFilter::OnOptionChanged( unsigned field )
 {
@@ -416,13 +439,6 @@ HRESULT XySubFilter::OnOptionChanged( unsigned field )
             m_xy_str_opt[STRING_FILE_NAME].Empty();
             hr = E_FAIL;
             break;
-        }
-        if (!m_consumer && !m_fLoading)
-        {
-            if (FAILED(FindAndConnectConsumer(m_pGraph)))
-            {
-                XY_LOG_INFO("Failed when find and connect consumer");
-            }
         }
         m_context_id++;
         break;
@@ -581,33 +597,6 @@ SubtitleRenderBackend XySubFilter::GetActualSubtitleRenderBackend()
 //
 // IXyOptions
 //
-
-STDMETHODIMP XySubFilter::XyGetString( unsigned field, LPWSTR *value, int *chars )
-{
-    switch(field)
-    {
-    case STRING_CONNECTED_CONSUMER:
-        {
-            CAutoLock cAutoLock(&m_csConsumer);
-            if (m_consumer)
-            {
-                return m_consumer->GetString("name", value, chars);
-            }
-        }
-
-        break;
-    case STRING_CONSUMER_VERSION:
-        {
-            CAutoLock cAutoLock(&m_csConsumer);
-            if (m_consumer)
-            {
-                return m_consumer->GetString("version", value, chars);
-            }
-        }
-        break;
-    }
-    return DirectVobSubImpl::XyGetString(field, value,chars);
-}
 
 STDMETHODIMP XySubFilter::XySetBool(unsigned field, bool      value)
 {
@@ -1063,10 +1052,10 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
     {
         CAutoLock cAutoLock(&m_csFilter);
 
-        if (!m_consumer || m_disconnect_entered)
+        if (!m_pGraph || !m_consumer)
             return VFW_E_WRONG_STATE;
         consumer = m_consumer;
-        hr = UpdateParamFromConsumer();
+        hr = UpdateParamFromConsumer(consumer);
         if (FAILED(hr))
         {
             XY_LOG_ERROR("Failed to get parameters from consumer.");
@@ -1134,7 +1123,10 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
     // Deliver synchronously outside the filter lock. A consumer can disconnect
     // from its callback, or be replaced while the filter lock is released.
     CAutoLock consumer_lock(&m_csConsumer);
-    if (consumer != m_consumer) return VFW_E_WRONG_STATE;
+    {
+        CAutoLock lock(&m_csFilter);
+        if (!m_pGraph || consumer != m_consumer) return VFW_E_WRONG_STATE;
+    }
     TRACE_RENDERER_REQUEST("Delivering " << XY_LOG_VAR_2_STR(sub_render_frame));
     return consumer->DeliverFrame(start, stop, context, sub_render_frame);
 }
@@ -1149,19 +1141,37 @@ STDMETHODIMP XySubFilter::Disconnect( void )
         // may itself call a provider method that needs m_csFilter.
         CAutoLock consumer_lock(&m_csConsumer);
         CAutoLock lock(&m_csFilter);
-        if (!m_consumer || m_disconnect_entered) return S_FALSE;
-        m_disconnect_entered = true;
+        if (m_consumerTransition == ConsumerTransition::Connecting) {
+            m_consumerTransition = ConsumerTransition::Cancelled;
+        }
+        if (!m_consumer) return S_FALSE;
+        m_consumerTransition = ConsumerTransition::Disconnecting;
         consumer.Attach(m_consumer.Detach());
+        m_xy_str_opt[STRING_CONNECTED_CONSUMER].Empty();
+        m_xy_str_opt[STRING_CONSUMER_VERSION].Empty();
         m_filter_info_string = m_xy_str_opt[STRING_NAME];
     }
     if (FAILED(consumer->Disconnect())) {
         XY_LOG_WARN("Failed to disconnect with consumer!");
     }
+    FinishConsumerTransition();
+    return S_OK;
+}
+
+void XySubFilter::FinishConsumerTransition()
+{
+    CComPtr<IFilterGraph> graph;
     {
         CAutoLock lock(&m_csFilter);
-        m_disconnect_entered = false;
+        m_consumerTransition = ConsumerTransition::Idle;
+        if (m_connectAfterTransition) {
+            m_connectAfterTransition = false;
+            graph = m_pGraph;
+        }
     }
-    return S_OK;
+    if (graph && FAILED(FindAndConnectConsumer(graph))) {
+        XY_LOG_WARN("Failed to connect a consumer after the previous connection closed");
+    }
 }
 
 //
@@ -1701,7 +1711,7 @@ void XySubFilter::InvalidateSubtitle( REFERENCE_TIME rtInvalidate /*= -1*/, DWOR
     }
 }
 
-HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
+HRESULT XySubFilter::UpdateParamFromConsumer(ISubRenderConsumer* consumer)
 {
 
 #define GET_PARAM_FROM_CONSUMER(func, param, ret_addr) \
@@ -1715,50 +1725,25 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     HRESULT hr = NOERROR;
     CAutoLock cAutolock(&m_csFilter);
 
-    if (getNameAndVersion)
-    {
-        LPWSTR str;
-        int len;
-        hr = m_consumer->GetString("name", &str, &len);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to get name from consumer");
-        }
-        else
-        {
-            m_xy_str_opt[STRING_CONNECTED_CONSUMER] = CStringW(str, len);
-            LocalFree(str);
-        }
-        hr = m_consumer->GetString("version", &str, &len);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to get version from consumer");
-        }
-        else
-        {
-            m_xy_str_opt[STRING_CONSUMER_VERSION] = CStringW(str, len);
-            LocalFree(str);
-        }
-    }
     SIZE originalVideoSize;
-    GET_PARAM_FROM_CONSUMER(m_consumer->GetSize, "originalVideoSize", &originalVideoSize);
+    GET_PARAM_FROM_CONSUMER(consumer->GetSize, "originalVideoSize", &originalVideoSize);
     if (originalVideoSize.cx==0 || originalVideoSize.cy==0)
     {
         return E_UNEXPECTED;
     }
 
     SIZE arAdjustedVideoSize;
-    GET_PARAM_FROM_CONSUMER(m_consumer->GetSize, "arAdjustedVideoSize", &arAdjustedVideoSize);
+    GET_PARAM_FROM_CONSUMER(consumer->GetSize, "arAdjustedVideoSize", &arAdjustedVideoSize);
 
     RECT videoOutputRect;
-    GET_PARAM_FROM_CONSUMER(m_consumer->GetRect, "videoOutputRect", &videoOutputRect);
+    GET_PARAM_FROM_CONSUMER(consumer->GetRect, "videoOutputRect", &videoOutputRect);
     if (videoOutputRect.right<=videoOutputRect.left || videoOutputRect.bottom<=videoOutputRect.top)
     {
         return E_UNEXPECTED;
     }
 
     RECT subtitleTargetRect;
-    GET_PARAM_FROM_CONSUMER(m_consumer->GetRect, "subtitleTargetRect", &subtitleTargetRect);
+    GET_PARAM_FROM_CONSUMER(consumer->GetRect, "subtitleTargetRect", &subtitleTargetRect);
     if (subtitleTargetRect.right<=subtitleTargetRect.left || subtitleTargetRect.bottom<=subtitleTargetRect.top)
     {
         return E_UNEXPECTED;
@@ -1767,7 +1752,7 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     LPWSTR str;
     int len;
     CStringW consumer_yuv_matrix = m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX];
-    hr = m_consumer->GetString("yuvMatrix", &str, &len);
+    hr = consumer->GetString("yuvMatrix", &str, &len);
     if (FAILED(hr)) {
         XY_LOG_WARN("Failed to get yuvMatrix from consumer.");
     }
@@ -1778,7 +1763,7 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     }
 
     int consumer_supported_levels = 0;
-    hr = m_consumer->GetInt("supportedLevels", &consumer_supported_levels);
+    hr = consumer->GetInt("supportedLevels", &consumer_supported_levels);
     if (FAILED(hr))
     {
         XY_LOG_INFO("Failed to get supportedLevels from consumer");
@@ -1786,7 +1771,7 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     }
 
     ULONGLONG rt_fps;
-    hr = m_consumer->GetUlonglong("frameRate", &rt_fps);
+    hr = consumer->GetUlonglong("frameRate", &rt_fps);
     if (FAILED(hr))
     {
         XY_LOG_ERROR("Failed to get fps from consumer.");
@@ -1798,7 +1783,6 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
     if (m_streams.IsExternal())
         fps /= m_playback_rate; // external subtitles advance rate * frame duration per frame
     bool update_subtitle = false;
-    //bool clear_consumer = false;
 
     if (m_xy_size_opt[SIZE_ORIGINAL_VIDEO]!=originalVideoSize)
     {
@@ -1841,7 +1825,6 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
         <<L" to "<<consumer_yuv_matrix.GetString());
         m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX] = consumer_yuv_matrix;
         update_subtitle = true;
-        //clear_consumer = true;
     }
     if (m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]!=consumer_supported_levels)
     {
@@ -1849,17 +1832,9 @@ HRESULT XySubFilter::UpdateParamFromConsumer( bool getNameAndVersion/*=false*/ )
             <<" to "<<consumer_supported_levels);
         m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS] = consumer_supported_levels;
         update_subtitle = true;
-        //clear_consumer = true;
     }
 
-    if (update_subtitle)
-    {
-        UpdateSubtitle();
-        //if (clear_consumer)
-        //{
-    	//    m_consumer->Clear();
-        //}
-    }
+    if (update_subtitle) UpdateSubtitle();
     return hr;
 }
 
@@ -2019,16 +1994,12 @@ bool XySubFilter::LoadExternalSubtitle(IFilterGraph* pGraph)
 {
     XY_LOG_INFO(pGraph);
 
-    CAutoLock cAutolock(&m_csFilter);
-    bool fRet = false;
-    HRESULT hr = NOERROR;
     int level;
     bool load_external, load_web, load_embedded;
-    hr = get_LoadSettings(&level, &load_external, &load_web, &load_embedded);
-    if (FAILED(hr))
     {
-        XY_LOG_ERROR("Failed to get option");
-        return false;
+        CAutoLock lock(&m_csFilter);
+        if (FAILED(get_LoadSettings(&level, &load_external, &load_web, &load_embedded)))
+            return false;
     }
 
     if(level < 0 || level >= LOADLEVEL_COUNT || level==LOADLEVEL_DISABLED) {
@@ -2057,11 +2028,16 @@ bool XySubFilter::LoadExternalSubtitle(IFilterGraph* pGraph)
     }
     EndEnumFilters;
     XY_LOG_INFO(L"fn:"<<fn.GetString());
+    bool fRet = false;
     if((load_external || load_web) && (load_web || !(wcsstr(fn, L"http://") || wcsstr(fn, L"mms://"))))
     {
+        CAutoLock lock(&m_csFilter);
+        if (m_pGraph != pGraph) return false;
         bool fTemp = m_xy_bool_opt[BOOL_HIDE_SUBTITLES];
-        fRet = !fn.IsEmpty() && SUCCEEDED(put_FileName((LPWSTR)(LPCWSTR)fn))
-            || SUCCEEDED(put_FileName(L"c:\\tmp.srt"));
+        // Initial loading only needs to open the subtitle. Pause connects it.
+        const CStringW fallback(L"c:\\tmp.srt");
+        fRet = (!fn.IsEmpty() && SUCCEEDED(DirectVobSubImpl::DoSetField(STRING_FILE_NAME, &fn)))
+            || SUCCEEDED(DirectVobSubImpl::DoSetField(STRING_FILE_NAME, &fallback));
         if(fTemp) m_xy_bool_opt[BOOL_HIDE_SUBTITLES] = true;
     }
 
@@ -2086,14 +2062,14 @@ HRESULT IsPinConnected(IPin *pPin, bool *pResult)
     return hr;
 }
 
-HRESULT XySubFilter::GetRidOfVSFilter()
+HRESULT XySubFilter::GetRidOfVSFilter(IFilterGraph* graph)
 {
     XY_LOG_INFO("Remove VSFilter from the graph.");
     HRESULT hr = NOERROR;
     CComPtr<IBaseFilter> pBF;
     CComPtr<IPin> video_input_pin,video_output_pin;
-    while((pBF=FindFilter(__uuidof(CDirectVobSubFilter2), m_pGraph)) || 
-          (pBF=FindFilter(__uuidof(CDirectVobSubFilter ), m_pGraph)))
+    while((pBF=FindFilter(__uuidof(CDirectVobSubFilter2), graph)) ||
+          (pBF=FindFilter(__uuidof(CDirectVobSubFilter ), graph)))
     {
         BeginEnumPins(pBF, pEP, pPin)
         {
@@ -2110,16 +2086,16 @@ HRESULT XySubFilter::GetRidOfVSFilter()
             {
                 if (SUCCEEDED(pPin->ConnectedTo(&video_input_pin)))
                 {
-                    m_pGraph->Disconnect(video_input_pin);
-                    m_pGraph->Disconnect(pPin);
+                    graph->Disconnect(video_input_pin);
+                    graph->Disconnect(pPin);
                 }
             }
             else/*PINDIR_INPUT*/
             {
                 if (SUCCEEDED(pPin->ConnectedTo(&pPinTo)))
                 {
-                    m_pGraph->Disconnect(pPinTo);
-                    m_pGraph->Disconnect(pPin);
+                    graph->Disconnect(pPinTo);
+                    graph->Disconnect(pPin);
                     bool is_video_pin = false;
                     BeginEnumMediaTypes(pPinTo, pEM, pmt)
                     {
@@ -2134,9 +2110,9 @@ HRESULT XySubFilter::GetRidOfVSFilter()
                     {
                         video_output_pin = pPinTo;
                     }
-                    else if (GetPinCount()>0)
+                    else if (int count = GetPinCount())
                     {
-                        m_pGraph->ConnectDirect(pPinTo, GetPin(m_pSubtitleInputPin.GetCount()-1), NULL);
+                        graph->ConnectDirect(pPinTo, GetPin(count - 1), NULL);
                     }
                 }
             }
@@ -2144,9 +2120,9 @@ HRESULT XySubFilter::GetRidOfVSFilter()
         EndEnumPins
         if (video_input_pin && video_output_pin)
         {
-            m_pGraph->ConnectDirect(video_input_pin, video_output_pin, NULL);
+            graph->ConnectDirect(video_input_pin, video_output_pin, NULL);
         }
-        hr = m_pGraph->RemoveFilter(pBF);
+        hr = graph->RemoveFilter(pBF);
         if (FAILED(hr))
         {
             XY_LOG_FATAL("Failed to remove filter");
@@ -2161,14 +2137,14 @@ HRESULT XySubFilter::GetRidOfVSFilter()
 // Once we have a consumer, take all subtitle streams so another subtitle renderer cannot render
 // them a second time. This runs on the first Pause, after PotPlayer has built the graph and while
 // the splitter and decoder are still stopped. A stream XySubFilter cannot render stays where it is.
-void XySubFilter::ConnectPotPlayerSubtitlePins()
+void XySubFilter::ConnectPotPlayerSubtitlePins(IFilterGraph* graph)
 {
-    BeginEnumFilters(m_pGraph, pEF, pBF)
+    BeginEnumFilters(graph, pEF, pBF)
     {
         BeginEnumPins(pBF, pEP, pPin)
         {
             if (IsSubtitleOutputPin(pPin)) {
-                ConnectPotPlayerSubtitlePin(pPin);
+                ConnectPotPlayerSubtitlePin(graph, pPin);
             }
         }
         EndEnumPins
@@ -2178,12 +2154,13 @@ void XySubFilter::ConnectPotPlayerSubtitlePins()
 
 static bool IsFilterStopped(IPin* pin)
 {
-    IBaseFilter* filter = GetFilterFromPin(pin);
+    CPinInfo info;
     FILTER_STATE state;
-    return filter && filter->GetState(0, &state) == S_OK && state == State_Stopped;
+    return SUCCEEDED(pin->QueryPinInfo(&info)) && info.pFilter
+        && info.pFilter->GetState(0, &state) == S_OK && state == State_Stopped;
 }
 
-void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
+void XySubFilter::ConnectPotPlayerSubtitlePin(IFilterGraph* graph, IPin* output)
 {
     CComPtr<IPin> peer;
     HRESULT hr = output->ConnectedTo(&peer);
@@ -2191,11 +2168,12 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
         XY_LOG_WARN("Cannot query subtitle connection " << GetPinName(output).GetString() << XY_LOG_VAR_2_STR(hr));
         return;
     }
-    if (peer && GetFilterFromPin(peer) == this) {
-        return;
+    if (peer) {
+        CPinInfo info;
+        if (SUCCEEDED(peer->QueryPinInfo(&info)) && info.pFilter == this) return;
     }
 
-    IPin* input = GetFirstDisconnectedPin(this, PINDIR_INPUT);
+    CComPtr<IPin> input = GetFirstDisconnectedPin(this, PINDIR_INPUT);
     if (!input) {
         XY_LOG_ERROR("No free subtitle input");
         return;
@@ -2221,12 +2199,12 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
             XY_LOG_WARN("Subtitle stream is not stopped " << GetPinName(output).GetString());
             return;
         }
-        hr = m_pGraph->Disconnect(peer);
+        hr = graph->Disconnect(peer);
         if (FAILED(hr)) {
             XY_LOG_WARN("Cannot disconnect subtitle input " << GetPinName(peer).GetString() << XY_LOG_VAR_2_STR(hr));
             return;
         }
-        hr = m_pGraph->Disconnect(output);
+        hr = graph->Disconnect(output);
         if (FAILED(hr)) {
             // The output still holds its connection. Restore only the input side.
             HRESULT restoreHr = peer->ReceiveConnection(output, &originalType);
@@ -2236,9 +2214,9 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
         }
     }
 
-    hr = m_pGraph->ConnectDirect(output, input, peer ? &originalType : NULL);
+    hr = graph->ConnectDirect(output, input, peer ? &originalType : NULL);
     if (FAILED(hr) && peer) {
-        HRESULT restoreHr = m_pGraph->ConnectDirect(output, peer, &originalType);
+        HRESULT restoreHr = graph->ConnectDirect(output, peer, &originalType);
         XY_LOG_WARN("Cannot take subtitle pin " << GetPinName(output).GetString()
             << XY_LOG_VAR_2_STR(hr) << XY_LOG_VAR_2_STR(restoreHr));
     } else {
@@ -2246,140 +2224,111 @@ void XySubFilter::ConnectPotPlayerSubtitlePin(IPin* output)
     }
 }
 
-HRESULT XySubFilter::StartStreaming()
+static CComPtr<ISubRenderConsumer> FindConsumer(IFilterGraph* graph)
 {
-    XY_LOG_INFO("");
-    CAutoLock cAutolock(&m_csFilter);
+    CComPtr<ISubRenderConsumer> consumer;
+    ULONG bestMerit = 0;
+    BeginEnumFilters(graph, filters, filter)
+    {
+        CComQIPtr<ISubRenderConsumer> candidate = filter;
+        CLSID clsid;
+        if (!candidate && SUCCEEDED(filter->GetClassID(&clsid)) && clsid == CLSID_EnhancedVideoRenderer) {
+            // EVR itself lacks this interface, but a custom presenter can expose it.
+            if (CComQIPtr<IMFGetService> services = filter) {
+                CComPtr<ISubRenderConsumer> presenter;
+                if (SUCCEEDED(services->GetService(MR_VIDEO_RENDER_SERVICE, __uuidof(ISubRenderConsumer),
+                                                  reinterpret_cast<void**>(&presenter))))
+                    candidate = presenter;
+            }
+        }
+        if (!candidate) continue;
 
-    /* WARNING: calls to m_pGraph member functions from within this function will generate deadlock with Haali
-     * Video Renderer in MPC. Reason is that CAutoLock's variables in IFilterGraph functions are overriden by
-     * CFGManager class.
-     */
-
-    m_fLoading = false;
-
-    m_tbid.fRunOnce = true;
-
-    return S_OK;
+        ULONG merit = 0;
+        if (FAILED(candidate->GetMerit(&merit))) {
+            XY_LOG_WARN("Failed to get consumer merit: " << filter);
+            merit = 0;
+        }
+        if (!consumer || merit > bestMerit) {
+            consumer = candidate;
+            bestMerit = merit;
+        }
+    }
+    EndEnumFilters;
+    return consumer;
 }
 
-HRESULT XySubFilter::FindAndConnectConsumer(IFilterGraph* pGraph)
+static CStringW GetConsumerString(ISubRenderConsumer* consumer, const char* field)
 {
-    XY_LOG_INFO(pGraph);
-    HRESULT hr = NOERROR;
-    CComPtr<ISubRenderConsumer> consumer;
-    ULONG meric = 0;
+    LPWSTR value = nullptr;
+    int length = 0;
+    CStringW text;
+    if (SUCCEEDED(consumer->GetString(field, &value, &length)) && value)
+        text.SetString(value, length);
+    LocalFree(value);
+    return text;
+}
 
-
-    CAutoLock cAutolock(&m_csFilter);
-    if(pGraph)
+HRESULT XySubFilter::FindAndConnectConsumer(IFilterGraph* graph)
+{
     {
-        BeginEnumFilters(pGraph, pEF, pBF)
-        {
-            if(pBF != (IBaseFilter*)this)
-            {
-                CComQIPtr<ISubRenderConsumer> new_consumer(pBF);
-                CLSID filterID;
-				hr = pBF->GetClassID(&filterID);
-				
-				if(!new_consumer && filterID == CLSID_EnhancedVideoRenderer)
-				{
-					//EVR wouldn't implement ISubRenderConsumer itself, but a custom presenter might.
-					CComQIPtr<IMFGetService> evrservices(pBF);
-					if(evrservices)
-					{
-						ISubRenderConsumer * tmpCI = NULL;
-						HRESULT hrevr = evrservices->GetService(MR_VIDEO_RENDER_SERVICE, __uuidof(ISubRenderConsumer), (LPVOID*)&tmpCI);
-						if(tmpCI)
-						{
-							CComQIPtr<ISubRenderConsumer> tmpconsumer(tmpCI);
-							new_consumer = tmpconsumer;
-							SAFE_RELEASE(tmpCI);
-						}
-					}
-				}
-
-                if (new_consumer)
-                {
-                    ULONG new_meric = 0;
-                    HRESULT hr2 = new_consumer->GetMerit(&new_meric);
-                    if (SUCCEEDED(hr2))
-                    {
-                        if (!consumer || meric < new_meric)
-                        {
-                            consumer = new_consumer;
-                            meric = new_meric;
-                        }
-                    }
-                    else
-                    {
-                        XY_LOG_ERROR("Failed to get meric from consumer. "<<XY_LOG_VAR_2_STR(pBF));
-                        if (!consumer)
-                        {
-                            XY_LOG_WARN("No consumer found yet.");
-                            consumer = new_consumer;
-                        }
-                    }
-					m_consumer = consumer;
-					hr = UpdateParamFromConsumer(true);
-                }
-            }
+        CAutoLock lock(&m_csFilter);
+        if (graph != m_pGraph) return VFW_E_WRONG_STATE;
+        if (m_consumer) return S_OK;
+        if (m_consumerTransition != ConsumerTransition::Idle) {
+            // The new graph can start while the old renderer is still releasing
+            // the provider. Finish that call before connecting another renderer.
+            if (m_consumerTransition != ConsumerTransition::Connecting)
+                m_connectAfterTransition = true;
+            return S_FALSE;
         }
-        EndEnumFilters;//Add a ; so that my editor can do a correct auto-indent
-        if (consumer)
-        {
+        m_consumerTransition = ConsumerTransition::Connecting;
+    }
+
+    auto consumer = FindConsumer(graph);
+    bool canConnect;
+    {
+        CAutoLock lock(&m_csFilter);
+        canConnect = consumer && m_consumerTransition == ConsumerTransition::Connecting && graph == m_pGraph;
+    }
+    if (!canConnect) {
+        FinishConsumerTransition();
+        return S_FALSE;
+    }
+
+    // Connect can configure provider options synchronously.
+    const HRESULT hr = consumer->Connect(this);
+    if (FAILED(hr)) {
+        XY_LOG_ERROR("Failed to connect " << XY_LOG_VAR_2_STR(consumer) << XY_LOG_VAR_2_STR(hr));
+        FinishConsumerTransition();
+        return hr;
+    }
+
+    const CStringW name = GetConsumerString(consumer, "name");
+    const CStringW version = GetConsumerString(consumer, "version");
+    {
+        CAutoLock lock(&m_csFilter);
+        if (m_consumerTransition == ConsumerTransition::Connecting && graph == m_pGraph) {
             m_consumer = consumer;
-            hr = UpdateParamFromConsumer(true);
-            if (FAILED(hr))
-            {
-                XY_LOG_WARN("Failed to read consumer field.");
-            }
-            hr = consumer->Connect(this);
-            if (FAILED(hr))
-            {
-                XY_LOG_ERROR("Failed to connect "<<XY_LOG_VAR_2_STR(consumer)<<XY_LOG_VAR_2_STR(hr));
-                m_consumer = NULL;
-                return hr;
-            }
-            XY_LOG_INFO("Connected with "<<XY_LOG_VAR_2_STR(consumer)<<" "
-                <<DumpConsumerInfo().GetString()<<" as "<<DumpProviderInfo().GetString());
-
-            //update filter info string
-            do {
-                LPWSTR consumer_name = NULL;
-                int name_len = 0;
-                hr = m_consumer->GetString("name", &consumer_name, &name_len);
-                if (FAILED(hr))
-                {
-                    LocalFree(consumer_name);
-                    XY_LOG_WARN("Failed to get consumer name.");
-                    break;
-                }
-                m_filter_info_string.Format(L"%s (=> %s)", m_xy_str_opt[STRING_NAME].GetString(), consumer_name);
-                LocalFree(consumer_name);
-            } while(0);
-
-            if(!m_hSystrayThread && !m_xy_bool_opt[BOOL_HIDE_TRAY_ICON])
-            {
-                m_tbid.graph = m_pGraph;
+            m_consumerTransition = ConsumerTransition::Idle;
+            m_xy_str_opt[STRING_CONNECTED_CONSUMER] = name;
+            m_xy_str_opt[STRING_CONSUMER_VERSION] = version;
+            m_filter_info_string.Format(L"%s (=> %s)", m_xy_str_opt[STRING_NAME].GetString(), name.GetString());
+            if (!m_hSystrayThread && !m_xy_bool_opt[BOOL_HIDE_TRAY_ICON]) {
+                m_tbid.graph = graph;
                 m_tbid.dvs = this;
-
                 m_hSystrayThread = ::CreateSystray(&m_tbid);
-                XY_LOG_INFO("Systray thread created "<<m_hSystrayThread);
             }
-        }
-        else
-        {
-            XY_LOG_INFO("No consumer found.");
-            hr = S_FALSE;
+            XY_LOG_INFO("Connected with " << name.GetString() << " " << version.GetString()
+                << " as " << DumpProviderInfo().GetString());
+            return S_OK;
         }
     }
-    else
-    {
-        XY_LOG_ERROR("Unexpected parameter. "<<"pGraph:"<<(void*)pGraph);
-        hr = E_INVALIDARG;
-    }
-    return hr;
+
+    // The graph or renderer detached while Connect was in progress.
+    if (FAILED(consumer->Disconnect()))
+        XY_LOG_WARN("Failed to undo the cancelled consumer connection");
+    FinishConsumerTransition();
+    return S_FALSE;
 }
 
 CStringW XySubFilter::DumpProviderInfo()
@@ -2390,15 +2339,5 @@ CStringW XySubFilter::DumpProviderInfo()
         m_xy_str_opt[STRING_NAME]      , m_xy_str_opt[STRING_VERSION],
         m_xy_str_opt[STRING_YUV_MATRIX], m_xy_str_opt[STRING_OUTPUT_LEVELS],
         m_xy_bool_opt[BOOL_COMBINE_BITMAPS]?L"True":L"False");
-    return strTemp;
-}
-
-CStringW XySubFilter::DumpConsumerInfo()
-{
-    CAutoLock cAutolock(&m_csFilter);
-    CStringW strTemp;
-    strTemp.Format(L"name:'%ls' version:'%ls' yuvMatrix:'%ls' supportedLevels:'%d'",
-        m_xy_str_opt[STRING_CONNECTED_CONSUMER], m_xy_str_opt[STRING_CONSUMER_VERSION],
-        m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX], m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]);
     return strTemp;
 }
