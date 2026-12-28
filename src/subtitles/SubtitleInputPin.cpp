@@ -32,6 +32,7 @@
 #include "..\..\include\moreuuids.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 // our first format id
@@ -87,7 +88,7 @@ public:
 private:
     CRenderedTextSubtitle * m_pRTS;
     const CMediaType& m_mt;
-    bool m_sampleDrivenWebVTT;
+    bool m_streamedWebVTT;
 };
 
 //
@@ -217,14 +218,14 @@ CTextSubtitleInputPinHepler::CTextSubtitleInputPinHepler( CRenderedTextSubtitle 
                                                          , const CMediaType& mt )
                                                          : CSubtitleInputPinHelperImpl(pRTS)
                                                          , m_pRTS(pRTS), m_mt(mt)
-                                                         , m_sampleDrivenWebVTT(false)
+                                                         , m_streamedWebVTT(false)
 {
 
 }
 
 STDMETHODIMP CTextSubtitleInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate )
 {
-    if (m_pRTS->m_textFormat != SubtitleTextFormat::WebVTT || m_sampleDrivenWebVTT) {
+    if (m_pRTS->m_textFormat != SubtitleTextFormat::WebVTT || m_streamedWebVTT) {
         m_pRTS->ResetEmbeddedEvents();
     }
     return __super::NewSegment(tStart,tStop,dRate);
@@ -316,21 +317,32 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive(IMediaSample* pSample, REFEREN
                 static_cast<int>((tStop + m_tStart) / 10000));
             return S_OK;
         }
-        const auto cues = SubtitleTextFormats::ParseWebVTTSample(text, m_pRTS->m_webVTTContext);
+        auto cues = SubtitleTextFormats::ParseWebVTTSample(text, m_pRTS->m_webVTTContext);
         if (cues.empty()) return S_FALSE;
-        const bool sampleTime = cues.front().start < 0;
-        if (sampleTime && (pSample->GetTime(&tStart, &tStop) != S_OK || tStart >= tStop)) return S_FALSE;
+        auto& first = cues.front();
+        if (first.start < 0) {
+            if (pSample->GetTime(&tStart, &tStop) != S_OK || tStart >= tStop) return S_FALSE;
 
-        // The packet may replace a document or specify times before the sample timestamp.
-        if (!sampleTime || !m_sampleDrivenWebVTT) invalidateFrom = -1;
-        if (!m_sampleDrivenWebVTT) {
+            // Explicit cues already use media time. For a text-only sample,
+            // undo the splitter's rate scaling before adding the segment start.
+            const double startMs = std::round((m_tStart + tStart * m_dRate) / 10000.0);
+            const double stopMs = std::round((m_tStart + tStop * m_dRate) / 10000.0);
+            if (!(INT_MIN <= startMs && startMs < stopMs && stopMs <= INT_MAX)) return S_FALSE;
+            first.start = static_cast<int>(startMs);
+            first.end = static_cast<int>(stopMs);
+            invalidateFrom = static_cast<REFERENCE_TIME>(first.start) * 10000;
+        } else {
+            // A document or cue can start before its sample timestamp.
+            invalidateFrom = -1;
+        }
+
+        if (!m_streamedWebVTT) {
             m_pRTS->ResetEmbeddedEvents();
-            m_sampleDrivenWebVTT = true;
+            m_streamedWebVTT = true;
+            invalidateFrom = -1;
         }
         for (const auto& cue : cues) {
-            m_pRTS->Add(cue.text, true,
-                sampleTime ? static_cast<int>((tStart + m_tStart) / 10000) : cue.start,
-                sampleTime ? static_cast<int>((tStop + m_tStart) / 10000) : cue.end);
+            m_pRTS->Add(cue.text, true, cue.start, cue.end);
         }
         return S_OK;
     }
