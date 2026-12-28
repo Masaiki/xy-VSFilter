@@ -13,7 +13,7 @@ public:
     CHdmvInputPinHepler2(HdmvSubtitleProvider* pHdmvSubtitle, const CMediaType& mt);
 
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
-    STDMETHODIMP Receive(IMediaSample* pSample);
+    STDMETHODIMP Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom);
     STDMETHODIMP EndOfStream(void);
 private:
     HdmvSubtitleProvider* m_pHdmvSubtitle;
@@ -32,7 +32,7 @@ STDMETHODIMP CHdmvInputPinHepler2::NewSegment( REFERENCE_TIME tStart, REFERENCE_
     return m_pHdmvSubtitle->NewSegment (tStart, tStop, dRate);
 }
 
-STDMETHODIMP CHdmvInputPinHepler2::Receive( IMediaSample* pSample )
+STDMETHODIMP CHdmvInputPinHepler2::Receive(IMediaSample* pSample, REFERENCE_TIME&)
 {
     return m_pHdmvSubtitle->ParseSample (pSample);
 }

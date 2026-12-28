@@ -42,7 +42,11 @@ namespace
         {
             return m_helper->NewSegment(start, 1000000000, 1.0);
         }
-        HRESULT Sample(IMediaSample* sample) { return m_helper->Receive(sample); }
+        HRESULT Sample(IMediaSample* sample)
+        {
+            REFERENCE_TIME invalidateFrom = 0;
+            return m_helper->Receive(sample, invalidateFrom);
+        }
         CRenderedTextSubtitle* Text() { return dynamic_cast<CRenderedTextSubtitle*>(GetSubStream()); }
         HRESULT CheckStreaming() override { return S_OK; }
         int Invalidations() const { return invalidations_; }
@@ -503,6 +507,17 @@ namespace
         EXPECT_STREQ(L"cue", pin_->Text()->GetStrW(0).GetString());
     }
 
+    TEST_F(SubtitleInputContractTest, SingleWebVTTCueKeepsExplicitTimesEvenInATimedSample)
+    {
+        ASSERT_TRUE(pin_->Install(SubtitleType(MEDIASUBTYPE_WEBVTT, "")));
+        ASSERT_EQ(S_OK, pin_->Segment(50000000));
+        ASSERT_EQ(S_OK, Send("WEBVTT\n\n00:02.000 --> 00:03.000\ncue", 0, 10000000));
+        const auto* segment = pin_->Text()->GetSegment(0);
+        ASSERT_NE(nullptr, segment);
+        EXPECT_EQ(2000, segment->start);
+        EXPECT_EQ(3000, segment->end);
+    }
+
     TEST_F(SubtitleInputContractTest, WebmEmptyFieldsKeepDialogueThatLooksLikeMetadata)
     {
         const struct {
@@ -516,6 +531,8 @@ namespace
             {"\n\nWEBVTT", L"WEBVTT"},
             {"\n\nalign:end\nHello", L"align:end\nHello"},
             {"Note that the doors close at six.", L"Note that the doors close at six."},
+            {"A --> B", L"A --> B"},
+            {"\n\nA --> B", L"A --> B"},
             {"\n\nHello", L"Hello"},
         };
         for (const auto& item : cases) {
@@ -915,6 +932,39 @@ namespace
         EXPECT_EQ(nullptr, stream.GetStartPosition(20000000, 25));
     }
 
+    TEST_F(SubtitleInputContractTest, EmbeddedVobSubForcedOnlyHidesNormalPackets)
+    {
+        ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 8, 6, true)));
+        auto* stream = dynamic_cast<CVobSubStream*>(pin_->GetSubStream());
+        ASSERT_NE(nullptr, stream);
+        auto packet = MakeDvdPacket();
+        ASSERT_EQ(S_OK, SendBytes(packet.data(), packet.size(), 10000000, 20000000));
+        packet[10] = 0x00; // Forced display command.
+        ASSERT_EQ(S_OK, SendBytes(packet.data(), packet.size(), 20000000, 30000000));
+
+        DWORD pixels[48] = {};
+        SubPicDesc spd = {};
+        spd.type = MSP_RGBA;
+        spd.w = 8;
+        spd.h = 6;
+        spd.bpp = 32;
+        spd.pitch = 32;
+        spd.bits = reinterpret_cast<BYTE*>(pixels);
+        RECT box = {};
+        const auto hasPixels = [&] {
+            return std::any_of(std::begin(pixels), std::end(pixels), [](DWORD pixel) { return pixel != 0; });
+        };
+        EXPECT_EQ(S_OK, stream->Render(spd, 15000000, 25, box));
+        EXPECT_TRUE(hasPixels());
+
+        stream->m_fOnlyShowForcedSubs = true;
+        memset(pixels, 0, sizeof(pixels));
+        EXPECT_EQ(E_FAIL, stream->Render(spd, 15000000, 25, box));
+        EXPECT_FALSE(hasPixels());
+        EXPECT_EQ(S_OK, stream->Render(spd, 25000000, 25, box));
+        EXPECT_TRUE(hasPixels());
+    }
+
     TEST_F(SubtitleInputContractTest, DvdFallbackColorKeepsPacketContrast)
     {
         ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 8, 6, true)));
@@ -951,6 +1001,17 @@ namespace
         ASSERT_TRUE(custom.Decode(packet.data(), packet.size(), 6, INT_MAX, true, stream->m_tridx,
                                   stream->m_orgpal, stream->m_cuspal, false));
         EXPECT_EQ(0xff, custom.lpPixels[0].rgbReserved);
+    }
+
+    TEST_F(SubtitleInputContractTest, VobSubStopsAtCompleteRowsWhenFieldsEndEarly)
+    {
+        auto packet = MakeDvdPacket();
+        packet[17] = 3; // The display area declares four rows, with one encoded row per field.
+        CVobSubImage image;
+        RGBQUAD palette[16] = {};
+        ASSERT_TRUE(image.Decode(packet.data(), packet.size(), 6, INT_MAX, false, 0, palette, nullptr, false));
+        EXPECT_EQ(2, image.rect.Height());
+        EXPECT_FALSE(image.GetPacketInfo(packet.data(), packet.size(), 6, INT_MAX, true));
     }
 
     TEST_F(SubtitleInputContractTest, DvdSkipsColorChangesWithinCommandBounds)

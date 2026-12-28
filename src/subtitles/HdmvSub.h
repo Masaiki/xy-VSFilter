@@ -44,8 +44,8 @@ public:
 
 
     struct VIDEO_DESCRIPTOR {
-        short nVideoWidth;
-        short nVideoHeight;
+        WORD nVideoWidth;
+        WORD nVideoHeight;
         BYTE  bFrameRate;     // <= Frame rate here!
     };
 

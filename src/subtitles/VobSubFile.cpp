@@ -785,7 +785,7 @@ bool CVobSubFile::ReadRar(CString fn)
     RARHeaderDataEx header = {};
     while (RARReadHeaderEx(archive.get(), &header) == 0) {
         CString name(header.FileNameW);
-        if (name.Right(4).CompareNoCase(_T(".sub")) != 0) {
+        if ((header.Flags & RHDF_DIRECTORY) || name.Right(4).CompareNoCase(_T(".sub")) != 0) {
             if (RARProcessFile(archive.get(), RAR_SKIP, nullptr, nullptr)) {
                 return false;
             }
@@ -2450,6 +2450,7 @@ STDMETHODIMP_(bool) CVobSubStream::IsAnimated(POSITION pos)
 
 STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
+    CAutoLock lock(&m_csSubPics);
     if (spd.bpp != 32) {
         return E_INVALIDARG;
     }
@@ -2468,6 +2469,9 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
                 m_img.iIdx = (size_t)pos;
             }
 
+            if (m_fOnlyShowForcedSubs && !m_img.fForced) {
+                return E_FAIL;
+            }
             return __super::Render(spd, bbox);
         }
     }

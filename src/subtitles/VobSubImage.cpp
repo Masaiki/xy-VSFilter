@@ -130,6 +130,11 @@ bool CVobSubImage::ProcessRle(const BYTE* lpData, size_t dataSize, bool validate
     for (int row = 0; row < rect.Height(); row++) {
         const int plane = row & 1;
         size_t& offset = nibble[plane];
+        if (offset >= end[plane]) {
+            if (validateOnly || row == 0) return false;
+            rect.bottom = rect.top + row;
+            return true;
+        }
         for (int column = rect.left; column < rect.right; ) {
             unsigned code = 0;
             for (unsigned threshold = 4; threshold <= 0x100; threshold <<= 2) {

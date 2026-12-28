@@ -35,7 +35,7 @@ class CSubtitleInputPinHelper
 public:
     virtual ~CSubtitleInputPinHelper(){}
     STDMETHOD (NewSegment)(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate) = 0;
-    STDMETHOD (Receive)(IMediaSample* pSample) = 0;
+    STDMETHOD (Receive)(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom) = 0;
     STDMETHOD (EndOfStream)(void) = 0;
 
     STDMETHOD_(ISubStream*, GetSubStream) () = 0;
@@ -55,8 +55,8 @@ public:
     STDMETHODIMP EndOfStream(void) { return S_FALSE; }
 protected:
     CComPtr<ISubStream> m_pSubStream;
-    REFERENCE_TIME m_tStart, m_tStop;
-    double m_dRate;
+    REFERENCE_TIME m_tStart = 0, m_tStop = 0;
+    double m_dRate = 1.0;
 };
 
 //

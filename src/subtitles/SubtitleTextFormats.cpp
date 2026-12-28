@@ -352,14 +352,14 @@ static CStringW ConvertWebVTTCue(const CStringW& source, const CStringW& setting
         if (closing) {
             for (size_t i = stack.size(); i > 1; --i) {
                 if (stack[i - 1].name != name) continue;
-                const WebVTTCueStyle closedColors = stack[i - 1].colors;
+                const VTTTagState before = stack.back();
                 stack.resize(i - 1);
                 const VTTTagState& state = stack.back();
-                if (name == L"b") converted += state.bold ? L"{\\b1}" : L"{\\b}";
-                if (name == L"i") converted += state.italic ? L"{\\i1}" : L"{\\i}";
-                if (name == L"u") converted += state.underline ? L"{\\u1}" : L"{\\u}";
-                if (name == L"c" || closedColors.foreground != state.colors.foreground
-                        || closedColors.background != state.colors.background) {
+                if (name == L"b" || before.bold != state.bold) converted += state.bold ? L"{\\b1}" : L"{\\b}";
+                if (name == L"i" || before.italic != state.italic) converted += state.italic ? L"{\\i1}" : L"{\\i}";
+                if (name == L"u" || before.underline != state.underline) converted += state.underline ? L"{\\u1}" : L"{\\u}";
+                if (name == L"c" || before.colors.foreground != state.colors.foreground
+                        || before.colors.background != state.colors.background) {
                     converted += L"{\\c}{\\3c}";
                     AppendVTTColor(converted, state.colors);
                 }
@@ -432,6 +432,24 @@ static bool IsCueSettings(const CStringW& line)
     return !line.IsEmpty();
 }
 
+static bool ParseWebVTTTiming(const CStringW& timing, int& start, int& end, CStringW& settings)
+{
+    const int arrow = timing.Find(L"-->");
+    if (arrow < 0) return false;
+    CStringW startText = timing.Left(arrow);
+    CStringW rest = timing.Mid(arrow + 3);
+    startText.Trim();
+    rest.TrimLeft();
+    int split = 0;
+    while (split < rest.GetLength() && !iswspace(rest[split])) ++split;
+    const CStringW endText = rest.Left(split);
+    settings = rest.Mid(split);
+    settings.Trim();
+
+    return SubtitleTextFormats::ParseWebVTTTimestamp(startText, start)
+        && SubtitleTextFormats::ParseWebVTTTimestamp(endText, end) && start < end;
+}
+
 static std::vector<WebVTTCue> ParseWebVTTBlocks(const std::vector<CStringW>& lines, WebVTTContext& context,
                                                 size_t i = 0)
 {
@@ -464,18 +482,6 @@ static std::vector<WebVTTCue> ParseWebVTTBlocks(const std::vector<CStringW>& lin
             }
         }
 
-        const CStringW timing = lines[timingLine];
-        const int arrow = timing.Find(L"-->");
-        CStringW startText = timing.Left(arrow);
-        CStringW rest = timing.Mid(arrow + 3);
-        startText.Trim();
-        rest.TrimLeft();
-        int split = 0;
-        while (split < rest.GetLength() && !iswspace(rest[split])) ++split;
-        const CStringW endText = rest.Left(split);
-        CStringW settings = rest.Mid(split);
-        settings.Trim();
-
         i = timingLine + 1;
         CStringW cue;
         while (i < lines.size() && !lines[i].IsEmpty()) {
@@ -484,9 +490,9 @@ static std::vector<WebVTTCue> ParseWebVTTBlocks(const std::vector<CStringW>& lin
         }
 
         int start = 0, end = 0;
-        if (!SubtitleTextFormats::ParseWebVTTTimestamp(startText, start)
-                || !SubtitleTextFormats::ParseWebVTTTimestamp(endText, end) || start >= end) {
-            XY_LOG_WARN(L"Skipping malformed WebVTT cue timing: " << timing.GetString());
+        CStringW settings;
+        if (!ParseWebVTTTiming(lines[timingLine], start, end, settings)) {
+            XY_LOG_WARN(L"Skipping malformed WebVTT cue timing: " << lines[timingLine].GetString());
             continue;
         }
         if (!cue.IsEmpty()) cues.push_back({ConvertWebVTTCue(cue, settings, context), start, end});
@@ -510,7 +516,11 @@ std::vector<WebVTTCue> SubtitleTextFormats::ParseWebVTTSample(CStringW source, W
     }
     if (lines.empty()) return {};
     if (IsWebVTTHeader(lines.front())) return ParseWebVTTBlocks(lines, context, 1);
-    if (source.Find(L"-->") >= 0) return ParseWebVTTBlocks(lines, context);
+    for (const auto& line : lines) {
+        int start, end;
+        CStringW settings;
+        if (ParseWebVTTTiming(line, start, end, settings)) return ParseWebVTTBlocks(lines, context);
+    }
 
     // WebM keeps two line terminators even when both ID and settings are empty.
     // Decide which fields are present before trimming or interpreting the text.
