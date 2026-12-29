@@ -32,9 +32,9 @@ STDMETHODIMP CHdmvInputPinHepler2::NewSegment( REFERENCE_TIME tStart, REFERENCE_
     return m_pHdmvSubtitle->NewSegment (tStart, tStop, dRate);
 }
 
-STDMETHODIMP CHdmvInputPinHepler2::Receive(IMediaSample* pSample, REFERENCE_TIME&)
+STDMETHODIMP CHdmvInputPinHepler2::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
-    return m_pHdmvSubtitle->ParseSample (pSample);
+    return m_pHdmvSubtitle->ParseSample (pSample, &invalidateFrom);
 }
 
 STDMETHODIMP CHdmvInputPinHepler2::EndOfStream( void )

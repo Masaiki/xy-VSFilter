@@ -35,6 +35,7 @@ class CSubtitleInputPinHelper
 public:
     virtual ~CSubtitleInputPinHelper(){}
     STDMETHOD (NewSegment)(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate) = 0;
+    // On S_OK, invalidateFrom is the time from which cached subtitles may change.
     STDMETHOD (Receive)(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom) = 0;
     STDMETHOD (EndOfStream)(void) = 0;
 

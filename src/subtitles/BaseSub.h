@@ -39,7 +39,8 @@ public:
     CBaseSub(SUBTITLE_TYPE nType);
     virtual ~CBaseSub();
 
-    virtual HRESULT         ParseSample(IMediaSample* pSample) = NULL;
+    // sampleStart receives the sample start when timed, or INVALID_TIME when untimed.
+    virtual HRESULT         ParseSample(IMediaSample* pSample, REFERENCE_TIME* sampleStart = NULL) = NULL;
     virtual void            EndOfStream() { /* Nothing to do */ };
     virtual void            Reset() = NULL;
     virtual POSITION        GetStartPosition(REFERENCE_TIME rt, double fps = 0) = NULL;

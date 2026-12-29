@@ -94,7 +94,7 @@ public:
     CHdmvSub();
     ~CHdmvSub();
 
-    HRESULT   ParseSample(IMediaSample* pSample);
+    HRESULT   ParseSample(IMediaSample* pSample, REFERENCE_TIME* sampleStart = nullptr);
     HRESULT   ParseSample(BYTE* pData, int lSampleLen, REFERENCE_TIME rtStart, REFERENCE_TIME rtStop);
 
     POSITION  GetStartPosition(REFERENCE_TIME rt, double fps = 0);

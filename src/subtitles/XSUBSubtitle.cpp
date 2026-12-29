@@ -258,7 +258,7 @@ STDMETHODIMP_(int) CXSUBSubtitle::GetStream() { return 0; }
 STDMETHODIMP CXSUBSubtitle::SetStream(int iStream) { return iStream == 0 ? S_OK : E_INVALIDARG; }
 STDMETHODIMP CXSUBSubtitle::Reload() { return S_OK; }
 
-HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length)
+HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length, REFERENCE_TIME* output)
 {
     CAutoLock lock(&m_csCritSec);
     if (!data) return E_POINTER;
@@ -319,6 +319,7 @@ HRESULT CXSUBSubtitle::ParseSample(const BYTE* data, long length)
         if (pos) m_changes.InsertAfter(pos, change);
         else m_changes.AddHead(change);
     }
+    if (output) *output = start;
     return S_OK;
 }
 

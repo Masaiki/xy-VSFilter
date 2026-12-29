@@ -315,6 +315,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive(IMediaSample* pSample, REFEREN
             if (FAILED(pSample->GetTime(&tStart, &tStop))) return S_FALSE;
             m_pRTS->Add(text, true, static_cast<int>((tStart + m_tStart) / 10000),
                 static_cast<int>((tStop + m_tStart) / 10000));
+            invalidateFrom = tStart + m_tStart;
             return S_OK;
         }
         auto cues = SubtitleTextFormats::ParseWebVTTSample(text, m_pRTS->m_webVTTContext);
@@ -384,6 +385,7 @@ STDMETHODIMP CTextSubtitleInputPinHepler::Receive(IMediaSample* pSample, REFEREN
     {
         XY_LOG_WARN("Unsupported media type "<<XyUuidToString(m_mt.majortype));
     }
+    invalidateFrom = tStart;
     return S_OK;
 }
 
@@ -402,13 +404,13 @@ STDMETHODIMP CXSUBInputPinHepler::NewSegment(REFERENCE_TIME tStart, REFERENCE_TI
     return m_pXSUBSubtitle->NewSegment(tStart, tStop, dRate);
 }
 
-STDMETHODIMP CXSUBInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
+STDMETHODIMP CXSUBInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
     BYTE* pData = NULL;
     HRESULT hr = pSample->GetPointer(&pData);
     if (FAILED(hr)) return hr;
 
-    return m_pXSUBSubtitle->ParseSample(pData, pSample->GetActualDataLength());
+    return m_pXSUBSubtitle->ParseSample(pData, pSample->GetActualDataLength(), &invalidateFrom);
 }
 
 //
@@ -431,15 +433,17 @@ HRESULT CSSFInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_TIME tS
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
-STDMETHODIMP CSSFInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
+STDMETHODIMP CSSFInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
     REFERENCE_TIME tStart, tStop;
-    pSample->GetTime(&tStart, &tStop);
+    HRESULT hr = pSample->GetTime(&tStart, &tStop);
+    if (FAILED(hr)) return S_FALSE;
     tStart += m_tStart; 
     tStop += m_tStart;
+    invalidateFrom = tStart;
 
     BYTE* pData = NULL;
-    HRESULT hr = pSample->GetPointer(&pData);
+    hr = pSample->GetPointer(&pData);
     if(FAILED(hr) || pData == NULL) return hr;
 
     int len = pSample->GetActualDataLength();
@@ -480,7 +484,7 @@ STDMETHODIMP CVobsubInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE
     return __super::NewSegment(tStart,tStop,dRate);
 }
 
-STDMETHODIMP CVobsubInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
+STDMETHODIMP CVobsubInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
     REFERENCE_TIME start, stop;
     HRESULT hr = pSample->GetTime(&start, &stop);
@@ -492,8 +496,10 @@ STDMETHODIMP CVobsubInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIM
     if (FAILED(hr)) return hr;
     if (!data) return E_POINTER;
 
-    return m_pVSS->Add(start + m_tStart, stop + m_tStart, data, pSample->GetActualDataLength())
-        ? S_OK : S_FALSE;
+    if (!m_pVSS->Add(start + m_tStart, stop + m_tStart, data, pSample->GetActualDataLength()))
+        return S_FALSE;
+    invalidateFrom = start + m_tStart;
+    return S_OK;
 }
 
 //
@@ -512,9 +518,10 @@ STDMETHODIMP CHdmvInputPinHepler::NewSegment( REFERENCE_TIME tStart, REFERENCE_T
     return m_pHdmvSubtitle->NewSegment (tStart, tStop, dRate);
 }
 
-STDMETHODIMP CHdmvInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME&)
+STDMETHODIMP CHdmvInputPinHepler::Receive(IMediaSample* pSample, REFERENCE_TIME& invalidateFrom)
 {
-    return m_pHdmvSubtitle->ParseSample (pSample);
+    // Fragmented HDMV/DVB segments may continue across untimed samples.
+    return m_pHdmvSubtitle->ParseSample (pSample, &invalidateFrom);
 }
 
 STDMETHODIMP CHdmvInputPinHepler::EndOfStream( void )
@@ -758,27 +765,14 @@ STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
         return hr;
     }
 
-    REFERENCE_TIME tStart, tStop;
-    if (m_mt.subtype == MEDIASUBTYPE_XSUB) {
-        // XSUB carries absolute times even when the splitter omits sample times.
-        tStart = -1;
-    } else if (SUCCEEDED(pSample->GetTime(&tStart, &tStop))) {
-        tStart += m_tStart;
-    } else if (IsHdmvSub(&m_mt) || m_mt.majortype == MEDIATYPE_Text
-            || m_mt.subtype == MEDIASUBTYPE_WEBVTT || m_mt.subtype == MEDIASUBTYPE_UTF8) {
-        // Bitmap continuations, GAB and WebVTT blocks can carry their own timing.
-        tStart = -1;
-    } else {
-        return S_OK;
-    }
-
     CAutoLock cAutoLock(m_pSubLock);
     if (m_helper)
     {
-        hr = m_helper->Receive(pSample, tStart);
+        REFERENCE_TIME invalidateFrom = -1;
+        hr = m_helper->Receive(pSample, invalidateFrom);
         if (hr == S_OK) {
-            TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(tStart));
-            InvalidateSubtitle(tStart, m_helper->GetSubStream());
+            TRACE_SAMPLE("InvalidateSubtitle :"<<ReftimeToCString(invalidateFrom));
+            InvalidateSubtitle(invalidateFrom, m_helper->GetSubStream());
         }
     }
 

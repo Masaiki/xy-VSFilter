@@ -160,12 +160,14 @@ STDMETHODIMP CRenderedHdmvSubtitle::Reload()
 	return S_OK;
 }
 
-HRESULT CRenderedHdmvSubtitle::ParseSample (IMediaSample* pSample)
+HRESULT CRenderedHdmvSubtitle::ParseSample (IMediaSample* pSample, REFERENCE_TIME* invalidateFrom)
 {
 	CAutoLock cAutoLock(&m_csCritSec);
-	HRESULT		hr;
-
-	hr = m_pSub->ParseSample (pSample);
+	REFERENCE_TIME sampleStart = CBaseSub::INVALID_TIME;
+	const HRESULT hr = m_pSub->ParseSample (pSample, &sampleStart);
+	if (hr == S_OK && invalidateFrom) {
+		*invalidateFrom = sampleStart == CBaseSub::INVALID_TIME ? -1 : sampleStart + m_rtStart;
+	}
 	return hr;
 }
 

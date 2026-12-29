@@ -50,12 +50,18 @@ namespace
         CRenderedTextSubtitle* Text() { return dynamic_cast<CRenderedTextSubtitle*>(GetSubStream()); }
         HRESULT CheckStreaming() override { return S_OK; }
         int Invalidations() const { return invalidations_; }
+        REFERENCE_TIME LastInvalidation() const { return lastInvalidation_; }
     protected:
         virtual void AddSubStream(ISubStream*) {}
         virtual void RemoveSubStream(ISubStream*) {}
-        virtual void InvalidateSubtitle(REFERENCE_TIME, ISubStream*) { ++invalidations_; }
+        virtual void InvalidateSubtitle(REFERENCE_TIME rtStart, ISubStream*)
+        {
+            ++invalidations_;
+            lastInvalidation_ = rtStart;
+        }
     private:
         int invalidations_ = 0;
+        REFERENCE_TIME lastInvalidation_ = 0;
     };
 
     CMediaType SubtitleType(REFGUID subtype, const char* header)
@@ -698,6 +704,7 @@ namespace
         EXPECT_EQ(0, pin_->Invalidations());
         ASSERT_EQ(S_OK, SendBytes(packet.data(), packet.size(), 0, 0, true));
         EXPECT_EQ(1, pin_->Invalidations());
+        EXPECT_EQ(10000000, pin_->LastInvalidation());
         const auto stream = dynamic_cast<CXSUBSubtitle*>(pin_->GetSubStream());
         ASSERT_NE(nullptr, stream);
         POSITION pos = stream->GetStartPosition(15000000, 25);

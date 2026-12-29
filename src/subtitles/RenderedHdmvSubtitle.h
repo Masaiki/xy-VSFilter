@@ -61,7 +61,7 @@ public:
 	STDMETHODIMP SetStream(int iStream);
 	STDMETHODIMP Reload();
 
-	HRESULT ParseSample (IMediaSample* pSample);
+	HRESULT ParseSample (IMediaSample* pSample, REFERENCE_TIME* invalidateFrom = nullptr);
     HRESULT NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
     void EndOfStream();
 

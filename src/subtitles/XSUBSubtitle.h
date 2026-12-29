@@ -36,7 +36,8 @@ public:
     STDMETHODIMP SetStream(int iStream);
     STDMETHODIMP Reload();
 
-    HRESULT ParseSample(const BYTE* data, long length);
+    // Reports the earliest time changed by the packet when output is non-null.
+    HRESULT ParseSample(const BYTE* data, long length, REFERENCE_TIME* output = nullptr);
     HRESULT NewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate);
 
 private:
