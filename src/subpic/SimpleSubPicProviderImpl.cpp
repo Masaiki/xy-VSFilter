@@ -106,22 +106,6 @@ STDMETHODIMP SimpleSubPicProvider::Invalidate( REFERENCE_TIME rtInvalidate /*= -
     return S_OK;
 }
 
-STDMETHODIMP_(bool) SimpleSubPicProvider::LookupSubPic( REFERENCE_TIME now /*[in]*/, ISimpleSubPic** output_subpic /*[out]*/ )
-{    
-    if(output_subpic!=NULL)
-    {
-        *output_subpic = NULL;
-        CComPtr<IXySubRenderFrame> temp = NULL;
-        bool result = LookupSubPicEx(now, &temp);
-        if (result && temp)
-        {
-            (*output_subpic = DEBUG_NEW SimpleSubpic(temp, m_alpha_blt_dst_type))->AddRef();
-        }
-        return result;
-    }
-    return false;
-}
-
 STDMETHODIMP SimpleSubPicProvider::GetStats( int& nSubPics, REFERENCE_TIME& rtNow, REFERENCE_TIME& rtStart, REFERENCE_TIME& rtStop )
 {
     CAutoLock cAutoLock(&m_csLock);
@@ -153,7 +137,7 @@ STDMETHODIMP SimpleSubPicProvider::GetStats( int nSubPic, REFERENCE_TIME& rtStar
     return S_OK;
 }
 
-bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME now, IXySubRenderFrame** output)
+STDMETHODIMP_(bool) SimpleSubPicProvider::LookupSubPic(REFERENCE_TIME now, ISimpleSubPic** output)
 {
     if (!output) return false;
     *output = nullptr;
@@ -178,11 +162,14 @@ bool SimpleSubPicProvider::LookupSubPicEx(REFERENCE_TIME now, IXySubRenderFrame*
     auto frame = RenderFrame(provider, now, fps, format, start, stop);
     if (!frame) return false;
 
+    CComPtr<SimpleSubpic> prepared = DEBUG_NEW SimpleSubpic(frame, m_alpha_blt_dst_type);
+    if (!prepared || FAILED(prepared->GetConversionResult())) return false;
+
     CAutoLock lock(&m_csLock);
     m_subpic_start = start;
     m_subpic_stop = stop;
-    m_pSubPic = frame;
-    *output = frame.Detach();
+    m_pSubPic = static_cast<ISimpleSubPic*>(prepared.p);
+    m_pSubPic.CopyTo(output);
     return true;
 }
 
@@ -224,24 +211,12 @@ CComPtr<IXySubRenderFrame> SimpleSubPicProvider::RenderFrame(ISubPicProviderEx2*
     return frame;
 }
 
-bool SimpleSubPicProvider::IsSpdColorTypeSupported( int type )
+bool SimpleSubPicProvider::IsSpdColorTypeSupported(int type)
 {
-    if( (type==MSP_RGBA) 
-        ||
-        (type==MSP_XY_AUYV &&  m_alpha_blt_dst_type == MSP_YUY2)
-        ||
-        (type==MSP_AYUV &&  m_alpha_blt_dst_type == MSP_AYUV)//ToDo: fix me MSP_AYUV 
-        ||
-        (type==MSP_AYUV_PLANAR && (m_alpha_blt_dst_type == MSP_IYUV ||
-                                    m_alpha_blt_dst_type == MSP_YV12 ||
-                                    m_alpha_blt_dst_type == MSP_P010 ||
-                                    m_alpha_blt_dst_type == MSP_P016 ||
-                                    m_alpha_blt_dst_type == MSP_NV12 ||
-                                    m_alpha_blt_dst_type == MSP_NV21)) )
-    {
-        return true;
-    }
-    return false;
+    return type == MSP_RGBA
+        || (type == MSP_XY_AUYV && m_alpha_blt_dst_type == MSP_YUY2)
+        || (type == MSP_AYUV && IsPackedAyuvTarget(m_alpha_blt_dst_type))
+        || (type == MSP_AYUV_PLANAR && IsAyuvPlanarTarget(m_alpha_blt_dst_type));
 }
 
 //////////////////////////////////////////////////////////////////////////

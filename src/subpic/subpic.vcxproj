@@ -54,7 +54,6 @@
     </Lib>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="alpha_blender.cpp" />
     <ClCompile Include="color_conv_table.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -82,7 +81,6 @@
     <ClCompile Include="XySubRenderProviderWrapper.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="alpha_blender.h" />
     <ClInclude Include="color_conv_table.h" />
     <ClInclude Include="CoordGeom.h" />
     <ClInclude Include="CRect2.h" />
@@ -91,6 +89,7 @@
     <ClInclude Include="ISubPic.h" />
     <ClInclude Include="ISubRender.h" />
     <ClInclude Include="MemSubPic.h" />
+    <ClInclude Include="PackedSubPicBlend.h" />
     <ClInclude Include="PooledSubPic.h" />
     <ClInclude Include="SimpleSubpicImpl.h" />
     <ClInclude Include="SimpleSubPicProviderImpl.h" />

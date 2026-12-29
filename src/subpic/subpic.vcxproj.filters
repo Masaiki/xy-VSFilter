@@ -66,9 +66,6 @@
     <ClCompile Include="XySubRenderProviderWrapper.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="alpha_blender.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CoordGeom.h">
@@ -87,6 +84,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CRect2.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PackedSubPicBlend.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PooledSubPic.h">
@@ -132,9 +132,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="XySubRenderProviderWrapper.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="alpha_blender.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

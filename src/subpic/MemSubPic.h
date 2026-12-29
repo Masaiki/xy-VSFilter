@@ -40,6 +40,9 @@ public:
     static void AlphaBltYv12Chroma(byte* dst, int dst_pitch, int w, int chroma_h, const byte* sub_chroma, 
         const byte* alpha, int sub_pitch);
 
+    static void AlphaBltYv12Planes(SubPicDesc& dst, BYTE* luma, const CRect& rd, int w, int h,
+        const BYTE* a, const BYTE* y, const BYTE* u, const BYTE* v, int src_pitch);
+
     static HRESULT AlphaBltAnv12_P010(const BYTE* src_a, const BYTE* src_y, const BYTE* src_uv, int src_pitch,
         BYTE* dst_y, BYTE* dst_uv, int dst_pitch,
         int w, int h);
@@ -50,6 +53,10 @@ public:
     static void AlphaBlt_YUY2(int w, int h, BYTE* d, int dstpitch, PCUINT8 s, int srcpitch);
 
     static void SubsampleAndInterlace(BYTE* dst, const BYTE* u, const BYTE* v, int h, int w, int pitch);
+
+    static void PackArgbForRgb16(const DWORD* src, DWORD* dst, int width);
+    static void PackArgbForRgb15(const DWORD* src, DWORD* dst, int width);
+    static void FilterAuyvForYuy2(BYTE* row, int width);
 public:
     CMemSubPic(SubPicDesc& spd, int alpha_blt_dst_type);
     virtual ~CMemSubPic();
@@ -92,19 +99,4 @@ protected:
 
     friend class XySubRenderFrameWrapper;
 };
-
-// CMemSubPicAllocator
-
-class CMemSubPicAllocator : public CSubPicExAllocatorImpl
-{
-	int m_type;
-    int m_alpha_blt_dst_type;
-	CSize m_maxsize;
-
-	bool AllocEx(bool fStatic, ISubPicEx** ppSubPic);
-
-public:
-	CMemSubPicAllocator(int alpha_blt_dst_type, SIZE maxsize, int type=-1);
-};
-
 

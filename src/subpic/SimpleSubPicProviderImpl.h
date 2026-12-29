@@ -20,8 +20,6 @@ public:
     DECLARE_IUNKNOWN;
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
 
-    bool LookupSubPicEx(REFERENCE_TIME rtNow, IXySubRenderFrame** sub_render_frame);
-public:
     // ISimpleSubPicProvider
 
     STDMETHODIMP SetSubPicProvider(IUnknown* subpic_provider);
@@ -49,7 +47,7 @@ private:
 
     CCritSec m_csLock;
     REFERENCE_TIME m_subpic_start = 0, m_subpic_stop = 0;
-    CComPtr<IXySubRenderFrame> m_pSubPic;
+    CComPtr<ISimpleSubPic> m_pSubPic;
 
     IXyOptions *m_consumer;
 };

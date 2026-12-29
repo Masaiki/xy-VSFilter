@@ -562,9 +562,7 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	//m_pSubPicQueue = m_fDoPreBuffering
 	//	? (ISubPicQueue*)new CSubPicQueue(MAX_SUBPIC_QUEUE_LENGTH, pSubPicAllocator, &hr)
 	//	: (ISubPicQueue*)new CSubPicQueueNoThread(pSubPicAllocator, &hr);
-    // Keep subtitles in packed AYUV until they are blended into the high-depth video.
-    const int subtitleTarget = IsHighDepth422Or444(m_spd.type) ? MSP_AYUV : m_spd.type;
-    m_simple_provider = new SimpleSubPicProvider2(subtitleTarget, CSize(m_w, m_h), window, video_rect, this, &hr);
+    m_simple_provider = new SimpleSubPicProvider2(m_spd.type, CSize(m_w, m_h), window, video_rect, this, &hr);
 
 	if(FAILED(hr)) m_simple_provider = NULL;
 

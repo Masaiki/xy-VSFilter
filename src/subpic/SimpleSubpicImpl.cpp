@@ -3,6 +3,7 @@
 #include "ISimpleSubPic.h"
 #include "../subtitles/xy_malloc.h"
 #include "MemSubPic.h"
+#include "PackedSubPicBlend.h"
 
 //////////////////////////////////////////////////////////////////////////
 //
@@ -36,18 +37,29 @@ STDMETHODIMP SimpleSubpic::AlphaBlt( SubPicDesc* target )
     if (FAILED(m_conversion_result)) return m_conversion_result;
     HRESULT result = S_FALSE;
     HRESULT hr = S_FALSE;
+    const bool highDepthTarget = IsHighDepthYuvTarget(target->type);
+    const bool highDepth422Or444 = IsHighDepth422Or444(target->type);
     int colorSpace = 0;
-    if(IsHighDepth422Or444(target->type))
+    if(highDepthTarget)
     {
         hr = m_sub_render_frame->GetXyColorSpace(&colorSpace);
         if(FAILED(hr)) return hr;
-        if(colorSpace != XY_CS_AYUV && colorSpace != XY_CS_ARGB) return E_INVALIDARG;
+        if(colorSpace == XY_CS_AYUV_PLANAR)
+        {
+            if(highDepth422Or444) return E_INVALIDARG;
+        }
+        else if(colorSpace != XY_CS_AYUV && colorSpace != XY_CS_ARGB)
+        {
+            return E_INVALIDARG;
+        }
     }
+    const bool packedHighDepth = highDepthTarget &&
+        (highDepth422Or444 || colorSpace != XY_CS_AYUV_PLANAR);
     const CRect targetRect(0, 0, target->w, abs(target->h));
     int count = m_bitmap.GetCount();
     for(int i=0;i<count;i++)
     {
-        if(IsHighDepth422Or444(target->type))
+        if(packedHighDepth)
         {
             const Bitmap& bitmap = m_bitmap.GetAt(i);
             hr = CMemSubPic::AlphaBltHighDepth(*target, CRect(bitmap.pos, bitmap.size),
@@ -155,114 +167,22 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
     switch(dst.type)
     {
     case MSP_RGBA:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            DWORD* d2 = reinterpret_cast<DWORD*>(d);
-            for(; s2 < s2end; s2 += 4, d2++)
-            {
-                if(s2[3] < 0xff)
-                {
-                    DWORD bd =0x00000100 -( (DWORD) s2[3]);
-                    DWORD B = ((*((DWORD*)s2)&0x000000ff)<<8)/bd;
-                    DWORD V = ((*((DWORD*)s2)&0x0000ff00)/bd)<<8;
-                    DWORD R = (((*((DWORD*)s2)&0x00ff0000)>>8)/bd)<<16;
-                    *d2 = B | V | R
-                        | (0xff000000-(*((DWORD*)s2)&0xff000000))&0xff000000;
-                }
-            }
-        }
+        SubPicBlend::BlendRgba(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_RGB32:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            DWORD* d2 = (DWORD*)d;
-            for(; s2 < s2end; s2 += 4, d2++)
-            {
-                if(s2[3] < 0xff)
-                {
-                    *d2 = (((((*d2&0x00ff00ff)*s2[3])>>8) + (*((DWORD*)s2)&0x00ff00ff))&0x00ff00ff)
-                        | (((((*d2&0x0000ff00)*s2[3])>>8) + (*((DWORD*)s2)&0x0000ff00))&0x0000ff00);
-                }
-            }
-        }
+        SubPicBlend::BlendRgb32(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_AYUV:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            DWORD* d2 = (DWORD*)d;
-            for(; s2 < s2end; s2 += 4, d2++)
-            {
-                if(s2[3] < 0xff)
-                {
-                    *d2 = (((((*d2&0x00ff00ff)*s2[3])>>8) + (*((DWORD*)s2)&0x00ff00ff))&0x00ff00ff)
-                        | (((((*d2&0x0000ff00)*s2[3])>>8) + (*((DWORD*)s2)&0x0000ff00))&0x0000ff00)
-                        | (*d2&0xff000000);
-                }
-            }
-        }
+        SubPicBlend::BlendAyuv(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_RGB24:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            BYTE* d2 = d;
-            for(; s2 < s2end; s2 += 4, d2 += 3)
-            {
-                if(s2[3] < 0xff)
-                {
-                    d2[0] = ((d2[0]*s2[3])>>8) + s2[0];
-                    d2[1] = ((d2[1]*s2[3])>>8) + s2[1];
-                    d2[2] = ((d2[2]*s2[3])>>8) + s2[2];
-                }
-            }
-        }
+        SubPicBlend::BlendRgb24(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_RGB16:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            WORD* d2 = reinterpret_cast<WORD*>(d);
-            for(; s2 < s2end; s2 += 4, d2++)
-            {
-                if(s2[3] < 0x1f)
-                {
-                    *d2 = (WORD)((((((*d2&0xf81f)*s2[3])>>5) + (*(DWORD*)s2&0xf81f))&0xf81f)
-                        | (((((*d2&0x07e0)*s2[3])>>5) + (*(DWORD*)s2&0x07e0))&0x07e0));
-                    /*					*d2 = (WORD)((((((*d2&0xf800)*s2[3])>>8) + (*(DWORD*)s2&0xf800))&0xf800)
-                    | (((((*d2&0x07e0)*s2[3])>>8) + (*(DWORD*)s2&0x07e0))&0x07e0)
-                    | (((((*d2&0x001f)*s2[3])>>8) + (*(DWORD*)s2&0x001f))&0x001f));
-                    */
-                }
-            }
-        }
+        SubPicBlend::BlendRgb16(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_RGB15:
-        for(int j = 0; j < h; j++, s += src.pitch, d += dst.pitch)
-        {
-            const BYTE* s2 = s;
-            const BYTE* s2end = s2 + w*4;
-            WORD* d2 = reinterpret_cast<WORD*>(d);
-            for(; s2 < s2end; s2 += 4, d2++)
-            {
-                if(s2[3] < 0x1f)
-                {
-                    *d2 = (WORD)((((((*d2&0x7c1f)*s2[3])>>5) + (*(DWORD*)s2&0x7c1f))&0x7c1f)
-                        | (((((*d2&0x03e0)*s2[3])>>5) + (*(DWORD*)s2&0x03e0))&0x03e0));
-                    /*					*d2 = (WORD)((((((*d2&0x7c00)*s2[3])>>8) + (*(DWORD*)s2&0x7c00))&0x7c00)
-                    | (((((*d2&0x03e0)*s2[3])>>8) + (*(DWORD*)s2&0x03e0))&0x03e0)
-                    | (((((*d2&0x001f)*s2[3])>>8) + (*(DWORD*)s2&0x001f))&0x001f));
-                    */
-                }
-            }
-        }
+        SubPicBlend::BlendRgb15(s, src.pitch, d, dst.pitch, w, h);
         break;
     case MSP_YUY2:
         CMemSubPic::AlphaBlt_YUY2(w,h,d,dst.pitch,s, src.pitch);
@@ -271,40 +191,13 @@ HRESULT SimpleSubpic::AlphaBlt( SubPicDesc* target, const Bitmap& src )
     case MSP_IYUV:
         {
             //dst.pitch = abs(dst.pitch);
-            const BYTE* sa = static_cast<const BYTE*>(src.extra.plans[0]);
-            const BYTE* sy = static_cast<const BYTE*>(src.extra.plans[1]);
-            CMemSubPic::AlphaBltYv12Luma(d, dst.pitch, w, h, sy, sa, src.pitch);
-            const int h2 = h / 2;
-            if (w < 2 || h2 == 0) break;
-            if(!dst.pitchUV)
-            {
-                dst.pitchUV = abs(dst.pitch)/2;
-            }
-            if(!dst.bitsU || !dst.bitsV)
-            {
-                dst.bitsU = reinterpret_cast<BYTE*>(dst.bits) + abs(dst.pitch)*dst.h;
-                dst.bitsV = dst.bitsU + dst.pitchUV*(dst.h/2);
-                if(dst.type == MSP_YV12)
-                {
-                    BYTE* p = dst.bitsU;
-                    dst.bitsU = dst.bitsV;
-                    dst.bitsV = p;
-                }
-            }
-            BYTE* dd[2];
-            dd[0] = dst.bitsU + dst.pitchUV*(rd.top/2) + rd.left/2;
-            dd[1] = dst.bitsV + dst.pitchUV*(rd.top/2) + rd.left/2;
-            if(rd.top > rd.bottom)
-            {
-                dd[0] = dst.bitsU + dst.pitchUV*(rd.top/2-1) + rd.left/2;
-                dd[1] = dst.bitsV + dst.pitchUV*(rd.top/2-1) + rd.left/2;
-                dst.pitchUV = -dst.pitchUV;
-            }
-
-            const BYTE* su = static_cast<const BYTE*>(src.extra.plans[2]);
-            const BYTE* sv = static_cast<const BYTE*>(src.extra.plans[3]);
-            CMemSubPic::AlphaBltYv12Chroma( dd[0], dst.pitchUV, w, h2, su, sa, src.pitch);
-            CMemSubPic::AlphaBltYv12Chroma( dd[1], dst.pitchUV, w, h2, sv, sa, src.pitch);
+            const bool hasChroma = w >= 2 && h >= 2;
+            CMemSubPic::AlphaBltYv12Planes(dst, d, rd, w, h,
+                static_cast<const BYTE*>(src.extra.plans[0]),
+                static_cast<const BYTE*>(src.extra.plans[1]),
+                hasChroma ? static_cast<const BYTE*>(src.extra.plans[2]) : nullptr,
+                hasChroma ? static_cast<const BYTE*>(src.extra.plans[3]) : nullptr,
+                src.pitch);
         }
         break;
     default:
@@ -329,8 +222,8 @@ HRESULT SimpleSubpic::ConvertColorSpace()
     {
         return hr;
     }
-    m_bitmap.SetCount(count);
-    m_buffers.SetCount(count);
+    if (count < 0) return E_INVALIDARG;
+    if (!m_bitmap.SetCount(count) || !m_buffers.SetCount(count)) return E_OUTOFMEMORY;
     for (int i = 0; i < count; ++i) m_buffers.GetAt(i) = nullptr;
     for (int i=0;i<count;i++)
     {
@@ -359,7 +252,7 @@ HRESULT SimpleSubpic::ConvertColorSpace()
         const BYTE* bottom = top + bitmap.pitch*h;
         if(m_alpha_blt_dst_type == MSP_RGB16)
         {
-            ASSERT(xy_color_space==XY_CS_ARGB);
+            if (xy_color_space != XY_CS_ARGB) return E_NOTIMPL;
 
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
             if (!dst) return E_OUTOFMEMORY;
@@ -367,19 +260,13 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             bitmap.pixels = dst;
             for(; top < bottom ; top += bitmap.pitch, dst += bitmap.pitch)
             {
-                const DWORD* s = reinterpret_cast<const DWORD*>(top);
-                const DWORD* e = s + w;
-                DWORD* dst2 = reinterpret_cast<DWORD*>(dst);
-                for(; s < e; s++, dst2++)
-                {
-                    *dst2 = ((*s>>3)&0x1f000000)|((*s>>8)&0xf800)|((*s>>5)&0x07e0)|((*s>>3)&0x001f);
-                    //				*s = (*s&0xff000000)|((*s>>8)&0xf800)|((*s>>5)&0x07e0)|((*s>>3)&0x001f);
-                }
+                CMemSubPic::PackArgbForRgb16(reinterpret_cast<const DWORD*>(top),
+                    reinterpret_cast<DWORD*>(dst), w);
             }            
         }
         else if(m_alpha_blt_dst_type == MSP_RGB15)
         {
-            ASSERT(xy_color_space==XY_CS_ARGB);
+            if (xy_color_space != XY_CS_ARGB) return E_NOTIMPL;
             
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
             if (!dst) return E_OUTOFMEMORY;
@@ -387,19 +274,13 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             bitmap.pixels = dst;
             for(; top < bottom; top += bitmap.pitch, dst += bitmap.pitch)
             {
-                const DWORD* s = reinterpret_cast<const DWORD*>(top);
-                const DWORD* e = s + w;
-                DWORD* dst2 = reinterpret_cast<DWORD*>(dst);
-                for(; s < e; s++, dst2++)
-                {
-                    *dst2 = ((*s>>3)&0x1f000000)|((*s>>9)&0x7c00)|((*s>>6)&0x03e0)|((*s>>3)&0x001f);
-                    //				*s = (*s&0xff000000)|((*s>>9)&0x7c00)|((*s>>6)&0x03e0)|((*s>>3)&0x001f);
-                }
+                CMemSubPic::PackArgbForRgb15(reinterpret_cast<const DWORD*>(top),
+                    reinterpret_cast<DWORD*>(dst), w);
             }            
         }
         else if(m_alpha_blt_dst_type == MSP_YUY2)
         {
-            ASSERT(xy_color_space==XY_CS_AUYV);
+            if (xy_color_space != XY_CS_AUYV) return E_NOTIMPL;
 
             BYTE* dst = reinterpret_cast<BYTE*>(xy_malloc(bitmap.pitch*h, (bitmap.pos.x*4)&15));
             if (!dst) return E_OUTOFMEMORY;
@@ -408,37 +289,52 @@ HRESULT SimpleSubpic::ConvertColorSpace()
             bitmap.pixels = dst;
             for(BYTE* tempTop=dst; tempTop < dst+bitmap.pitch*h ; tempTop += bitmap.pitch)
             {
-                BYTE* s = tempTop;
-                BYTE* e = s + (w & ~1)*4;
-                BYTE last_v = s[0], last_u=s[2];
-                for(; s < e; s+=8) // AUYV AUYV -> AxYU AxYV
-                {
-                    BYTE tmp = s[4];
-                    s[4] = (last_v + 2*s[0] + s[4] + 2)>>2;
-                    last_v = tmp;
-
-                    s[0] = (last_u + 2*s[2] + s[6] + 2)>>2;                    
-                    last_u = s[6];
-                }
+                CMemSubPic::FilterAuyvForYuy2(tempTop, w);
             }
         }
         else if(m_alpha_blt_dst_type == MSP_YV12 || m_alpha_blt_dst_type == MSP_IYUV )
         {
-            ASSERT(xy_color_space==XY_CS_AYUV_PLANAR);
+            if (xy_color_space != XY_CS_AYUV_PLANAR) return E_NOTIMPL;
             //nothing to do
         }
-        else if ( m_alpha_blt_dst_type == MSP_P010 || m_alpha_blt_dst_type == MSP_P016 
-            || m_alpha_blt_dst_type == MSP_NV12 )
+        else if ( m_alpha_blt_dst_type == MSP_P010 || m_alpha_blt_dst_type == MSP_P016 )
         {
-            ASSERT(xy_color_space==XY_CS_AYUV_PLANAR);
+            if (xy_color_space == XY_CS_AYUV_PLANAR)
+            {
+                hr = SubsampleAndInterlace(i, &bitmap, true);
+                if (FAILED(hr)) return hr;
+            }
+            else if (xy_color_space != XY_CS_ARGB && xy_color_space != XY_CS_AYUV)
+            {
+                return E_NOTIMPL;
+            }
+        }
+        else if ( m_alpha_blt_dst_type == MSP_NV12 )
+        {
+            if (xy_color_space != XY_CS_AYUV_PLANAR) return E_NOTIMPL;
             hr = SubsampleAndInterlace(i, &bitmap, true);
             if (FAILED(hr)) return hr;
         }
         else if( m_alpha_blt_dst_type == MSP_NV21 )
         {
-            ASSERT(xy_color_space==XY_CS_AYUV_PLANAR);
+            if (xy_color_space != XY_CS_AYUV_PLANAR) return E_NOTIMPL;
             hr = SubsampleAndInterlace(i, &bitmap, false);
             if (FAILED(hr)) return hr;
+        }
+        else if (m_alpha_blt_dst_type == MSP_AYUV)
+        {
+            if (xy_color_space != XY_CS_AYUV) return E_NOTIMPL;
+        }
+        else if (m_alpha_blt_dst_type == MSP_RGBA ||
+            m_alpha_blt_dst_type == MSP_RGB32 ||
+            m_alpha_blt_dst_type == MSP_RGB24)
+        {
+            if (xy_color_space != XY_CS_ARGB) return E_NOTIMPL;
+        }
+        else if (IsHighDepth422Or444(m_alpha_blt_dst_type))
+        {
+            if (xy_color_space != XY_CS_ARGB && xy_color_space != XY_CS_AYUV)
+                return E_NOTIMPL;
         }
     }
     return S_OK;

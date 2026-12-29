@@ -21,7 +21,6 @@
 #include <evr.h>
 #include <limits>
 
-#include "SubFrame.h"
 
 #if ENABLE_XY_LOG_RENDERER_REQUEST
 #  define TRACE_RENDERER_REQUEST(msg) XY_LOG_TRACE(msg)

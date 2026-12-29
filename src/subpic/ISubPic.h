@@ -58,6 +58,20 @@ inline bool IsHighDepthYuvTarget(int type)
     return type == MSP_P010 || type == MSP_P016 || IsHighDepth422Or444(type);
 }
 
+// Video targets whose subtitle surface is stored as packed AYUV.
+inline bool IsPackedAyuvTarget(int type)
+{
+    return type == MSP_AYUV || IsHighDepth422Or444(type);
+}
+
+// Video targets whose subtitle surface is stored in planar AYUV layout.
+inline bool IsAyuvPlanarTarget(int type)
+{
+    return type == MSP_NV12 || type == MSP_NV21 ||
+           type == MSP_YV12 || type == MSP_IYUV ||
+           type == MSP_P010 || type == MSP_P016;
+}
+
 #pragma pack(push, 1)
 struct SubPicDesc {
 	int type;

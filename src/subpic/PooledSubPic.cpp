@@ -76,25 +76,21 @@ CPooledSubPicAllocator::CPooledSubPicAllocator( int alpha_blt_dst_type, SIZE max
     TRACE_ALLOCATOR("");
     if(_type==-1)
     {
-        switch(alpha_blt_dst_type)
+        if(alpha_blt_dst_type == MSP_YUY2)
         {
-        case MSP_YUY2:
             _type = MSP_XY_AUYV;
-            break;
-        case MSP_AYUV:
-            _type = MSP_AYUV;
-            break;
-        case MSP_IYUV:
-        case MSP_YV12:
-        case MSP_P010:
-        case MSP_P016:
-        case MSP_NV12:
-        case MSP_NV21:
+        }
+        else if(IsAyuvPlanarTarget(alpha_blt_dst_type))
+        {
             _type = MSP_AYUV_PLANAR;
-            break;
-        default:
+        }
+        else if(IsPackedAyuvTarget(alpha_blt_dst_type))
+        {
+            _type = MSP_AYUV;
+        }
+        else
+        {
             _type = MSP_RGBA;
-            break;
         }
     }
     _capacity = 0;
@@ -198,14 +194,9 @@ STDMETHODIMP_(bool) CPooledSubPicAllocator::IsSpdColorTypeSupported( int type )
         ||
         (type==MSP_XY_AUYV &&  _alpha_blt_dst_type == MSP_YUY2)
         ||
-        (type==MSP_AYUV &&  _alpha_blt_dst_type == MSP_AYUV)
+        (type==MSP_AYUV && IsPackedAyuvTarget(_alpha_blt_dst_type))
         ||
-        (type==MSP_AYUV_PLANAR && (_alpha_blt_dst_type == MSP_IYUV ||
-                            _alpha_blt_dst_type == MSP_YV12 ||
-                            _alpha_blt_dst_type == MSP_P010 ||
-                            _alpha_blt_dst_type == MSP_P016 ||
-                            _alpha_blt_dst_type == MSP_NV12 ||
-                            _alpha_blt_dst_type == MSP_NV21)) )
+        (type==MSP_AYUV_PLANAR && IsAyuvPlanarTarget(_alpha_blt_dst_type)) )
     {
         return true;
     }

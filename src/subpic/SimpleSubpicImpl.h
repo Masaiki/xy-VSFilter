@@ -14,6 +14,7 @@ public:
     STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
 
     STDMETHODIMP AlphaBlt(SubPicDesc* target);
+    HRESULT GetConversionResult() const { return m_conversion_result; }
 private:
     struct Bitmap
     {
