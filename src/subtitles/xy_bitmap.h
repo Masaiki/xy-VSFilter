@@ -54,11 +54,27 @@ struct XyRenderSettings
     bool tv_level = false;
 };
 
+class XyColorTransform
+{
+public:
+    XyColorTransform() = default;
+    XyColorTransform(XyColorSpace space, const XyRenderSettings& settings);
+    DWORD TransColor(DWORD argb) const;
+    size_t Hash() const;
+    bool operator==(const XyColorTransform& rhs) const { return mode == rhs.mode && toYuv == rhs.toYuv; }
+
+private:
+    enum class Mode { Identity, Tv, CompactPc, CompactTv, Yuv };
+    Mode mode = Mode::Identity;
+    ColorConvTable::RgbToYuv toYuv = nullptr;
+};
+
 struct XySubRenderFrameConfig
 {
-    XySubRenderFrameConfig() = default;
+    XySubRenderFrameConfig()
+        : output_rect(0, 0, 0, 0), clip_rect(0, 0, 0, 0) {}
     XySubRenderFrameConfig(XyColorSpace space, const RECT& output, const RECT& clip, const XyRenderSettings& settings = {});
-    DWORD TransColor(DWORD argb) const;
+    DWORD TransColor(DWORD argb) const { return color.TransColor(argb); }
     // The legacy renderer draws inverted alpha, even for a normal-alpha consumer.
     XyColorSpace InvertedSpace() const { return xy_color_space == XY_CS_ARGB_F ? XY_CS_ARGB : xy_color_space; }
     CRect ToLocal(const CRect& rect) const { return rect - output_rect.TopLeft(); }
@@ -67,16 +83,13 @@ struct XySubRenderFrameConfig
     CRect clip_rect;
     XyColorSpace xy_color_space = XY_CS_ARGB;
     SubpixelPositionControler subpixel;
-    bool vsfilter_compact_rgb_correction = false;
-    bool rgb_output_tv_level = false;
-    ColorConvTable::RgbToYuv rgb_to_yuv = nullptr;
+    XyColorTransform color;
 
     bool operator==(const XySubRenderFrameConfig& other) const
     {
         return output_rect == other.output_rect && clip_rect == other.clip_rect &&
             xy_color_space == other.xy_color_space && subpixel.GetSubpixelLevel() == other.subpixel.GetSubpixelLevel() &&
-            rgb_to_yuv == other.rgb_to_yuv && rgb_output_tv_level == other.rgb_output_tv_level &&
-            vsfilter_compact_rgb_correction == other.vsfilter_compact_rgb_correction;
+            color == other.color;
     }
 };
 

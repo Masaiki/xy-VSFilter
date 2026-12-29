@@ -107,28 +107,29 @@ struct ModJitterState
     CPoint GetOffset(REFERENCE_TIME rt) const;
 };
 
-struct ModStyleState
+struct ModTransformState
 {
-    uint32_t feature_mask;
-    size_t path_hash;
-
-    double vertical_spacing;
-    double z;
-    double random_x;
-    double random_y;
-    double random_z;
-    int random_seed;
-    double font_orientation;
+    uint32_t feature_mask = MOD_FEATURE_NONE;
+    size_t path_hash = 0;
+    double z = 0;
+    double random_x = 0, random_y = 0, random_z = 0;
+    int random_seed = 0;
+    double font_orientation = 0;
     std::array<double, 3> distort_x = {1, 1, 0};
     std::array<double, 3> distort_y = {0, 1, 1};
+
+    uint32_t PathFeatures() const;
+    bool SamePath(const ModTransformState& rhs) const;
+    void RecomputePathHash();
+};
+
+struct ModStyleState : ModTransformState
+{
+    double vertical_spacing = 0;
     ModJitterState jitter;
     ModPaintLayerState paint[4];
 
-    ModStyleState();
     bool operator==(const ModStyleState& rhs) const;
-    uint32_t PathFeatures() const;
-    bool SamePath(const ModStyleState& rhs) const;
-    void RecomputePathHash();
 };
 
 typedef std::shared_ptr<ModStyleState> SharedPtrModStyleState;
@@ -162,7 +163,7 @@ private:
         bool operator==(const Layer& rhs) const;
     };
 
-    XySubRenderFrameConfig m_config;
+    XyColorTransform m_color;
     Layer m_layers[2];
     int m_layer_count;
     size_t m_hash;
@@ -179,29 +180,12 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
     int first_layer, int second_layer, const DWORD* solid_colors, int fade_alpha,
     const XySubRenderFrameConfig& config);
 
-enum ModEffectFeature : uint32_t
-{
-    MOD_EFFECT_NONE        = 0,
-    MOD_EFFECT_MOVING_ORG  = 1u << 0,
-    MOD_EFFECT_MOVING_CLIP = 1u << 1,
-};
-
 // Keep coordinates and radii in script units until the final sample.
 struct ModPoint
 {
     double x, y;
 
     bool operator==(const ModPoint& other) const { return x == other.x && y == other.y; }
-};
-
-struct ModEffectState
-{
-    uint32_t feature_mask = MOD_EFFECT_NONE;
-    ModPoint org_points[2] = {};
-    int org_t[2] = { -1, -1 };
-
-    ModPoint clip_points[2] = {};
-    int clip_t[2] = { -1, -1 };
 };
 
 class ModRandomGenerator

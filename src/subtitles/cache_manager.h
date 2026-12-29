@@ -7,6 +7,7 @@
 
 #include "RTS.h"
 #include <memory>
+#include <array>
 #include "mru_cache.h"
 #include "flyweight_base_types.h"
 
@@ -71,8 +72,8 @@ public:
         }
         const CText* text = dynamic_cast<const CText*>(&word);
         m_text_renderer_mode = text ? text->m_text_renderer_mode : TEXT_RENDERER_LEGACY_GDI;
-        if (word.m_mod_style && word.m_mod_style->PathFeatures())
-            m_mod_geometry = word.m_mod_style;
+        m_font_orientation = text ? text->FontOrientation() : 0.0;
+        m_hash_value = 0;
         m_str_id = word.m_str.GetId();
     }
     PathDataCacheKey(const PathDataCacheKey& key)
@@ -81,7 +82,7 @@ public:
         ,m_scaley(key.m_scaley)
         ,m_style(key.m_style)
         ,m_text_renderer_mode(key.m_text_renderer_mode)
-        ,m_mod_geometry(key.m_mod_geometry)
+        ,m_font_orientation(key.m_font_orientation)
         ,m_hash_value(key.m_hash_value){}
     bool operator==(const PathDataCacheKey& key)const
     {
@@ -89,8 +90,7 @@ public:
             && fabs(m_scalex-key.m_scalex)<0.000001
             && fabs(m_scaley-key.m_scaley)<0.000001
             && m_text_renderer_mode==key.m_text_renderer_mode
-            && (m_mod_geometry == key.m_mod_geometry ||
-                (m_mod_geometry && key.m_mod_geometry && m_mod_geometry->SamePath(*key.m_mod_geometry)))
+            && m_font_orientation == key.m_font_orientation
             && ( m_style==key.m_style || CompareSTSStyle(m_style, key.m_style) );
     }
     bool operator==(const CWord& key)const
@@ -112,16 +112,20 @@ protected:
     XyFwStringW::IdType m_str_id;
     FwSTSStyle m_style;
     TextRendererMode m_text_renderer_mode;
-    SharedPtrConstModStyleState m_mod_geometry;
+    double m_font_orientation;
 };
 
 class ScanLineData2CacheKey: public PathDataCacheKey
 {
 public:
     ScanLineData2CacheKey(const CWord& word, const POINT& org)
-        : PathDataCacheKey(word), m_org(org),
+        : PathDataCacheKey(word), m_hash_value(0), m_org(org),
           m_target_scale_x(word.m_target_scale_x), m_target_scale_y(word.m_target_scale_y),
-          m_snap_clip(word.m_round_to_whole_pixel_after_scale_to_target) {}
+          m_snap_clip(word.m_round_to_whole_pixel_after_scale_to_target)
+    {
+        if (word.m_mod_style && word.m_mod_style->PathFeatures())
+            m_mod_geometry = *word.m_mod_style;
+    }
 
     bool operator==(const ScanLineData2CacheKey& key)const;
 
@@ -135,13 +139,14 @@ public:
     POINT m_org;
     double m_target_scale_x, m_target_scale_y;
     bool m_snap_clip;
+    ModTransformState m_mod_geometry;
 };
 
 class OverlayNoBlurKey: public ScanLineData2CacheKey
 {
 public:
-    OverlayNoBlurKey(const CWord& word, const POINT& p, const POINT& org):ScanLineData2CacheKey(word,org),m_p(p) {}
-    OverlayNoBlurKey(const OverlayNoBlurKey& key):ScanLineData2CacheKey(key),m_p(key.m_p),m_hash_value(key.m_hash_value) {}
+    OverlayNoBlurKey(const CWord& word, const POINT& p, const POINT& org):ScanLineData2CacheKey(word,org),m_hash_value(0),m_p(p) {}
+    OverlayNoBlurKey(const OverlayNoBlurKey& key):ScanLineData2CacheKey(key),m_hash_value(key.m_hash_value),m_p(key.m_p) {}
 
     bool operator==(const OverlayNoBlurKey& key)const;
 
@@ -158,7 +163,7 @@ public:
 class OverlayKey: public OverlayNoBlurKey
 {
 public:
-    OverlayKey(const CWord& word, const POINT& p, const POINT& org):OverlayNoBlurKey(word, p, org) {}
+    OverlayKey(const CWord& word, const POINT& p, const POINT& org):OverlayNoBlurKey(word, p, org),m_hash_value(0) {}
     OverlayKey(const OverlayKey& key):OverlayNoBlurKey(key), m_hash_value(key.m_hash_value) {}
 
     bool operator==(const OverlayKey& key)const;
@@ -176,7 +181,7 @@ class ScanLineDataCacheKey
 {
 public:
     explicit ScanLineDataCacheKey(const SharedPtrConstPathData& path_data)
-        : m_path_data(path_data) {}
+        : m_hash_value(0), m_path_data(path_data) {}
     bool operator==(const ScanLineDataCacheKey& key)const;
 
     ULONG UpdateHashValue();
@@ -193,7 +198,7 @@ class OverlayNoOffsetKey:public ScanLineDataCacheKey
 {
 public:
     OverlayNoOffsetKey(const SharedPtrConstPathData& path_data, int xsub, int ysub, int border_x, int border_y)
-        : ScanLineDataCacheKey(path_data)
+        : ScanLineDataCacheKey(path_data), m_hash_value(0)
         , m_border( border_x+(border_y<<16) )
         , m_rasterize_sub( xsub+(ysub<<16) ) {}
     bool operator==(const OverlayNoOffsetKey& key)const;
@@ -215,7 +220,7 @@ class ClipperAlphaMaskCacheKey
 public:
     ClipperAlphaMaskCacheKey(const SharedPtrCClipper& clipper,
         const CPoint& offset = CPoint(0, 0))
-        : m_clipper(clipper), m_offset(offset) {}
+        : m_hash_value(0), m_clipper(clipper), m_offset(offset) {}
     bool operator==(const ClipperAlphaMaskCacheKey& key)const;
 
     ULONG UpdateHashValue();
@@ -261,6 +266,7 @@ private:
 class GroupedDrawItemsHashKey
 {
 public:
+    GroupedDrawItemsHashKey();
     bool operator==(const GroupedDrawItemsHashKey& key) const;
 
     ULONG UpdateHashValue();

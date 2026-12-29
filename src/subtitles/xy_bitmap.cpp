@@ -365,34 +365,43 @@ STDMETHODIMP XySubRenderFrame::GetBitmapExtra( int index, LPVOID extra_info )
 XySubRenderFrameConfig::XySubRenderFrameConfig(XyColorSpace space, const RECT& output,
     const RECT& clip, const XyRenderSettings& settings)
     : output_rect(output), clip_rect(clip), xy_color_space(space)
-    , subpixel(settings.subpixel)
-    , vsfilter_compact_rgb_correction(settings.compact_correction), rgb_output_tv_level(settings.tv_level)
+    , subpixel(settings.subpixel), color(space, settings)
 {
-    if (space != XY_CS_ARGB && space != XY_CS_ARGB_F)
-        rgb_to_yuv = ColorConvTable::GetRgbToYuv(settings.matrix, settings.range, space == XY_CS_AUYV);
 }
 
-DWORD XySubRenderFrameConfig::TransColor(DWORD argb) const
+XyColorTransform::XyColorTransform(XyColorSpace space, const XyRenderSettings& settings)
 {
-    switch(xy_color_space)
-    {
+    switch (space) {
     case XY_CS_AYUV_PLANAR:
     case XY_CS_AYUV:
     case XY_CS_AUYV:
-        return (argb & 0xff000000) | rgb_to_yuv((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+        mode = Mode::Yuv;
+        toYuv = ColorConvTable::GetRgbToYuv(settings.matrix, settings.range, space == XY_CS_AUYV);
+        break;
     case XY_CS_ARGB:
     case XY_CS_ARGB_F:
-        if (vsfilter_compact_rgb_correction) {
-            return ColorConvTable::VSFilterCompactCorretion(argb, rgb_output_tv_level);
-        }
-        else if (!rgb_output_tv_level)
-        {
-            return argb;
-        }
-        else
-        {
-            return ColorConvTable::RGB_PC_TO_TV(argb);
-        }
+        if (settings.compact_correction) mode = settings.tv_level ? Mode::CompactTv : Mode::CompactPc;
+        else if (settings.tv_level) mode = Mode::Tv;
+        break;
     }
-    return argb;
+}
+
+size_t XyColorTransform::Hash() const
+{
+    return std::hash<ColorConvTable::RgbToYuv>{}(toYuv) ^ static_cast<size_t>(mode);
+}
+
+DWORD XyColorTransform::TransColor(DWORD argb) const
+{
+    switch (mode) {
+    case Mode::Yuv:
+        return (argb & 0xff000000) | toYuv((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+    case Mode::Tv:
+        return ColorConvTable::RGB_PC_TO_TV(argb);
+    case Mode::CompactPc:
+    case Mode::CompactTv:
+        return ColorConvTable::VSFilterCompactCorretion(argb, mode == Mode::CompactTv);
+    default:
+        return argb;
+    }
 }

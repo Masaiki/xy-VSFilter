@@ -139,8 +139,7 @@ ULONG PathDataCacheKey::UpdateHashValue()
     m_hash_value += (m_hash_value<<5);
     m_hash_value += m_text_renderer_mode;
     m_hash_value += (m_hash_value<<5);
-    const uint64_t mod_hash = m_mod_geometry ? m_mod_geometry->path_hash : 0;
-    m_hash_value += static_cast<ULONG>(mod_hash ^ (mod_hash >> 32));
+    m_hash_value += hash_value(m_font_orientation);
     m_hash_value += (m_hash_value<<5);
     m_hash_value += style.charSet;
     m_hash_value += (m_hash_value<<5);
@@ -181,6 +180,7 @@ bool ScanLineData2CacheKey::operator==( const ScanLineData2CacheKey& key ) const
         && m_style.get().fontAngleZ == key.m_style.get().fontAngleZ
         && m_style.get().fontShiftX == key.m_style.get().fontShiftX
         && m_style.get().fontShiftY == key.m_style.get().fontShiftY
+        && m_mod_geometry.SamePath(key.m_mod_geometry)
         && (m_org.x==key.m_org.x) && (m_org.y==key.m_org.y) 
         && PathDataCacheKey::operator==(key); //NOTE: static_cast will call copy constructer to construct a tmp obj
 }
@@ -201,6 +201,9 @@ ULONG ScanLineData2CacheKey::UpdateHashValue()
     m_hash_value += m_org.y;
     m_hash_value += (m_hash_value<<5);
     m_hash_value += style.borderStyle;
+    m_hash_value += (m_hash_value<<5);
+    const uint64_t mod_hash = m_mod_geometry.path_hash;
+    m_hash_value += static_cast<ULONG>(mod_hash ^ (mod_hash >> 32));
     m_hash_value += (m_hash_value<<5);
     for (double field : {style.outlineWidthX, style.outlineWidthY, style.fontScaleX, style.fontScaleY,
                          style.fontAngleX, style.fontAngleY, style.fontAngleZ, style.fontShiftX, style.fontShiftY}) {
@@ -378,7 +381,8 @@ ULONG DrawItemHashKey::UpdateHashValue()
 }
 
 DrawItemHashKey::DrawItemHashKey( const DrawItem& draw_item)
-    : m_overlay_key( draw_item.overlay_paint_machine->GetHashKey() )
+    : m_hash_value(0)
+    , m_overlay_key( draw_item.overlay_paint_machine->GetHashKey() )
     , m_clipper_key( draw_item.clipper->GetHashKey() )
     , m_clip_rect(draw_item.clip_rect)
     , m_xsub(draw_item.xsub)
@@ -413,6 +417,14 @@ bool DrawItemHashKey::operator==( const DrawItemHashKey& key ) const
 //////////////////////////////////////////////////////////////////////////////////////////////
 
 // GroupedDrawItemsHashKey
+
+GroupedDrawItemsHashKey::GroupedDrawItemsHashKey()
+    : m_hash_value(0)
+    , m_clip_rect(0, 0, 0, 0)
+    , m_color_space(XY_CS_ARGB)
+    , m_subpixel_level(0)
+{
+}
 
 ULONG GroupedDrawItemsHashKey::UpdateHashValue()
 {

@@ -211,7 +211,6 @@ public:
 enum eftype
 {
     EF_NONE = -1,
-    EF_ORG = 0,     // {\org(x=param[0], y=param[1])}
     EF_FADE,        // {\fade(a1=param[0], a2=param[1], a3=param[2], t1=t[0], t2=t[1], t3=t[2], t4=t[3])} or {\fad(t1=t[1], t2=t[2])
     EF_BANNER,      // Banner;delay=param[0][;lefttoright=param[1];fadeawaywidth=param[2]]
     EF_SCROLL,      // Scroll up/down=param[3];top=param[0];bottom=param[1];delay=param[2][;fadeawayheight=param[4]]
@@ -219,6 +218,13 @@ enum eftype
 };
 
 // Keep all coordinates in script units until the sample is taken.
+struct LinearMotion
+{
+    ModPoint points[2] = {};
+    int times[2] = {-1, -1};
+    bool IsFixed() const { return points[0] == points[1]; }
+};
+
 struct SubtitleMotion
 {
     enum Type { Linear, Quadratic, Cubic, Radial } type = Linear;
@@ -316,21 +322,17 @@ public:
     std::unique_ptr<PolygonAnimation> m_polygonAnimation;
     // Relative to the event start. A transform may be dormant for most of an event.
     int                      m_transformUntil = INT_MAX;
-    bool                     m_hasJitter = false;
     bool                     m_karaoke = false;
     bool                     m_dynamicLayout = false;  // Layout needs time-dependent parsing.
     bool                     m_animatedOutput = false; // Output can change even with a cached layout.
     int                      m_relativeTo;
     Effect*                  m_effects[EF_NUMBEROFEFFECTS];
     std::unique_ptr<SubtitleMotion> m_motion;
-    std::unique_ptr<ModEffectState> m_mod_effects;
+    std::unique_ptr<LinearMotion> m_origin, m_clipMotion;
 
     bool HasMovement() const { return m_motion != nullptr; }
 
-    bool HasOrigin() const
-    {
-        return m_effects[EF_ORG] || (m_mod_effects && (m_mod_effects->feature_mask & MOD_EFFECT_MOVING_ORG));
-    }
+    bool HasOrigin() const { return m_origin != nullptr; }
 
     CAtlList<SharedPtrCWord> m_words;
     SharedPtrCClipper        m_pClipper;
@@ -390,6 +392,35 @@ public:
 
     void AdvanceToSegment(int segment, const CAtlArray<int>& sa);
     CRect AllocRect(CSubtitle* s, int segment, int entry, int layer, int collisions);
+};
+
+// Animation sampling state for one transform nesting level. An authored end
+// of 0 falls back to the event duration.
+struct AssAnimation
+{
+    int time = 0;
+    int delay = 0;
+    int start = 0, end = 0;
+    double accel = 1;
+
+    AssAnimation() = default;
+    AssAnimation(int timeMs, int delayMs) : time(timeMs), delay(delayMs) {}
+
+    int AnimationEnd() const { return end ? end : delay; }
+    double CalcAnimation(double dst, double src, bool fAnimate) const;
+    COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate) const;
+};
+
+// Parsing state that persists across tags within one event.
+struct AssParseContext
+{
+    int ktype = 0, kstart = 0;
+    REFERENCE_TIME kEndTicks = 0;
+    bool pendingSyllable = false;
+    int nPolygon = 0;
+    double polygonBaselineOffset = 0;
+
+    int KaraokeEndMs() const { return static_cast<int>(kEndTicks / 10000); }
 };
 
 [uuid("537DCACA-2812-4a4f-B2C6-1A34C17ADEB0")]
@@ -514,16 +545,6 @@ private:
 
     CSize                    m_size;
 
-    // temp variables, used when parsing the script
-    int                      m_time, m_delay;
-    int                      m_animStart, m_animEnd;
-    double                   m_animAccel;
-    int                      m_ktype, m_kstart;
-    REFERENCE_TIME           m_kEndTicks;
-    bool                     m_pendingSyllable;
-    int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
-    int                      m_nPolygon;
-    double                   m_polygonBaselineOffset;
     std::array<SharedPtrCPolygon, 4> m_recentPolygons;
     std::shared_ptr<AssTagList> m_drawingTags;
     struct AnimatedEntry {
@@ -568,20 +589,20 @@ private:
     static void InitCmdMap();
 
     void ParseEffect (CSubtitle* sub, const CString& str);
-    void ParseString (CSubtitle* sub, CStringW str, const FwSTSStyle& style, const SharedPtrConstModStyleState& mod_style);
-    void ParsePolygon(CSubtitle* sub, const CStringW& str, const FwSTSStyle& style, const SharedPtrConstModStyleState& mod_style);
+    void ParseString (CSubtitle* sub, AssParseContext& ctx, CStringW str, const FwSTSStyle& style,
+        const SharedPtrConstModStyleState& mod_style);
+    void ParsePolygon(CSubtitle* sub, AssParseContext& ctx, const CStringW& str, const FwSTSStyle& style,
+        const SharedPtrConstModStyleState& mod_style);
 
     bool ParseSSATag(AssTagList *assTags, const CStringW& str);
-    bool ParseSSATag(CSubtitle* sub, const AssTagList& assTags, STSStyle& style, const STSStyle& org,
+    bool ParseSSATag(CSubtitle* sub, AssParseContext& ctx, const AssAnimation& anim,
+        const AssTagList& assTags, STSStyle& style, const STSStyle& org,
         SharedPtrModStyleState& mod_style, bool fAnimate = false);
     SharedPtrConstAssTagList GetAssTags(const CStringW& str);
 
-    bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, const STSStyle& org,
+    bool ParseHtmlTag(CSubtitle* sub, AssParseContext& ctx, CStringW str, STSStyle& style, const STSStyle& org,
                       std::vector<STSStyle>& fontStack);
 
-    int AnimationEnd() const { return m_animEnd ? m_animEnd : m_delay; }
-    double CalcAnimation(double dst, double src, bool fAnimate);
-    COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
     bool IsVsFilterModMode() const;
     void NormalizeStyleSpacing(STSStyle& style) const;
 
@@ -590,7 +611,8 @@ private:
         CSubtitle* subtitle = nullptr;
         std::unique_ptr<CSubtitle> temporary;
     };
-    SubtitleLookup GetSubtitle(int entry, bool preparing = false);
+    SubtitleLookup GetSubtitle(int entry, AssParseContext& ctx, const AssAnimation& anim,
+        bool preparing = false);
 
     void ShrinkCache();
     void Deinit(bool clear_ass_tag_cache, bool reset_geometry);

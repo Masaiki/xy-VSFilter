@@ -519,19 +519,6 @@ CPoint ModJitterState::GetOffset(REFERENCE_TIME rt) const
     return CPoint(x, y);
 }
 
-ModStyleState::ModStyleState()
-    : feature_mask(MOD_FEATURE_NONE)
-    , path_hash(0)
-    , vertical_spacing(0)
-    , z(0)
-    , random_x(0)
-    , random_y(0)
-    , random_z(0)
-    , random_seed(0)
-    , font_orientation(0)
-{
-}
-
 bool ModStyleState::operator==(const ModStyleState& rhs) const
 {
     return feature_mask == rhs.feature_mask
@@ -544,13 +531,13 @@ bool ModStyleState::operator==(const ModStyleState& rhs) const
         && paint[3] == rhs.paint[3];
 }
 
-uint32_t ModStyleState::PathFeatures() const
+uint32_t ModTransformState::PathFeatures() const
 {
     return feature_mask & (MOD_FEATURE_Z | MOD_FEATURE_RANDOM |
                            MOD_FEATURE_SYMBOL_ROTATION | MOD_FEATURE_DISTORT);
 }
 
-bool ModStyleState::SamePath(const ModStyleState& rhs) const
+bool ModTransformState::SamePath(const ModTransformState& rhs) const
 {
     return PathFeatures() == rhs.PathFeatures()
         && z == rhs.z
@@ -563,7 +550,7 @@ bool ModStyleState::SamePath(const ModStyleState& rhs) const
         && distort_y == rhs.distort_y;
 }
 
-void ModStyleState::RecomputePathHash()
+void ModTransformState::RecomputePathHash()
 {
     size_t path_value = static_cast<size_t>(1469598103934665603ull);
     HashValue(path_value, PathFeatures());
@@ -680,7 +667,7 @@ bool ModPaintSource::operator==(const ModPaintSource& rhs) const
     if (this == &rhs) {
         return true;
     }
-    if (m_hash != rhs.m_hash || m_layer_count != rhs.m_layer_count || !(m_config == rhs.m_config)) {
+    if (m_hash != rhs.m_hash || m_layer_count != rhs.m_layer_count || !(m_color == rhs.m_color)) {
         return false;
     }
     for (int i = 0; i < m_layer_count; ++i) {
@@ -760,7 +747,7 @@ DWORD ModPaintSource::GetColor(int layer, int x, int y_from_bottom, int width, i
             | (static_cast<DWORD>(rgba[0]) << 16)
             | (static_cast<DWORD>(rgba[1]) << 8)
             | rgba[2];
-        return m_config.TransColor(argb);
+        return m_color.TransColor(argb);
     }
 
     return paint.solid_color;
@@ -791,9 +778,11 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
     }
 
     std::shared_ptr<ModPaintSource> result(DEBUG_NEW ModPaintSource());
-    result->m_config = config;
+    result->m_color = config.color;
     const int source_layers[2] = {first_layer, second_layer};
     result->m_layer_count = second_layer >= 0 ? 2 : 1;
+    HashValue(result->m_hash, result->m_layer_count);
+    HashValue(result->m_hash, result->m_color.Hash());
     for (int source_index = 0; source_index < result->m_layer_count; ++source_index) {
         const int style_index = source_layers[source_index];
         ModPaintSource::Layer& output = result->m_layers[source_index];
@@ -827,6 +816,8 @@ SharedPtrConstModPaintSource CreateModPaintSource(const ModStyleState& state,
         HashValue(result->m_hash, output.image_y_offset);
         if (output.image) {
             HashValue(result->m_hash, output.image->GetHash());
+            HashValue(result->m_hash, output.image->GetWidth());
+            HashValue(result->m_hash, output.image->GetHeight());
             HashString(result->m_hash, output.image->GetResourceId());
         }
     }
