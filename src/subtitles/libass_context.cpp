@@ -11,24 +11,20 @@ static void LibassMessageCallback(int level, const char* format, va_list args, v
     // libass recommends level 5 for application logs; per-frame debug is omitted.
     if (level > 5) return;
 
-    char message[LibassLog::MessageCapacity];
-    const int length = vsnprintf(message, sizeof(message), format, args);
-    if (length >= static_cast<int>(sizeof(message))) {
-        const char suffix[] = "... [truncated]";
-        memcpy(message + sizeof(message) - sizeof(suffix), suffix, sizeof(suffix));
-    }
-    if (length < 0) strcpy_s(message, "Unable to format libass message");
-
-    // Preserve libass's default stderr output for info and higher severities.
-    if (level <= 4) fprintf(stderr, "[ass] %s\n", message);
-
     SYSTEMTIME time;
     GetLocalTime(&time);
     const char* levels[] = { "FATAL", "ERROR", "WARN", "INFO", "INFO", "INFO" };
-    char entry[LibassLog::MessageCapacity + 64];
-    sprintf_s(entry, "[%02u:%02u:%02u.%03u] [%s] %s",
+    char entry[LibassLog::MessageCapacity];
+    const int prefix = sprintf_s(entry, "[%02u:%02u:%02u.%03u] [%s] ",
         time.wHour, time.wMinute, time.wSecond, time.wMilliseconds,
-        level >= 0 ? levels[level] : "UNKNOWN", message);
+        level >= 0 ? levels[level] : "UNKNOWN");
+    char* message = entry + prefix;
+    const size_t capacity = sizeof(entry) - prefix;
+    const int length = vsnprintf(message, capacity, format, args);
+    if (length < 0) strcpy_s(message, capacity, "Unable to format libass message");
+    else if (static_cast<size_t>(length) >= capacity) LibassLog::MarkTruncated(entry);
+
+    if (level <= 4) fprintf(stderr, "[ass] %s\n", message);
     GetLibassLog().Append(entry);
 }
 
@@ -200,6 +196,7 @@ void ASS_Context::ApplyDefaultStyle()
 void ASS_Context::ApplyRenderOptions(const LibassRenderOptions& opts)
 {
     const auto next = NormalizeLibassRenderOptions(opts);
+    if (next == m_options) return;
     const bool rebuild = next.style_overrides != m_options.style_overrides ||
         next.styles_file != m_options.styles_file ||
         next.fonts_dir != m_options.fonts_dir ||

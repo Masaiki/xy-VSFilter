@@ -217,9 +217,8 @@ namespace
         }
     };
 
-    std::vector<LibassComponent> FindOverlapComponentsSegTree(const std::vector<LibassTile> &tiles)
+    void UniteOverlapsBySweep(const std::vector<LibassTile>& tiles, TileDsu& dsu)
     {
-        TileDsu dsu(static_cast<int>(tiles.size()));
         std::vector<LONG> ys;
         ys.reserve(tiles.size() * 2);
         std::vector<int> order;
@@ -236,6 +235,8 @@ namespace
             std::sort(ys.begin(), ys.end());
             ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
             const int m = static_cast<int>(ys.size()) - 1;
+            // The tree discards intervals ending at or before the current left edge.
+            // A later tile must never move the sweep line backwards.
             std::sort(order.begin(), order.end(), [&tiles](int a, int b) {
                 return tiles[a].allocation_rect.left < tiles[b].allocation_rect.left;
             });
@@ -246,6 +247,35 @@ namespace
                 const int qr = static_cast<int>(std::lower_bound(ys.begin(), ys.end(), r.bottom) - ys.begin());
                 tree.Visit(1, 0, m, ql, qr, r.left, r.right, tile_index);
             }
+        }
+
+    }
+
+    std::vector<LibassComponent> FindOverlapComponents(const std::vector<LibassTile>& tiles)
+    {
+        // Consecutive overlaps already prove that every tile belongs to one
+        // component. Outlined glyphs and dense drawings often form a chain.
+        if (!tiles.empty() && std::adjacent_find(tiles.begin(), tiles.end(),
+                [](const LibassTile& a, const LibassTile& b) {
+                    return !RectanglesOverlap(a.allocation_rect, b.allocation_rect);
+                }) == tiles.end()) {
+            LibassComponent component{tiles.front().allocation_rect, std::vector<int>(tiles.size())};
+            for (size_t i = 0; i < tiles.size(); ++i) {
+                component.allocation_rect = BoundingRect(component.allocation_rect, tiles[i].allocation_rect);
+                component.tile_indices[i] = static_cast<int>(i);
+            }
+            std::vector<LibassComponent> result;
+            result.push_back(std::move(component));
+            return result;
+        }
+        TileDsu dsu(static_cast<int>(tiles.size()));
+        if (tiles.size() <= 16) {
+            for (size_t i = 1; i < tiles.size(); ++i)
+                for (size_t j = 0; j < i; ++j)
+                    if (RectanglesOverlap(tiles[i].allocation_rect, tiles[j].allocation_rect))
+                        dsu.Unite(static_cast<int>(i), static_cast<int>(j));
+        } else {
+            UniteOverlapsBySweep(tiles, dsu);
         }
 
         std::vector<int> root_to_component(tiles.size(), -1);
@@ -265,101 +295,6 @@ namespace
                 component.tile_indices.push_back(static_cast<int>(i));
             }
         }
-        return components;
-    }
-
-    std::vector<LibassComponent> FindOverlapComponents(const std::vector<LibassTile> &tiles)
-    {
-        // The incremental search is fastest when a frame has few components, but it compares
-        // each tile with every component so far. Give it the segment tree's O(N log N) order of
-        // work, and regroup the frame with the segment tree if it needs more.
-        size_t log2_tiles = 1;
-        while ((size_t(1) << log2_tiles) < tiles.size())
-            ++log2_tiles;
-        const size_t work_budget = 8 * tiles.size() * log2_tiles + 64;
-        size_t work = 0;
-
-        std::vector<LibassComponent> components;
-        components.reserve(tiles.size());
-        std::vector<size_t> matching_components;
-        matching_components.reserve(tiles.size());
-
-        for (size_t tile_index = 0; tile_index < tiles.size(); ++tile_index) {
-            const RECT &tile_rect = tiles[tile_index].allocation_rect;
-            matching_components.clear();
-
-            work += components.size();
-            if (work > work_budget)
-                return FindOverlapComponentsSegTree(tiles);
-            for (size_t component_index = 0;
-                 component_index < components.size();
-                 ++component_index) {
-                const LibassComponent &component = components[component_index];
-                // A component bounding box is only a broad-phase rejection test. Bounding boxes
-                // can overlap through empty space, so an actual member must confirm connectivity.
-                if (!RectanglesOverlap(component.allocation_rect, tile_rect))
-                    continue;
-
-                bool overlaps_member = false;
-                // Nearby libass tiles tend to be close in draw order, so search recent members first.
-                for (auto member = component.tile_indices.rbegin();
-                     member != component.tile_indices.rend();
-                     ++member) {
-                    ++work;
-                    if (RectanglesOverlap(tiles[*member].allocation_rect, tile_rect)) {
-                        overlaps_member = true;
-                        break;
-                    }
-                }
-                if (work > work_budget)
-                    return FindOverlapComponentsSegTree(tiles);
-
-                if (overlaps_member)
-                    matching_components.push_back(component_index);
-            }
-
-            if (matching_components.empty()) {
-                components.push_back({ tile_rect, std::vector<int>(1, static_cast<int>(tile_index)) });
-                continue;
-            }
-
-            const size_t destination_index = matching_components.front();
-            if (matching_components.size() == 1) {
-                LibassComponent &destination = components[destination_index];
-                destination.allocation_rect = BoundingRect(destination.allocation_rect, tile_rect);
-                destination.tile_indices.push_back(static_cast<int>(tile_index));
-                continue;
-            }
-
-            RECT merged_rect = BoundingRect(components[destination_index].allocation_rect, tile_rect);
-            std::vector<int> merged_indices =
-                std::move(components[destination_index].tile_indices);
-            for (size_t match_index = 1;  match_index < matching_components.size(); ++match_index) {
-                LibassComponent &source = components[matching_components[match_index]];
-                merged_rect = BoundingRect(merged_rect, source.allocation_rect);
-                work += merged_indices.size() + source.tile_indices.size();
-
-                std::vector<int> combined_indices;
-                combined_indices.reserve(merged_indices.size() + source.tile_indices.size());
-                std::merge(merged_indices.begin(), merged_indices.end(),
-                           source.tile_indices.begin(), source.tile_indices.end(),
-                           std::back_inserter(combined_indices));
-                merged_indices.swap(combined_indices);
-            }
-            // The current tile is newer than every existing component member.
-            merged_indices.push_back(static_cast<int>(tile_index));
-            components[destination_index] = { merged_rect, std::move(merged_indices) };
-
-            // The destination is the first (lowest) match, so removing later matches in reverse
-            // keeps its index stable and retains component order by first libass tile.
-            work += components.size() - matching_components[1];
-            for (size_t match_index = matching_components.size(); match_index > 1; --match_index) {
-                components.erase(components.begin() + matching_components[match_index - 1]);
-            }
-            if (work > work_budget)
-                return FindOverlapComponentsSegTree(tiles);
-        }
-
         return components;
     }
 

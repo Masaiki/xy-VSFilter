@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <vector>
 #include <atlstr.h>
 
@@ -58,10 +59,22 @@ struct LibassRenderOptions
     CStringW style_overrides;           // mpv --sub-ass-style-overrides ("[Style.]Param=Value,...")
     CStringW styles_file;               // mpv --sub-ass-styles
     CStringW fonts_dir;                 // mpv --sub-fonts-dir
+
+    bool operator==(const LibassRenderOptions& other) const
+    {
+        return hinting_mode == other.hinting_mode && font_scale == other.font_scale &&
+            line_spacing == other.line_spacing && line_position == other.line_position &&
+            shaper == other.shaper && style_override == other.style_override &&
+            scale_signs == other.scale_signs && justify == other.justify &&
+            prune_delay == other.prune_delay && glyph_cache_limit == other.glyph_cache_limit &&
+            bitmap_cache_max_size == other.bitmap_cache_max_size && use_embedded_fonts == other.use_embedded_fonts &&
+            style_overrides == other.style_overrides && styles_file == other.styles_file && fonts_dir == other.fonts_dir;
+    }
 };
 
-inline double ClampLibassDouble(double value, double min_value, double max_value)
+inline double ClampLibassDouble(double value, double min_value, double max_value, double default_value)
 {
+    if (std::isnan(value)) return default_value;
     if (value < min_value) return min_value;
     if (value > max_value) return max_value;
     return value;
@@ -69,13 +82,14 @@ inline double ClampLibassDouble(double value, double min_value, double max_value
 
 inline LibassRenderOptions NormalizeLibassRenderOptions(LibassRenderOptions options)
 {
+    const LibassRenderOptions defaults;
     options.hinting_mode = NormalizeLibassHintingMode(static_cast<int>(options.hinting_mode));
-    options.font_scale = ClampLibassDouble(options.font_scale, 0.0, 100.0);
-    options.line_spacing = ClampLibassDouble(options.line_spacing, -1000.0, 1000.0);
-    options.line_position = ClampLibassDouble(options.line_position, 0.0, 150.0);
+    options.font_scale = ClampLibassDouble(options.font_scale, 0.0, 100.0, defaults.font_scale);
+    options.line_spacing = ClampLibassDouble(options.line_spacing, -1000.0, 1000.0, defaults.line_spacing);
+    options.line_position = ClampLibassDouble(options.line_position, 0.0, 150.0, defaults.line_position);
     options.shaper = NormalizeLibassShaper(static_cast<int>(options.shaper));
     options.style_override = NormalizeLibassStyleOverride(static_cast<int>(options.style_override));
-    options.prune_delay = ClampLibassDouble(options.prune_delay, -1.0, 10000.0);
+    options.prune_delay = ClampLibassDouble(options.prune_delay, -1.0, 10000.0, defaults.prune_delay);
     if (options.glyph_cache_limit < 0) options.glyph_cache_limit = 0;
     if (options.bitmap_cache_max_size < 0) options.bitmap_cache_max_size = 0;
     return options;
