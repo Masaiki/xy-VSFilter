@@ -63,6 +63,7 @@ public:
 	virtual bool Open(LPCTSTR lpszFileName);
 	// Borrowed for the duration of the read. Uses the same decoder as Open().
 	bool OpenMemory(const char* data, size_t size);
+    const char* MemorySource(size_t& size) const { size = m_memorySize; return m_memory; }
 	virtual bool Save(LPCTSTR lpszFileName, enc e /*= DEFAULT_ENCODING*/);
 
 	void SetEncoding(enc e);

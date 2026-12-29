@@ -38,6 +38,7 @@ struct ASS_Context
     void ApplyDefaultStyle();
     void SetExtraStyleOverrides(std::vector<CStringA> extra);
     bool LoadASSFile(CString path, bool buildTrack = true);
+    bool LoadASSMemory(const char* data, size_t size, bool buildTrack);
     bool HasFileSource() const { return m_source != nullptr; }
     bool EnsureFileTrack();
     bool LoadASSTrack(const EmbeddedAssTrack& source);

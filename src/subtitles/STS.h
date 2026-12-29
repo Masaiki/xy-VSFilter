@@ -358,7 +358,6 @@ private:
     bool Open(CTextFile* f, int CharSet, CString name, bool defer_events, CString* error);
     bool CopyStyles(const CSTSStyleMap& styles, bool fAppend = false);
     bool m_legacy_events_deferred;
-    bool m_opening_from_memory;
 
 protected:
     int m_source_charset = DEFAULT_CHARSET;

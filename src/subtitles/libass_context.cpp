@@ -319,6 +319,16 @@ bool ASS_Context::LoadASSFile(CString path, bool buildTrack)
     return m_source && (!buildTrack || BuildTrack());
 }
 
+bool ASS_Context::LoadASSMemory(const char* data, size_t size, bool buildTrack)
+{
+    UnloadASS();
+    m_source.reset(new (std::nothrow) char[size]);
+    if (!m_source) return false;
+    memcpy(m_source.get(), data, size);
+    m_source_size = size;
+    return !buildTrack || BuildTrack();
+}
+
 bool ASS_Context::EnsureFileTrack()
 {
     return m_assloaded || (m_source && BuildTrack());

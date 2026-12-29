@@ -4,6 +4,9 @@
 #include "STS.h"
 #include "SubtitleTextFormats.h"
 
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <thread>
 
 namespace
@@ -11,13 +14,45 @@ namespace
     class InspectableSubtitle : public CSimpleTextSubtitle
     {
     public:
-        size_t Count() const { return m_entries.GetCount(); }
+        size_t Count()
+        {
+            EnsureLegacyEventsLoaded();
+            return m_entries.GetCount();
+        }
         const STSEntry& Entry(size_t index) const { return m_entries[index]; }
 
         bool Read(const char* text)
         {
             return Open(reinterpret_cast<BYTE*>(const_cast<char*>(text)),
                         static_cast<int>(strlen(text)), DEFAULT_CHARSET, _T("format contract"));
+        }
+    };
+
+    struct TemporarySubtitle
+    {
+        CStringW path;
+
+        TemporarySubtitle()
+        {
+            wchar_t folder[MAX_PATH], temp[MAX_PATH];
+            if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"xys", 0, temp))
+                return;
+            DeleteFileW(temp);
+            path = CStringW(temp) + L".ass";
+        }
+
+        ~TemporarySubtitle()
+        {
+            if (!path.IsEmpty()) {
+                DeleteFileW(path);
+                DeleteFileW(path + L".style");
+            }
+        }
+
+        std::string ReadBytes() const
+        {
+            std::ifstream file(path.GetString(), std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         }
     };
 
@@ -172,6 +207,20 @@ namespace
             "00:01.000 --> 00:02.000\nvalid\n\n"));
         ASSERT_EQ(1u, sub.Count());
         EXPECT_STREQ(L"valid", sub.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, WebVTTStyleRulesAreCaseInsensitiveAndParseRgbColors)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("WEBVTT\n\nSTYLE\n"
+            "/* ::CUE { color: #000000; } */\n"
+            "::CUE(.Red) { color: RGB( 0 , 128 , 255 ); }\n\n"
+            "00:01.000 --> 00:02.000\n<c.Red>color</c>\n"));
+        ASSERT_EQ(1u, sub.Count());
+        CStringW raw = sub.GetStrW(0, true);
+        raw.MakeLower();
+        EXPECT_NE(-1, raw.Find(L"ff8000"));
+        EXPECT_STREQ(L"color", sub.GetStrW(0).GetString());
     }
 
     TEST_F(SubtitleFormatContractTest, WebVTTStyleResetBetweenFiles)
@@ -435,6 +484,44 @@ namespace
         EXPECT_STREQ(L"worker", text.GetString());
     }
 
+    TEST_F(SubtitleFormatContractTest, EmbeddedFontSectionReturnsFollowingHeader)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("[Fonts]\nfontname:\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,after font\n"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"after font", sub.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssRejectsOverflowedDialogueTimes)
+    {
+        InspectableSubtitle sub;
+        EXPECT_FALSE(sub.Read("[Script Info]\nScriptType: v4.00+\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,valid\n"
+            "Dialogue: 0,99999999:00:00.00,0:00:02.00,Default,,0,0,0,,overflow\n"));
+        EXPECT_EQ(0u, sub.Count());
+    }
+
+    TEST_F(SubtitleFormatContractTest, MemoryUsfPreservesXmlEncoding)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("<?xml version=\"1.0\" encoding=\"windows-1252\"?>\n"
+            "<USFSubtitles><subtitles><subtitle start=\"00:00:01.000\" stop=\"00:00:02.000\">"
+            "<text>caf\xe9</text></subtitle></subtitles></USFSubtitles>"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"caf\u00e9", sub.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, MemoryOpenRejectsInvalidBuffers)
+    {
+        InspectableSubtitle sub;
+        EXPECT_FALSE(sub.Open(static_cast<BYTE*>(nullptr), 4, DEFAULT_CHARSET, L"invalid"));
+        EXPECT_FALSE(sub.Open(reinterpret_cast<BYTE*>(const_cast<char*>("x")), 0, DEFAULT_CHARSET, L"invalid"));
+        EXPECT_FALSE(sub.Open(reinterpret_cast<BYTE*>(const_cast<char*>("x")), -1, DEFAULT_CHARSET, L"invalid"));
+    }
+
     TEST_F(SubtitleFormatContractTest, ExistingSrtLyricsAreNotMistakenForLrc)
     {
         InspectableSubtitle sub;
@@ -456,5 +543,108 @@ namespace
         EXPECT_TRUE(sub.m_simple);
         EXPECT_FALSE(sub.m_ass_context.m_assloaded);
         EXPECT_STREQ(L"original", sub.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportKeepsSafeTrailingLiteralBraceForTextFormats)
+    {
+        for (const char* source : {
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n&#123;open\n",
+                "[00:01.00]{open\n",
+                "<tt><body><p begin='1s' end='2s'>{open</p></body></tt>"}) {
+            SCOPED_TRACE(source);
+            InspectableSubtitle sub;
+            ASSERT_TRUE(sub.Read(source));
+            TemporarySubtitle temp;
+            ASSERT_FALSE(temp.path.IsEmpty());
+            ASSERT_TRUE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+            InspectableSubtitle exported;
+            ASSERT_TRUE(exported.Open(temp.path, DEFAULT_CHARSET));
+            ASSERT_EQ(1u, exported.Count());
+            EXPECT_STREQ(L"{open", exported.GetStrW(0, true).GetString());
+            EXPECT_STREQ(L"{open", exported.GetStrW(0).GetString());
+        }
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportRejectsLiteralBracePairsBeforeTruncatingTarget)
+    {
+        for (const char* source : {
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n&#123;pair}\n",
+                "[00:01.00]{pair}\n",
+                "<tt><body><p begin='1s' end='2s'>{pair}</p></body></tt>"}) {
+            SCOPED_TRACE(source);
+            InspectableSubtitle sub;
+            ASSERT_TRUE(sub.Read(source));
+            TemporarySubtitle temp;
+            ASSERT_FALSE(temp.path.IsEmpty());
+            {
+                std::ofstream sentinel(temp.path.GetString(), std::ios::binary | std::ios::trunc);
+                sentinel << "keep";
+            }
+            EXPECT_FALSE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+            EXPECT_EQ(std::string("keep"), temp.ReadBytes());
+        }
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportProtectsLiteralAngleTags)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("[00:01.00]<b>literal</b>\n"));
+        TemporarySubtitle temp;
+        ASSERT_FALSE(temp.path.IsEmpty());
+        ASSERT_TRUE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+        InspectableSubtitle exported;
+        ASSERT_TRUE(exported.Open(temp.path, DEFAULT_CHARSET));
+        ASSERT_EQ(1u, exported.Count());
+        EXPECT_STREQ(L"<{}b>literal<{}/b>", exported.GetStrW(0, true).GetString());
+        EXPECT_STREQ(L"<b>literal</b>", exported.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportRejectsLiteralBackslashControls)
+    {
+        for (const char* source : {
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n\\N\n",
+                "[00:01.00]\\n\n",
+                "<tt><body><p begin='1s' end='2s'>\\h</p></body></tt>",
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n<b>\\</b>\n"}) {
+            SCOPED_TRACE(source);
+            InspectableSubtitle sub;
+            ASSERT_TRUE(sub.Read(source));
+            TemporarySubtitle temp;
+            ASSERT_FALSE(temp.path.IsEmpty());
+            ASSERT_FALSE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+        }
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportPreservesStyleAndLineBreakWithSafeLiterals)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("WEBVTT\n\n00:01.000 --> 00:02.000\n"
+            "<b>H&amp;\\b</b> {tail\nnext\n"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"H&\\b {tail\nnext", sub.GetStrW(0).GetString());
+        TemporarySubtitle temp;
+        ASSERT_FALSE(temp.path.IsEmpty());
+        ASSERT_TRUE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+        InspectableSubtitle exported;
+        ASSERT_TRUE(exported.Open(temp.path, DEFAULT_CHARSET));
+        ASSERT_EQ(1u, exported.Count());
+        EXPECT_STREQ(L"{\\b1}H&\\b{\\b} {tail\\Nnext", exported.GetStrW(0, true).GetString());
+        EXPECT_STREQ(L"H&\\b {tail\nnext", exported.GetStrW(0).GetString());
+    }
+
+    TEST_F(SubtitleFormatContractTest, AssExportAllowsLiteralBackslashBeforeGeneratedLineBreak)
+    {
+        InspectableSubtitle sub;
+        ASSERT_TRUE(sub.Read("WEBVTT\n\n00:01.000 --> 00:02.000\nfirst\\\nsecond\n"));
+        ASSERT_EQ(1u, sub.Count());
+        EXPECT_STREQ(L"first\\\nsecond", sub.GetStrW(0).GetString());
+        TemporarySubtitle temp;
+        ASSERT_FALSE(temp.path.IsEmpty());
+        ASSERT_TRUE(sub.SaveAs(temp.path, EXTASS, -1, CTextFile::UTF8));
+        InspectableSubtitle exported;
+        ASSERT_TRUE(exported.Open(temp.path, DEFAULT_CHARSET));
+        ASSERT_EQ(1u, exported.Count());
+        EXPECT_STREQ(L"first\\\\Nsecond", exported.GetStrW(0, true).GetString());
+        EXPECT_STREQ(L"first\\\nsecond", exported.GetStrW(0).GetString());
     }
 }

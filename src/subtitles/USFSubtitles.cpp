@@ -22,6 +22,8 @@
 #include "StdAfx.h"
 #include "usfsubtitles.h"
 #include <msxml.h>
+#include <Shlwapi.h>
+#include "TextFile.h"
 
 #define DeclareNameAndValue(pNode, name, val) \
     CComBSTR name; \
@@ -180,13 +182,23 @@ CUSFSubtitles::~CUSFSubtitles()
 {
 }
 
-bool CUSFSubtitles::Read(LPCTSTR fn)
+bool CUSFSubtitles::Read(const CTextFile& file)
 {
+    CComVariant source(file.GetFilePath().GetString());
+    size_t size;
+    if (const char* bytes = file.MemorySource(size)) {
+        if (size > UINT_MAX) return false;
+        CComPtr<IStream> stream;
+        stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes), static_cast<UINT>(size)));
+        if (!stream) return false;
+        source = static_cast<IUnknown*>(stream.p);
+    }
+
 	VARIANT_BOOL vb;
 	CComPtr<IXMLDOMDocument> pDoc;
 	if(FAILED(pDoc.CoCreateInstance(CLSID_DOMDocument))
 	|| FAILED(pDoc->put_async(VARIANT_FALSE))
-	|| FAILED(pDoc->load(CComVariant(fn), &vb)) || vb != VARIANT_TRUE)
+	|| FAILED(pDoc->load(source, &vb)) || vb != VARIANT_TRUE)
 		return(false);
 
 	styles.RemoveAll();

@@ -55,7 +55,7 @@ public:
 	CUSFSubtitles();
 	virtual ~CUSFSubtitles();
 
-	bool Read(LPCTSTR fn);
+	bool Read(const CTextFile& file);
 //	bool Write(LPCTSTR fn); // TODO
 
 	metadata_t metadata;

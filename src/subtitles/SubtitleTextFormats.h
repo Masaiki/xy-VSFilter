@@ -47,6 +47,7 @@ namespace SubtitleTextFormats
 {
     CStringW DecodeLegacyText(CStringW str, DWORD charSet);
     void RestoreLiteral(CStringW& text, SubtitleTextFormat format);
+    bool EncodeAssLiteral(CStringW& text);
     bool OpenWebVTT(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
     bool OpenLRC(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);
     bool OpenTTML(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet);

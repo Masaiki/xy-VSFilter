@@ -1514,28 +1514,39 @@ static bool LoadFont(CString& font)
     return(true);
 }
 
-static bool LoadUUEFont(CTextFile* file)
+static bool LoadUUEFont(CTextFile* file, bool load)
 {
     CString s, font;
-    while(file->ReadString(s))
+    for (;;)
     {
+        const ULONGLONG pos = file->GetPosition();
+        if (!file->ReadString(s)) break;
         FastTrim(s);
-        if(s.IsEmpty()) break;
-        if(s[0] == '[') // check for standard section headers
+        if (s.IsEmpty()) break;
+        if (s[0] == '[') // check for standard section headers
         {
-        	if(s.Find(_T("[Script Info]")) == 0) break;
-        	if(s.Find(_T("[V4+ Styles]")) == 0) break;
-        	if(s.Find(_T("[V4 Styles]")) == 0) break;
-        	if(s.Find(_T("[Events]")) == 0) break;
-        	if(s.Find(_T("[Fonts]")) == 0) break;
-        	if(s.Find(_T("[Graphics]")) == 0) break;
+            if (!s.CompareNoCase(_T("[Script Info]"))
+                    || !s.CompareNoCase(_T("[V4+ Styles]"))
+                    || !s.CompareNoCase(_T("[V4++ Styles]"))
+                    || !s.CompareNoCase(_T("[V4 Styles]"))
+                    || !s.CompareNoCase(_T("[Events]"))
+                    || !s.CompareNoCase(_T("[Fonts]"))
+                    || !s.CompareNoCase(_T("[Graphics]")))
+            {
+                file->Seek(pos, CFile::begin);
+                break;
+            }
         }
-        if(s.Find(_T("fontname:")) == 0) {LoadFont(font); font.Empty(); continue;}
-
-        font += s;
+        if (!s.Left(9).CompareNoCase(_T("fontname:")))
+        {
+            if (load) LoadFont(font);
+            font.Empty();
+            continue;
+        }
+        if (load) font += s;
     }
 
-    if(!font.IsEmpty())
+    if (load && !font.IsEmpty())
         LoadFont(font);
 
     return(true);
@@ -1564,7 +1575,7 @@ static void RegisterEmbeddedGraphic(CSimpleTextSubtitle& subtitle,
     subtitle.m_mod_image_cache.RegisterEmbedded(resource_id, decoded.data(), decoded.size());
 }
 
-static void LoadGraphics(CTextFile* file, CSimpleTextSubtitle& subtitle)
+static void LoadGraphics(CTextFile* file, CSimpleTextSubtitle& subtitle, bool load)
 {
     CStringW line, resource_id, encoded;
     for (;;) {
@@ -1585,6 +1596,7 @@ static void LoadGraphics(CTextFile* file, CSimpleTextSubtitle& subtitle)
             file->Seek(pos, CFile::begin);
             break;
         }
+        if (!load) continue;
         if (line.Left(9).CompareNoCase(L"filename:") == 0) {
             RegisterEmbeddedGraphic(subtitle, resource_id, encoded);
             resource_id = line.Mid(9).Trim();
@@ -1593,7 +1605,7 @@ static void LoadGraphics(CTextFile* file, CSimpleTextSubtitle& subtitle)
             encoded += line;
         }
     }
-    RegisterEmbeddedGraphic(subtitle, resource_id, encoded);
+    if (load) RegisterEmbeddedGraphic(subtitle, resource_id, encoded);
 }
 
 static bool IsAegisubProcess()
@@ -1613,14 +1625,31 @@ static bool IsAegisubProcess()
     return executable.Find(L"aegisub") >= 0;
 }
 
-static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet, bool skip_events, bool skip_styles)
+enum class AssParseMode
+{
+    All,
+    SkipEvents,
+    EventsOnly,
+};
+
+static int AssDialogueTime(int hours, int minutes, int seconds, int centiseconds)
+{
+    const long long milliseconds = (((static_cast<long long>(hours) * 60 + minutes) * 60 + seconds) * 1000)
+        + static_cast<long long>(centiseconds) * 10;
+    if (milliseconds < INT_MIN || milliseconds > INT_MAX) throw 1;
+    return static_cast<int>(milliseconds);
+}
+
+static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet, AssParseMode mode)
 {
     bool fRet = false;
 
     int version = 3, sver = 3;
 
-    ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT601;
-    ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
+    if (mode != AssParseMode::EventsOnly) {
+        ret.m_eYCbCrMatrix = CSimpleTextSubtitle::YCbCrMatrix_BT601;
+        ret.m_eYCbCrRange = CSimpleTextSubtitle::YCbCrRange_TV;
+    }
 
     CStringW buff;
     while (file->ReadString(buff))
@@ -1633,9 +1662,12 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
 //      catch(...) {continue;}
 
         entry.MakeLower();
+        if (mode == AssParseMode::EventsOnly && entry != L"dialogue" && entry != L"scripttype"
+                && entry != L"[events]" && entry != L"fontname" && entry != L"[graphics]") continue;
 
         if(entry == L"dialogue")
         {
+            if (mode == AssParseMode::SkipEvents) continue;
             try
             {
                 CStringW::PXSTR __buff = buff.GetBuffer();
@@ -1668,8 +1700,8 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
 
                 ret.AddSTSEntryOnly(__buff,
                     file->IsUnicode(),
-                    (((hh1*60 + mm1)*60) + ss1)*1000 + ms1_div10*10,
-                    (((hh2*60 + mm2)*60) + ss2)*1000 + ms2_div10*10,
+                    AssDialogueTime(hh1, mm1, ss1, ms1_div10),
+                    AssDialogueTime(hh2, mm2, ss2, ms2_div10),
                     Style, Actor, Effect,
                     marginRect,
                     layer);
@@ -1683,7 +1715,6 @@ static bool OpenSubStationAlphaEx(CTextFile* file, CSimpleTextSubtitle& ret, int
         }
         else if(entry == L"style")
         {
-            if (skip_styles) continue;
             STSStyle* style = DEBUG_NEW STSStyle;
             if(!style) return(false);
 
@@ -1821,15 +1852,14 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
         else if(entry == L"[events]")
         {
             fRet = true;
-            if (skip_events) break;
         }
         else if(entry == L"fontname")
         {
-            LoadUUEFont(file);
+            LoadUUEFont(file, mode != AssParseMode::EventsOnly);
         }
         else if(entry == L"[graphics]")
         {
-            LoadGraphics(file, ret);
+            LoadGraphics(file, ret, mode != AssParseMode::EventsOnly);
         }
         else if(entry == L"update details" && IsAegisubProcess())
         {
@@ -1883,13 +1913,13 @@ if(sver <= 4)   style->scrAlignment = (style->scrAlignment&4) ? ((style->scrAlig
             }
         }
     }
-//    ret.Sort();
-    return(fRet);
+// The first pass has already identified the source when only loading events.
+    return mode == AssParseMode::EventsOnly || fRet;
 }
 
 static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
 {
-    return OpenSubStationAlphaEx(file, ret, CharSet, false, false);
+    return OpenSubStationAlphaEx(file, ret, CharSet, AssParseMode::All);
 }
 
 static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
@@ -2036,7 +2066,7 @@ static bool OpenXombieSub(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
         }
         else if(entry == L"fontname")
         {
-            LoadUUEFont(file);
+            LoadUUEFont(file, true);
         }
     }
 
@@ -2053,7 +2083,7 @@ static bool OpenUSF(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet)
         if(str.Find(_T("USFSubtitles")) >= 0)
         {
             CUSFSubtitles usf;
-            if(usf.Read(file->GetFilePath()) && usf.ConvertToSTS(ret))
+            if(usf.Read(*file) && usf.ConvertToSTS(ret))
                 return(true);
 
             break;
@@ -2150,7 +2180,6 @@ static constexpr OpenFunctStruct OpenFuncts[] =
 {
     { OpenSubStationAlpha, TIME, TEXT("OpenSubStationAlpha"), SubtitleTextFormat::SubStationAlpha },
     { SubtitleTextFormats::OpenWebVTT, TIME, TEXT("OpenWebVTT"), SubtitleTextFormat::WebVTT },
-    { SubtitleTextFormats::OpenTTML, TIME, TEXT("OpenTTML"), SubtitleTextFormat::TTML },
     { OpenSubRipper, TIME, TEXT("OpenSubRipper") },
     { OpenOldSubRipper, TIME, TEXT("OpenOldSubRipper") },
     { OpenSubViewer, TIME, TEXT("OpenSubViewer") },
@@ -2161,6 +2190,7 @@ static constexpr OpenFunctStruct OpenFuncts[] =
     { OpenUSF, TIME, TEXT("OpenUSF") },
     { OpenMPL2, TIME, TEXT("OpenMPL2") },
     { OpenRealText, TIME, TEXT("OpenRealText") },
+    { SubtitleTextFormats::OpenTTML, TIME, TEXT("OpenTTML"), SubtitleTextFormat::TTML },
     { SubtitleTextFormats::OpenLRC, TIME, TEXT("OpenLRC"), SubtitleTextFormat::LRC },
 };
 
@@ -2185,7 +2215,6 @@ CSimpleTextSubtitle::CSimpleTextSubtitle()
     m_text_renderer_mode   = TEXT_RENDERER_LEGACY_GDI;
     m_vsfilter_compatibility_mode = VSFILTER_COMPATIBILITY_XY;
     m_legacy_events_deferred = false;
-    m_opening_from_memory  = false;
     m_textFormat           = SubtitleTextFormat::Unknown;
 }
 
@@ -3016,13 +3045,11 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, CString* e
     }
 
     const wchar_t *ext = PathFindExtensionW(fn);
-    const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0 || name == _T("CSRI memory subtitles"));
+    const bool is_ass_ssa = (lstrcmpi(ext, L".ass") == 0 || lstrcmpi(ext, L".ssa") == 0);
     if (is_ass_ssa)
         m_ass_context.LoadASSFile(f.GetFilePath(), m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS);
 
-    // File-backed tracks can defer the legacy parse. In-memory input loses
-    // its temporary file on return.
-    const bool defer_events = !m_opening_from_memory && is_ass_ssa &&
+    const bool defer_events = is_ass_ssa &&
         m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS && m_ass_context.HasEvents();
     const bool opened = Open(&f, CharSet, name, defer_events, error);
     if (!opened || m_textFormat != SubtitleTextFormat::SubStationAlpha)
@@ -3053,7 +3080,7 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
         XY_LOG_INFO("Open '"<<f->GetFilePath().GetString()<<"' with "<<parser.name<<" begin" );
         const bool skip_events = defer_events && parser.open == OpenSubStationAlpha;
         const bool opened = skip_events
-            ? OpenSubStationAlphaEx(f, *this, CharSet, true, false)
+            ? OpenSubStationAlphaEx(f, *this, CharSet, AssParseMode::SkipEvents)
             : parser.open(f, *this, CharSet);
         if(!opened /*|| !GetCount()*/)
         {
@@ -3084,11 +3111,24 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
         m_textFormat = parser.format;
         m_simple = m_textFormat != SubtitleTextFormat::SubStationAlpha;
 
+        const CString path = f->GetFilePath();
         CWebTextFile f2(CTextFile::UTF8);
-        if(f2.Open(f->GetFilePath() + _T(".style")))
+        const bool hasSidecar = !path.IsEmpty() && f2.Open(path + _T(".style"));
+        if (hasSidecar)
+        {
+            // A sidecar may redefine a style or append dialogue. Apply it after
+            // the main events so their style references and read order survive.
+            if (skip_events) {
+                f->Seek(pos, CFile::begin);
+                if (!OpenSubStationAlphaEx(f, *this, CharSet, AssParseMode::EventsOnly)) {
+                    m_entries.RemoveAll();
+                    XY_LOG_ERROR("Failed to read legacy subtitle events before applying sidecar");
+                }
+            }
             OpenSubStationAlpha(&f2, *this, CharSet);
+        }
 
-        if (skip_events && m_entries.GetCount() == 0)
+        if (skip_events && !hasSidecar)
         {
             m_legacy_events_deferred = true;
             OnChanged();
@@ -3111,28 +3151,15 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, bool def
 
 bool CSimpleTextSubtitle::Open(BYTE* data, int len, int CharSet, CString name)
 {
-    TCHAR path[MAX_PATH];
-    if(!GetTempPath(MAX_PATH, path)) return(false);
-
-    TCHAR fn[MAX_PATH];
-    if(!GetTempFileName(path, _T("vs"), 0, fn)) return(false);
-
-    FILE* tmp = _tfopen(fn, _T("wb"));
-    if(!tmp) return(false);
-
-    int i = 0;
-    for(; i <= (len-1024); i += 1024) fwrite(&data[i], 1024, 1, tmp);
-    if(len > i) fwrite(&data[i], len - i, 1, tmp);
-
-    fclose(tmp);
-
-    m_opening_from_memory = true;
-    bool fRet = Open(fn, CharSet, name);
-    m_opening_from_memory = false;
-
-    _tremove(fn);
-
-    return(fRet);
+    if (!data || len <= 0) return false;
+    const char* bytes = reinterpret_cast<const char*>(data);
+    CTextFile file(CTextFile::UTF8);
+    if (!file.OpenMemory(bytes, len) || !Open(&file, CharSet, name)) return false;
+    if (m_textFormat == SubtitleTextFormat::SubStationAlpha && name == _T("CSRI memory subtitles")) {
+        // Backend or style changes may rebuild libass after the caller releases its buffer.
+        m_ass_context.LoadASSMemory(bytes, len, m_render_backend == SUBTITLE_RENDER_BACKEND_LIBASS);
+    }
+    return true;
 }
 
 void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
@@ -3141,11 +3168,13 @@ void CSimpleTextSubtitle::EnsureLegacyEventsLoaded()
     // Clear the flag before parsing so a segment lookup during OnChanged cannot reload the events.
     m_legacy_events_deferred = false;
     // A later backend switch must see the exact file that libass opened.
-    size_t size;
+    size_t size = 0;
     const char* source = m_ass_context.FileSource(size);
     CTextFile f(CTextFile::UTF8);
-    if (!f.OpenMemory(source, size) || !OpenSubStationAlphaEx(&f, *this, m_source_charset, false, true)) {
-        m_entries.RemoveAll();
+    const size_t entry_count = m_entries.GetCount();
+    if (!source || !f.OpenMemory(source, size)
+            || !OpenSubStationAlphaEx(&f, *this, m_source_charset, AssParseMode::EventsOnly)) {
+        m_entries.SetCount(entry_count);
         XY_LOG_ERROR("Failed to read deferred subtitle events");
         return;
     }
@@ -3160,6 +3189,27 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
     {
         if(fn[fn.GetLength()-1] != '.') fn += _T(".");
         fn += G_EXTTYPESTR[et];
+    }
+
+    std::vector<CStringW> encodedAssTexts;
+    const bool encodeAssLiteral = (et == EXTSSA || et == EXTASS)
+        && (m_textFormat == SubtitleTextFormat::WebVTT
+            || m_textFormat == SubtitleTextFormat::TTML
+            || m_textFormat == SubtitleTextFormat::LRC);
+    if (encodeAssLiteral)
+    {
+        const bool outputUnicode = e != CTextFile::DEFAULT_ENCODING;
+        encodedAssTexts.resize(m_entries.GetCount());
+        for (int i = 0, j = m_entries.GetCount(); i < j; ++i)
+        {
+            const STSEntry& stse = m_entries.GetAt(i);
+            if (!stse.AppliesToStream(m_samiStream) || TranslateStart(i, fps) < 0) continue;
+            CStringW str = GetStrW(i, true);
+            if (!SubtitleTextFormats::EncodeAssLiteral(str))
+                return(false);
+            if (!outputUnicode) str = UnicodeSSAToMBCS(str, GetCharSet(i));
+            encodedAssTexts[i] = str;
+        }
     }
 
     CTextFile f;
@@ -3313,10 +3363,10 @@ bool CSimpleTextSubtitle::SaveAs(CString fn, exttype et, double fps, CTextFile::
         int ss2 = (t2/1000)%60;
         int ms2 = (t2)%1000;
 
-        CStringW str = f.IsUnicode()
-            ? GetStrW(i, et == EXTSSA || et == EXTASS)
-            : GetStrWA(i, et == EXTSSA || et == EXTASS);
-        if (et == EXTSSA || et == EXTASS) SubtitleTextFormats::RestoreLiteral(str, m_textFormat);
+        CStringW str;
+        if (encodeAssLiteral) str = encodedAssTexts[i];
+        else if (f.IsUnicode()) str = GetStrW(i, et == EXTSSA || et == EXTASS);
+        else str = GetStrWA(i, et == EXTSSA || et == EXTASS);
 
         CStringW str2;
 

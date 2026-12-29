@@ -157,8 +157,8 @@ bool ParseCssColor(CStringW value, std::wstring& result)
     } else {
         std::wsmatch match;
         const std::wstring input(value);
-        if (std::regex_match(input, match,
-                std::wregex(LR"(rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\))", std::regex_constants::icase))) {
+        static const std::wregex rgb(LR"(rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\))", std::regex_constants::icase);
+        if (std::regex_match(input, match, rgb)) {
             unsigned long long r = 0, g = 0, b = 0;
             if (!ParseUnsigned(match[1].str().c_str(), r) || !ParseUnsigned(match[2].str().c_str(), g)
                     || !ParseUnsigned(match[3].str().c_str(), b) || r > 255 || g > 255 || b > 255) return false;
@@ -268,6 +268,87 @@ void SubtitleTextFormats::RestoreLiteral(CStringW& text, SubtitleTextFormat form
     text.Replace(L"&lt;", L"<");
     text.Replace(L"&#92;", L"\\");
     text.Replace(L"&amp;", L"&");
+}
+
+namespace
+{
+bool StartsWith(const CStringW& text, int pos, const wchar_t* token)
+{
+    const int length = static_cast<int>(wcslen(token));
+    return pos >= 0 && pos + length <= text.GetLength()
+        && wcsncmp(text.GetString() + pos, token, length) == 0;
+}
+
+// The next output character decides whether libass or the legacy renderer
+// would consume a literal backslash as a control sequence.
+bool BackslashStartsControl(const CStringW& text, int pos)
+{
+    if (pos >= text.GetLength()) return false;
+    const WCHAR c = text[pos];
+    if (c == L'&') return StartsWith(text, pos, L"&#123;");
+    return c == L'{' || c == L'}' || c == L'N' || c == L'n' || c == L'h';
+}
+}
+
+bool SubtitleTextFormats::EncodeAssLiteral(CStringW& text)
+{
+    const int length = text.GetLength();
+    const int lastGt = text.ReverseFind(L'>');
+    CStringW output;
+    bool openLiteralBrace = false;
+    for (int i = 0; i < length;) {
+        const WCHAR c = text[i];
+        if (c == L'{') {
+            const int close = text.Find(L'}', i + 1);
+            if (close >= 0) {
+                if (openLiteralBrace) return false;
+                output.Append(text.GetString() + i, close - i + 1);
+                i = close + 1;
+                continue;
+            }
+        }
+        if (c == L'&') {
+            if (StartsWith(text, i, L"&#123;")) {
+                openLiteralBrace = true;
+                output += L'{';
+                i += 6;
+                continue;
+            }
+            if (StartsWith(text, i, L"&#92;")) {
+                if (BackslashStartsControl(text, i + 5)) return false;
+                output += L'\\';
+                i += 5;
+                continue;
+            }
+            if (StartsWith(text, i, L"&lt;")) {
+                const bool separate = lastGt > i;
+                if (separate && openLiteralBrace) return false;
+                output += L'<';
+                if (separate) output += L"{}";
+                i += 4;
+                continue;
+            }
+            if (StartsWith(text, i, L"&amp;")) {
+                output += L'&';
+                i += 5;
+                continue;
+            }
+        }
+        if (c == L'\\' && i + 1 < length
+                && (text[i + 1] == L'N' || text[i + 1] == L'n' || text[i + 1] == L'h')) {
+            output.Append(text.GetString() + i, 2);
+            i += 2;
+            continue;
+        }
+        if (c == L'\\' && BackslashStartsControl(text, i + 1)) return false;
+        if (c == L'}' && openLiteralBrace) return false;
+        if (c == L'{') openLiteralBrace = true;
+        output += c;
+        ++i;
+    }
+
+    text = output;
+    return true;
 }
 
 static const WebVTTCueStyle* FindCueStyle(const WebVTTContext& context, const std::wstring& key)
