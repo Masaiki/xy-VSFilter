@@ -39,169 +39,60 @@
 
 namespace
 {
-void PopulateTextRendererModeCombo(CComboBox& combo, int selected_mode)
+struct ModeChoice
 {
-    struct Entry
-    {
-        LPCTSTR label;
-        TextRendererMode mode;
-    };
-    const Entry entries[] = {
-        { _T("Legacy GDI (TextOutW)"), TEXT_RENDERER_LEGACY_GDI },
-        { _T("Auto fallback"), TEXT_RENDERER_AUTO_FALLBACK },
-        { _T("Uniscribe"), TEXT_RENDERER_UNISCRIBE },
-    };
+    LPCTSTR label;
+    int value;
+};
 
-    selected_mode = NormalizeTextRendererMode(selected_mode);
-    int selected_index = 0;
+const ModeChoice textRendererModeChoices[] = {
+    { _T("Legacy GDI (TextOutW)"), TEXT_RENDERER_LEGACY_GDI },
+    { _T("Auto fallback"), TEXT_RENDERER_AUTO_FALLBACK },
+    { _T("Uniscribe"), TEXT_RENDERER_UNISCRIBE },
+};
+
+const ModeChoice vsFilterCompatibilityModeChoices[] = {
+    { _T("xy-VSFilter (default)"), VSFILTER_COMPATIBILITY_XY },
+    { _T("VSFilterMod"), VSFILTER_COMPATIBILITY_MOD },
+};
+
+const ModeChoice libassHintingModeChoices[] = {
+    { _T("None (default)"), LIBASS_HINTING_NONE },
+    { _T("Light"), LIBASS_HINTING_LIGHT },
+    { _T("Normal"), LIBASS_HINTING_NORMAL },
+    { _T("Native"), LIBASS_HINTING_NATIVE },
+};
+
+const ModeChoice libassShaperChoices[] = {
+    { _T("Complex (default)"), LIBASS_SHAPER_COMPLEX },
+    { _T("Simple"), LIBASS_SHAPER_SIMPLE },
+};
+
+const ModeChoice libassStyleOverrideChoices[] = {
+    { _T("No"), LIBASS_STYLE_OVERRIDE_NO },
+    { _T("Yes"), LIBASS_STYLE_OVERRIDE_YES },
+    { _T("Scale (default)"), LIBASS_STYLE_OVERRIDE_SCALE },
+    { _T("Force"), LIBASS_STYLE_OVERRIDE_FORCE },
+};
+
+template<size_t N>
+void PopulateModeCombo(CComboBox& combo, const ModeChoice (&choices)[N], int selected)
+{
     combo.ResetContent();
-    for (const auto& entry : entries) {
-        const int index = combo.AddString(entry.label);
-        combo.SetItemData(index, entry.mode);
-        if (entry.mode == selected_mode) {
-            selected_index = index;
-        }
+    int selection = CB_ERR;
+    for (const auto& choice : choices) {
+        const int index = combo.AddString(choice.label);
+        if (index < 0) continue;
+        combo.SetItemData(index, choice.value);
+        if (selected == choice.value) selection = index;
     }
-    combo.SetCurSel(selected_index);
+    combo.SetCurSel(selection);
 }
 
-int GetTextRendererModeComboValue(const CComboBox& combo)
+int SelectedMode(const CComboBox& combo)
 {
     const int index = combo.GetCurSel();
-    return index == CB_ERR ? TEXT_RENDERER_LEGACY_GDI
-                           : NormalizeTextRendererMode(static_cast<int>(combo.GetItemData(index)));
-}
-
-void PopulateVsFilterCompatibilityModeCombo(CComboBox& combo, int selected_mode)
-{
-    struct Entry
-    {
-        LPCTSTR label;
-        VsFilterCompatibilityMode mode;
-    };
-    const Entry entries[] = {
-        { _T("xy-VSFilter (default)"), VSFILTER_COMPATIBILITY_XY },
-        { _T("VSFilterMod"), VSFILTER_COMPATIBILITY_MOD },
-    };
-
-    selected_mode = NormalizeVsFilterCompatibilityMode(selected_mode);
-    int selected_index = 0;
-    combo.ResetContent();
-    for (const auto& entry : entries) {
-        const int index = combo.AddString(entry.label);
-        combo.SetItemData(index, entry.mode);
-        if (entry.mode == selected_mode) {
-            selected_index = index;
-        }
-    }
-    combo.SetCurSel(selected_index);
-}
-
-int GetVsFilterCompatibilityModeComboValue(const CComboBox& combo)
-{
-    const int index = combo.GetCurSel();
-    return index == CB_ERR ? VSFILTER_COMPATIBILITY_XY
-                           : NormalizeVsFilterCompatibilityMode(static_cast<int>(combo.GetItemData(index)));
-}
-
-void PopulateLibassHintingModeCombo(CComboBox& combo, int selected_mode)
-{
-    struct Entry
-    {
-        LPCTSTR label;
-        LibassHintingMode mode;
-    };
-    const Entry entries[] = {
-        { _T("None (default)"), LIBASS_HINTING_NONE },
-        { _T("Light"), LIBASS_HINTING_LIGHT },
-        { _T("Normal"), LIBASS_HINTING_NORMAL },
-        { _T("Native"), LIBASS_HINTING_NATIVE },
-    };
-
-    selected_mode = NormalizeLibassHintingMode(selected_mode);
-    int selected_index = 0;
-    combo.ResetContent();
-    for (const auto& entry : entries) {
-        const int index = combo.AddString(entry.label);
-        combo.SetItemData(index, entry.mode);
-        if (entry.mode == selected_mode) {
-            selected_index = index;
-        }
-    }
-    combo.SetCurSel(selected_index);
-}
-
-int GetLibassHintingModeComboValue(const CComboBox& combo)
-{
-    const int index = combo.GetCurSel();
-    return index == CB_ERR ? LIBASS_HINTING_NONE
-                           : NormalizeLibassHintingMode(static_cast<int>(combo.GetItemData(index)));
-}
-
-void PopulateLibassShaperCombo(CComboBox& combo, int selected_mode)
-{
-    struct Entry
-    {
-        LPCTSTR label;
-        LibassShaper mode;
-    };
-    const Entry entries[] = {
-        { _T("Complex (default)"), LIBASS_SHAPER_COMPLEX },
-        { _T("Simple"), LIBASS_SHAPER_SIMPLE },
-    };
-
-    selected_mode = NormalizeLibassShaper(selected_mode);
-    int selected_index = 0;
-    combo.ResetContent();
-    for (const auto& entry : entries) {
-        const int index = combo.AddString(entry.label);
-        combo.SetItemData(index, entry.mode);
-        if (entry.mode == selected_mode) {
-            selected_index = index;
-        }
-    }
-    combo.SetCurSel(selected_index);
-}
-
-int GetLibassShaperComboValue(const CComboBox& combo)
-{
-    const int index = combo.GetCurSel();
-    return index == CB_ERR ? LIBASS_SHAPER_COMPLEX
-                           : NormalizeLibassShaper(static_cast<int>(combo.GetItemData(index)));
-}
-
-void PopulateLibassStyleOverrideCombo(CComboBox& combo, int selected_mode)
-{
-    struct Entry
-    {
-        LPCTSTR label;
-        LibassStyleOverride mode;
-    };
-    const Entry entries[] = {
-        { _T("No"), LIBASS_STYLE_OVERRIDE_NO },
-        { _T("Yes"), LIBASS_STYLE_OVERRIDE_YES },
-        { _T("Scale (default)"), LIBASS_STYLE_OVERRIDE_SCALE },
-        { _T("Force"), LIBASS_STYLE_OVERRIDE_FORCE },
-    };
-
-    selected_mode = NormalizeLibassStyleOverride(selected_mode);
-    int selected_index = 0;
-    combo.ResetContent();
-    for (const auto& entry : entries) {
-        const int index = combo.AddString(entry.label);
-        combo.SetItemData(index, entry.mode);
-        if (entry.mode == selected_mode) {
-            selected_index = index;
-        }
-    }
-    combo.SetCurSel(selected_index);
-}
-
-int GetLibassStyleOverrideComboValue(const CComboBox& combo)
-{
-    const int index = combo.GetCurSel();
-    return index == CB_ERR ? LIBASS_STYLE_OVERRIDE_SCALE
-                           : NormalizeLibassStyleOverride(static_cast<int>(combo.GetItemData(index)));
+    return index == CB_ERR ? -1 : static_cast<int>(combo.GetItemData(index));
 }
 
 }
@@ -1329,8 +1220,8 @@ void CDVSMorePPage::UpdateControlData(bool fSave)
         m_layout_size.cy = m_layout_size_y.GetPos32();
 
         m_fVSAssRendering = !!m_vsassrendering.GetCheck();
-        m_text_renderer_mode = GetTextRendererModeComboValue(m_text_renderer_mode_combo);
-        m_vsfilter_compatibility_mode = GetVsFilterCompatibilityModeComboValue(m_vsfilter_compatibility_mode_combo);
+        m_text_renderer_mode = NormalizeTextRendererMode(SelectedMode(m_text_renderer_mode_combo));
+        m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(SelectedMode(m_vsfilter_compatibility_mode_combo));
     }
     else
     {
@@ -1388,8 +1279,8 @@ void CDVSMorePPage::UpdateControlData(bool fSave)
         m_layout_size_y.SetPos32(m_layout_size.cy);
 
         m_vsassrendering.SetCheck(m_fVSAssRendering);
-        PopulateTextRendererModeCombo(m_text_renderer_mode_combo, m_text_renderer_mode);
-        PopulateVsFilterCompatibilityModeCombo(m_vsfilter_compatibility_mode_combo, m_vsfilter_compatibility_mode);
+        PopulateModeCombo(m_text_renderer_mode_combo, textRendererModeChoices, NormalizeTextRendererMode(m_text_renderer_mode));
+        PopulateModeCombo(m_vsfilter_compatibility_mode_combo, vsFilterCompatibilityModeChoices, NormalizeVsFilterCompatibilityMode(m_vsfilter_compatibility_mode));
         m_vsfilter_compatibility_mode_combo.EnableWindow(m_fVSAssRendering);
     }
 }
@@ -1459,7 +1350,7 @@ bool CDVSLibassPPage::OnMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
     switch(uMsg)
     {
     case WM_PAINT:
-        // OLE property frames can repaint an existing page when switching tabs.
+        // Switching the parent tab can repaint this page without sending it WM_SHOWWINDOW.
         if (m_libass_font_scale_edit.GetSafeHwnd()) {
             AFX_MANAGE_STATE(AfxGetStaticModuleState());
             RefreshLibassControls();
@@ -1633,9 +1524,9 @@ void CDVSLibassPPage::UpdateControlData(bool fSave)
         m_libass_styles_file_edit.GetWindowText(m_libass_styles_file);
         m_libass_fonts_dir_edit.GetWindowText(m_libass_fonts_dir);
 
-        m_libass_hinting_mode = GetLibassHintingModeComboValue(m_libass_hinting_mode_combo);
-        m_libass_shaper = GetLibassShaperComboValue(m_libass_shaper_combo);
-        m_libass_style_override = GetLibassStyleOverrideComboValue(m_libass_style_override_combo);
+        m_libass_hinting_mode = NormalizeLibassHintingMode(SelectedMode(m_libass_hinting_mode_combo));
+        m_libass_shaper = NormalizeLibassShaper(SelectedMode(m_libass_shaper_combo));
+        m_libass_style_override = NormalizeLibassStyleOverride(SelectedMode(m_libass_style_override_combo));
         m_libass_scale_signs = !!m_libass_scale_signs_check.GetCheck();
         m_libass_justify = !!m_libass_justify_check.GetCheck();
         m_libass_use_embedded_fonts = !!m_libass_use_embedded_fonts_check.GetCheck();
@@ -1661,9 +1552,9 @@ void CDVSLibassPPage::UpdateControlData(bool fSave)
         m_libass_styles_file_edit.SetWindowText(m_libass_styles_file);
         m_libass_fonts_dir_edit.SetWindowText(m_libass_fonts_dir);
 
-        PopulateLibassHintingModeCombo(m_libass_hinting_mode_combo, m_libass_hinting_mode);
-        PopulateLibassShaperCombo(m_libass_shaper_combo, m_libass_shaper);
-        PopulateLibassStyleOverrideCombo(m_libass_style_override_combo, m_libass_style_override);
+        PopulateModeCombo(m_libass_hinting_mode_combo, libassHintingModeChoices, NormalizeLibassHintingMode(m_libass_hinting_mode));
+        PopulateModeCombo(m_libass_shaper_combo, libassShaperChoices, NormalizeLibassShaper(m_libass_shaper));
+        PopulateModeCombo(m_libass_style_override_combo, libassStyleOverrideChoices, NormalizeLibassStyleOverride(m_libass_style_override));
         m_libass_scale_signs_check.SetCheck(m_libass_scale_signs);
         m_libass_justify_check.SetCheck(m_libass_justify);
         m_libass_use_embedded_fonts_check.SetCheck(m_libass_use_embedded_fonts);
@@ -2411,7 +2302,7 @@ void CXySubFilterMainPPage::UpdateControlData(bool fSave)
         m_fWebLoad = !!m_webload.GetCheck();
         m_fEmbeddedLoad = !!m_embload.GetCheck();
         if (m_backendCombo.GetCurSel() >= 0) m_backend = m_backendCombo.GetItemData(m_backendCombo.GetCurSel());
-        m_vsfilter_compatibility_mode = GetVsFilterCompatibilityModeComboValue(m_vsfilterCompatibilityModeCombo);
+        m_vsfilter_compatibility_mode = NormalizeVsFilterCompatibilityMode(SelectedMode(m_vsfilterCompatibilityModeCombo));
     }
     else
     {
@@ -2460,7 +2351,7 @@ void CXySubFilterMainPPage::UpdateControlData(bool fSave)
             if (entry.value == m_backend) backend_index = index;
         }
         m_backendCombo.SetCurSel(backend_index);
-        PopulateVsFilterCompatibilityModeCombo(m_vsfilterCompatibilityModeCombo, m_vsfilter_compatibility_mode);
+        PopulateModeCombo(m_vsfilterCompatibilityModeCombo, vsFilterCompatibilityModeChoices, NormalizeVsFilterCompatibilityMode(m_vsfilter_compatibility_mode));
         m_vsfilterCompatibilityModeCombo.EnableWindow(
             NormalizeBackend(m_backend) == SUBTITLE_RENDER_BACKEND_VSFILTER);
 
@@ -2779,7 +2670,7 @@ void CXySubFilterMorePPage::UpdateControlData(bool fSave)
                 m_cache_size = -1;
             }
         }
-        m_text_renderer_mode = GetTextRendererModeComboValue(m_text_renderer_mode_combo);
+        m_text_renderer_mode = NormalizeTextRendererMode(SelectedMode(m_text_renderer_mode_combo));
     }
     else
     {
@@ -2893,7 +2784,7 @@ void CXySubFilterMorePPage::UpdateControlData(bool fSave)
         m_combo_rgb_level.SetCurSel( m_rgb_level );
 
         m_checkbox_render_to_original_video_size.SetCheck(m_render_to_original_video_size);
-        PopulateTextRendererModeCombo(m_text_renderer_mode_combo, m_text_renderer_mode);
+        PopulateModeCombo(m_text_renderer_mode_combo, textRendererModeChoices, NormalizeTextRendererMode(m_text_renderer_mode));
 
         CString cache_size_str;
         m_edit_cache_size.GetWindowText(cache_size_str);

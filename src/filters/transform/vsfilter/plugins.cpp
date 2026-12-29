@@ -139,17 +139,7 @@ public:
         m_xy_str_opt[STRING_NAME] = L"CFilter";
 
         CAutoLock lock(&RenderLock());
-        CacheManager::GetPathDataMruCache()->SetMaxItemNum(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
-        CacheManager::GetScanLineData2MruCache()->SetMaxItemNum(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
-        CacheManager::GetOverlayNoBlurMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
-        CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
-
-        XyFwGroupedDrawItemsHashKey::GetCacher()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-        CacheManager::GetBitmapMruCache()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-
-        CacheManager::GetClipperAlphaMaskMruCache()->SetMaxItemNum(m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
-        CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
-        CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
+        ApplyCacheLimits();
 
         CAMThread::Create();
     }
@@ -330,13 +320,38 @@ public:
     }
 };
 
-#ifndef _WIN64
     //
-    // old VirtualDub interface
+    // VirtualDub interface
     //
 
     namespace VirtualDub
     {
+        // The legacy SDK is x86-only; SDK 1.1 uses VDX names for the same
+        // structures and callbacks.
+#ifdef _WIN64
+        using FilterActivation = VDXFilterActivation;
+        using FilterFunctions = VDXFilterFunctions;
+        using FilterDefinition = VDXFilterDefinition;
+        using FilterHwnd = VDXHWND;
+        using FilterModule = VDXFilterModule;
+        using ScriptFunctionDef = VDXScriptFunctionDef;
+        using ScriptFunctionPtr = VDXScriptFunctionPtr;
+        using ScriptInterpreter = IVDXScriptInterpreter;
+        using ScriptObject = VDXScriptObject;
+        using ScriptValue = VDXScriptValue;
+#else
+        using FilterActivation = ::FilterActivation;
+        using FilterFunctions = ::FilterFunctions;
+        using FilterDefinition = ::FilterDefinition;
+        using FilterHwnd = HWND;
+        using FilterModule = ::FilterModule;
+        using ScriptFunctionDef = ::ScriptFunctionDef;
+        using ScriptFunctionPtr = ::ScriptFunctionPtr;
+        using ScriptInterpreter = ::IScriptInterpreter;
+        using ScriptObject = ::CScriptObject;
+        using ScriptValue = ::CScriptValue;
+#endif
+
         class CVirtualDubFilter : virtual public CFilter
         {
         public:
@@ -410,6 +425,8 @@ public:
             int ConfigProc(FilterActivation* fa, const FilterFunctions* ff, HWND hwnd) {
                 AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
+                /* off encoding changing */
+#if !defined(_WIN64) || !defined(_DEBUG)
                 const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
                 CFileDialog fd(TRUE, NULL, GetFileName(), OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ENABLETEMPLATE | OFN_ENABLEHOOK,
                                formats, CWnd::FromHandle(hwnd), sizeof(OPENFILENAME));
@@ -419,6 +436,12 @@ public:
                 fd.m_pOFN->lpTemplateName = MAKEINTRESOURCE(IDD_TEXTSUBOPENTEMPLATE);
                 fd.m_pOFN->lpfnHook = (LPOFNHOOKPROC)OpenHookProc;
                 fd.m_pOFN->lCustData = GetCharSet();
+#else
+                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
+                CFileDialog fd(TRUE, NULL, GetFileName(), OFN_ENABLESIZING | OFN_HIDEREADONLY,
+                               formats, CWnd::FromHandle(hwnd), sizeof(OPENFILENAME));
+                fd.m_pOFN->lCustData = GetCharSet();
+#endif
 
                 if (fd.DoModal() != IDOK) {
                     return 1;
@@ -474,10 +497,10 @@ public:
             return f ? f->ParamProc(fa, ff) : 1;
         }
 
-        int baseConfigProc(FilterActivation* fa, const FilterFunctions* ff, HWND hwnd)
+        int baseConfigProc(FilterActivation* fa, const FilterFunctions* ff, FilterHwnd hwnd)
         {
             CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            return f ? f->ConfigProc(fa, ff, hwnd) : 1;
+            return f ? f->ConfigProc(fa, ff, (HWND)hwnd) : 1;
         }
 
         void baseStringProc(const FilterActivation* fa, const FilterFunctions* ff, char* str)
@@ -494,7 +517,7 @@ public:
             return f ? f->FssProc(fa, ff, buf, buflen) : false;
         }
 
-        void vobsubScriptConfig(IScriptInterpreter* isi, void* lpVoid, CScriptValue* argv, int argc)
+        void vobsubScriptConfig(ScriptInterpreter* isi, void* lpVoid, ScriptValue* argv, int argc)
         {
             FilterActivation* fa = (FilterActivation*)lpVoid;
             CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
@@ -505,7 +528,7 @@ public:
             *(CVirtualDubFilter**)fa->filter_data = f;
         }
 
-        void textsubScriptConfig(IScriptInterpreter* isi, void* lpVoid, CScriptValue* argv, int argc)
+        void textsubScriptConfig(ScriptInterpreter* isi, void* lpVoid, ScriptValue* argv, int argc)
         {
             FilterActivation* fa = (FilterActivation*)lpVoid;
             auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
@@ -517,11 +540,11 @@ public:
             { NULL },
         };
 
-        CScriptObject vobsub_obj = {
+        ScriptObject vobsub_obj = {
             NULL, vobsub_func_defs
         };
 
-        struct FilterDefinition filterDef_vobsub = {
+        FilterDefinition filterDef_vobsub = {
             NULL, NULL, NULL,           // next, prev, module
             "VobSub",                   // name
             "Adds subtitles from a vob sequence.", // desc
@@ -545,11 +568,11 @@ public:
             { NULL },
         };
 
-        CScriptObject textsub_obj = {
+        ScriptObject textsub_obj = {
             NULL, textsub_func_defs
         };
 
-        struct FilterDefinition filterDef_textsub = {
+        FilterDefinition filterDef_textsub = {
             NULL, NULL, NULL,           // next, prev, module
             "TextSub",                  // name
             "Adds text subtitles using legacy VSFilter.", // desc
@@ -568,262 +591,6 @@ public:
             baseFssProc,                // fssProc
         };
 
-    }
-#else
-    //
-    // VirtualDub new plugin interface sdk 1.1
-    //
-    namespace VirtualDubNew
-    {
-        class CVirtualDubFilter : virtual public CFilter
-        {
-        public:
-            CVirtualDubFilter() {}
-            virtual ~CVirtualDubFilter() {}
-
-            virtual int RunProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff) {
-                SubPicDesc dst;
-                dst.type = MSP_RGB32;
-                dst.w = fa->src.w;
-                dst.h = fa->src.h;
-                dst.bpp = 32;
-                dst.pitch = fa->src.pitch;
-                dst.bits = (BYTE*)fa->src.data;
-
-                Render(dst, 10000i64 * fa->pfsi->lSourceFrameMS, (float)1000000 / fa->pfsi->lMicrosecsPerFrame);
-
-                return 0;
-            }
-
-            virtual long ParamProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff) {
-                fa->dst.offset  = fa->src.offset;
-                fa->dst.modulo  = fa->src.modulo;
-                fa->dst.pitch   = fa->src.pitch;
-
-                return 0;
-            }
-
-            virtual int ConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd) = 0;
-            virtual void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str) = 0;
-            virtual bool FssProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* buf, int buflen) = 0;
-        };
-
-        class CVobSubVirtualDubFilter : public CVobSubFilter, public CVirtualDubFilter
-        {
-        public:
-            CVobSubVirtualDubFilter(CString fn = _T(""))
-                : CVobSubFilter(fn) {}
-
-            int ConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd) {
-                AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-                CFileDialog fd(TRUE, NULL, GetFileName(), OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY,
-                               _T("VobSub files (*.idx;*.sub)|*.idx;*.sub||"), CWnd::FromHandle((HWND)hwnd), 0);
-
-                if (fd.DoModal() != IDOK) {
-                    return 1;
-                }
-
-                return Open(fd.GetPathName()) ? 0 : 1;
-            }
-
-            void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str) {
-                sprintf(str, " (%s)", !GetFileName().IsEmpty() ? CStringA(GetFileName()) : " (empty)");
-            }
-
-            bool FssProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* buf, int buflen) {
-                CStringA fn(GetFileName());
-                fn.Replace("\\", "\\\\");
-                _snprintf_s(buf, buflen, buflen, "Config(\"%s\")", fn);
-                return true;
-            }
-        };
-
-        class CTextSubVirtualDubFilter : public CTextSubFilter, public CVirtualDubFilter
-        {
-        public:
-            explicit CTextSubVirtualDubFilter(const TextSubRenderer& renderer)
-                : CTextSubFilter(renderer) {}
-
-            int ConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd) {
-                AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-                /* off encoding changing */
-#ifndef _DEBUG
-                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
-                CFileDialog fd(TRUE, NULL, GetFileName(), OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ENABLETEMPLATE | OFN_ENABLEHOOK,
-                               formats, CWnd::FromHandle((HWND)hwnd), sizeof(OPENFILENAME));
-                UINT_PTR CALLBACK OpenHookProc(HWND hDlg, UINT uiMsg, WPARAM wParam, LPARAM lParam);
-
-                fd.m_pOFN->hInstance = AfxGetResourceHandle();
-                fd.m_pOFN->lpTemplateName = MAKEINTRESOURCE(IDD_TEXTSUBOPENTEMPLATE);
-                fd.m_pOFN->lpfnHook = (LPOFNHOOKPROC)OpenHookProc;
-                fd.m_pOFN->lCustData = GetCharSet();
-#else
-                const TCHAR formats[] = _T("TextSub files (*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml)|*.sub;*.srt;*.smi;*.ssa;*.ass;*.xss;*.psb;*.txt;*.vtt;*.lrc;*.ttml||");
-                CFileDialog fd(TRUE, NULL, GetFileName(), OFN_ENABLESIZING | OFN_HIDEREADONLY,
-                               formats, CWnd::FromHandle((HWND)hwnd), sizeof(OPENFILENAME));
-                fd.m_pOFN->lCustData = GetCharSet();
-#endif
-                if (fd.DoModal() != IDOK) {
-                    return 1;
-                }
-
-                return OpenSelection(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData));
-            }
-
-            void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str) {
-                if (!GetFileName().IsEmpty()) {
-                    sprintf(str, " (%s, %d)", CStringA(GetFileName()), GetCharSet());
-                } else {
-                    sprintf(str, " (empty)");
-                }
-            }
-
-            bool FssProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* buf, int buflen) {
-                CStringA fn(GetFileName());
-                fn.Replace("\\", "\\\\");
-                _snprintf_s(buf, buflen, buflen, "Config(\"%s\", %d)", fn, GetCharSet());
-                return true;
-            }
-        };
-
-        int vobsubInitProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
-        {
-            return ((*(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CVobSubVirtualDubFilter()) == NULL);
-        }
-
-        int textsubInitProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
-        {
-            const auto& renderer = *static_cast<const TextSubRenderer*>(fa->filter->private_data);
-            *(CVirtualDubFilter**)fa->filter_data = DEBUG_NEW CTextSubVirtualDubFilter(renderer);
-            return 0;
-        }
-
-        void baseDeinitProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            SAFE_DELETE(f);
-        }
-
-        int baseRunProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            return f ? f->RunProc(fa, ff) : 1;
-        }
-
-        long baseParamProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            return f ? f->ParamProc(fa, ff) : 1;
-        }
-
-        int baseConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            return f ? f->ConfigProc(fa, ff, hwnd) : 1;
-        }
-
-        void baseStringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            if (f) {
-                f->StringProc(fa, ff, str);
-            }
-        }
-
-        bool baseFssProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* buf, int buflen)
-        {
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            return f ? f->FssProc(fa, ff, buf, buflen) : false;
-        }
-
-        void vobsubScriptConfig(IVDXScriptInterpreter* isi, void* lpVoid, VDXScriptValue* argv, int argc)
-        {
-            VDXFilterActivation* fa = (VDXFilterActivation*)lpVoid;
-            CVirtualDubFilter* f = *(CVirtualDubFilter**)fa->filter_data;
-            if (f) {
-                delete f;
-            }
-            f = DEBUG_NEW CVobSubVirtualDubFilter(CString(*argv[0].asString()));
-            *(CVirtualDubFilter**)fa->filter_data = f;
-        }
-
-        void textsubScriptConfig(IVDXScriptInterpreter* isi, void* lpVoid, VDXScriptValue* argv, int argc)
-        {
-            VDXFilterActivation* fa = (VDXFilterActivation*)lpVoid;
-            auto* filter = *static_cast<CVirtualDubFilter**>(fa->filter_data);
-            static_cast<CTextSubVirtualDubFilter*>(filter)->OpenSource(CString(*argv[0].asString()), argv[1].asInt());
-        }
-
-        VDXScriptFunctionDef vobsub_func_defs[] = {
-            { (VDXScriptFunctionPtr)vobsubScriptConfig, "Config", "0s" },
-            { NULL },
-        };
-
-        VDXScriptObject vobsub_obj = {
-            NULL, vobsub_func_defs
-        };
-
-        struct VDXFilterDefinition filterDef_vobsub = {
-            NULL, NULL, NULL,           // next, prev, module
-            "VobSub",                   // name
-            "Adds subtitles from a vob sequence.", // desc
-            "Gabest",                   // maker
-            NULL,                       // private_data
-            sizeof(CVirtualDubFilter**), // inst_data_size
-            vobsubInitProc,             // initProc
-            baseDeinitProc,             // deinitProc
-            baseRunProc,                // runProc
-            baseParamProc,              // paramProc
-            baseConfigProc,             // configProc
-            baseStringProc,             // stringProc
-            NULL,                       // startProc
-            NULL,                       // endProc
-            &vobsub_obj,                // script_obj
-            baseFssProc,                // fssProc
-        };
-
-        VDXScriptFunctionDef textsub_func_defs[] = {
-            { (VDXScriptFunctionPtr)textsubScriptConfig, "Config", "0si" },
-            { NULL },
-        };
-
-        VDXScriptObject textsub_obj = {
-            NULL, textsub_func_defs
-        };
-
-        struct VDXFilterDefinition filterDef_textsub = {
-            NULL, NULL, NULL,           // next, prev, module
-            "TextSub",                  // name
-            "Adds text subtitles using legacy VSFilter.", // desc
-            "Gabest",                   // maker
-            NULL,                       // private_data
-            sizeof(CVirtualDubFilter**), // inst_data_size
-            textsubInitProc,            // initProc
-            baseDeinitProc,             // deinitProc
-            baseRunProc,                // runProc
-            baseParamProc,              // paramProc
-            baseConfigProc,             // configProc
-            baseStringProc,             // stringProc
-            NULL,                       // startProc
-            NULL,                       // endProc
-            &textsub_obj,               // script_obj
-            baseFssProc,                // fssProc
-        };
-
-    }
-#endif
-
-    namespace VirtualDub
-    {
-#ifdef _WIN64
-        using VirtualDubNew::filterDef_vobsub;
-        using VirtualDubNew::filterDef_textsub;
-        using FilterDefinition = VDXFilterDefinition;
-        using FilterModule = VDXFilterModule;
-        using FilterFunctions = VDXFilterFunctions;
-#endif
         static FilterDefinition textDefinitions[_countof(textSubFunctions)];
         static FilterDefinition* registered[1 + _countof(textSubFunctions)];
         static size_t registeredCount;
