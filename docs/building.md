@@ -101,8 +101,8 @@ run its [install script](../README.md#installation) again when you finish testin
 
 For normal playback, the [Logs tab](configuration.md#collect-a-libass-log)
 works without a custom build. To enable diagnostic file logging in the filter,
-set `ENABLE_XY_LOG` to `1` in [vsfilter_config.h](../include/vsfilter_config.h)
-and rebuild.
+build with the MSBuild property `/p:XyDiagnosticLogging=true`. This selects the
+synchronous log4cplus port and enables diagnostic logging in the filters.
 
 Copy the [sample configuration](../test/vsfilter.dll.properties) beside the
 DLL as `VSFilter.dll.properties` or `XySubFilter.dll.properties`. Set

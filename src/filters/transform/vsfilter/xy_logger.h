@@ -5,15 +5,16 @@
 #ifndef __XY_LOGGER_H_3716A27F_2940_4636_8BC9_C764648362AE__
 #define __XY_LOGGER_H_3716A27F_2940_4636_8BC9_C764648362AE__
 
+#include "vsfilter_config.h"
+#include <stdio.h>
+#include <ostream>
+
+#if ENABLE_XY_LOG
 #include "log4cplus/logger.h"
 #include "log4cplus/loggingmacros.h"
 #include "log4cplus/configurator.h"
 #include "timing_logger.h"
 #include "once_logger.h"
-#include <stdio.h>
-#include <ostream>
-
-#if ENABLE_XY_LOG
 
 #  define XY_LOG_VAR_2_STR(var) " "#var"='"<<(var)<<"' "
 #  define XY_LOG_TRACE(msg)     LOG4CPLUS_TRACE(xy_logger::getLogger(), __FUNCTION__<<"\t:"<<msg)

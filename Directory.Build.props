@@ -10,6 +10,11 @@
     <VcpkgEnableManifest>true</VcpkgEnableManifest>
     <VcpkgUseStatic>true</VcpkgUseStatic>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(XyDiagnosticLogging)' == 'true'">
+    <VcpkgAdditionalInstallOptions>$(VcpkgAdditionalInstallOptions) --x-feature=diagnostic-logging</VcpkgAdditionalInstallOptions>
+    <!-- The pinned vcpkg integration does not track feature switches in its install stamp. -->
+    <VcpkgManifestInstalledBaseDir Condition="'$(VcpkgManifestInstalledBaseDir)' == ''">$(MSBuildThisFileDirectory)vcpkg_installed\diagnostic\</VcpkgManifestInstalledBaseDir>
+  </PropertyGroup>
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.props"
           Condition="'$(VcpkgRoot)' != '' and '$(VcpkgPropsImported)' != 'true'" />
 </Project>

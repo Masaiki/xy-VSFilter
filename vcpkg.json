@@ -4,14 +4,16 @@
     "libass",
     "baseclasses",
     "boost-flyweight",
-    {
-      "name": "log4cplus",
-      "features": ["unicode"]
-    },
     "gtest",
     "unrar",
     "vapoursynth-headers",
     "virtualdub"
   ],
+  "features": {
+    "diagnostic-logging": {
+      "description": "Enable the filters' diagnostic file and DebugView logging",
+      "dependencies": [{ "name": "log4cplus", "features": ["unicode"] }]
+    }
+  },
   "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489"
 }

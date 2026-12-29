@@ -8,5 +8,6 @@
   <ItemGroup>
     <ClCompile Remove="@(ClCompile)" />
     <ClCompile Include="$(MSBuildThisFileDirectory)runner.cpp" />
+    <ClCompile Include="..\..\src\filters\transform\vsfilter\xy_logger.cpp" Condition="'$(XyDiagnosticLogging)' == 'true'" />
   </ItemGroup>
 </Project>
