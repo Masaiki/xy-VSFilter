@@ -103,8 +103,6 @@ public:
 	STDMETHODIMP get_LanguageName(int iLanguage, WCHAR** ppName);
 	STDMETHODIMP put_PreBuffering(bool fDoPreBuffering);
 
-    STDMETHODIMP get_CachesInfo(CachesInfo* caches_info);
-    STDMETHODIMP get_XyFlyWeightInfo(XyFlyWeightInfo* xy_fw_info);
 
 	STDMETHODIMP HasConfigDialog(int iSelected);
 	STDMETHODIMP ShowConfigDialog(int iSelected, HWND hWndParent);
@@ -153,14 +151,12 @@ protected:
 
 	bool Open(bool reload = false);
 
-	int FindPreferedLanguage(bool fHideToo = true);
-	void UpdatePreferedLanguages(CString lang);
 
 	CCritSec m_csSubLock;
 
     SubtitleStreams m_streams;
 
-	void UpdateSubtitle(bool fApplyDefStyle = true);
+	void UpdateSubtitle();
 	void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
 	SubtitleRenderBackend GetActualSubtitleRenderBackend();
 

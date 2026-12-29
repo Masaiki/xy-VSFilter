@@ -979,6 +979,25 @@ namespace
         EXPECT_EQ(nullptr, stream.GetStartPosition(20000000, 25));
     }
 
+    TEST_F(SubtitleInputContractTest, DisablingPlacementOverrideRestoresAuthoredVobSubAlignment)
+    {
+        CVobSubSettings settings;
+        settings.m_size = CSize(400, 200);
+        settings.m_img.rect = CRect(20, 30, 60, 50);
+        settings.m_org = CPoint(150, 80);
+        settings.m_fAlign = true;
+        settings.m_alignhor = settings.m_alignver = 2;
+        CRect bounds;
+        settings.GetDestrect(bounds);
+        EXPECT_EQ(CRect(110, 60, 150, 80), bounds);
+        settings.SetPlacementOverride(true, CSize(50, 50));
+        settings.GetDestrect(bounds);
+        EXPECT_EQ(CRect(180, 90, 220, 110), bounds);
+        settings.SetPlacementOverride(false, CSize(50, 50));
+        settings.GetDestrect(bounds);
+        EXPECT_EQ(CRect(110, 60, 150, 80), bounds);
+    }
+
     TEST_F(SubtitleInputContractTest, EmbeddedVobSubForcedOnlyHidesNormalPackets)
     {
         ASSERT_TRUE(pin_->Install(VideoSubtitleType(MEDIASUBTYPE_DVD_SUBPICTURE, 8, 6, true)));

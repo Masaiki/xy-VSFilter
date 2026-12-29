@@ -371,9 +371,10 @@ HRESULT DirectVobSubImpl::ApplyStyleEdits(CRenderedTextSubtitle* text, const Sub
 
 void DirectVobSubImpl::ConfigureVobSub(CVobSubSettings& settings) const
 {
-    const auto placement = m_xy_size_opt[SIZE_PLACEMENT_PERC];
-    settings.SetAlignment(m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT], placement.cx, placement.cy);
-    settings.m_fOnlyShowForcedSubs = m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS];
+    settings.SetPlacementOverride(m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT], m_xy_size_opt[SIZE_PLACEMENT_PERC]);
+    // An IDX or embedded header can request forced captions itself. A live
+    // option change explicitly updates every stream in UpdateRendererOption.
+    if (m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS]) settings.m_fOnlyShowForcedSubs = true;
 }
 
 void DirectVobSubImpl::ConfigureSubtitlePin(CSubtitleInputPin& pin) const

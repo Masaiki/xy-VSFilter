@@ -1504,6 +1504,11 @@ void CVobSubSettings::GetDestrect(CRect& r)
     int w = MulDiv(m_img.rect.Width(), m_scale_x, 100);
     int h = MulDiv(m_img.rect.Height(), m_scale_y, 100);
 
+    if (m_overridePlacement) {
+        const CPoint origin(MulDiv(m_size.cx, m_placementPercent.cx, 100), MulDiv(m_size.cy, m_placementPercent.cy, 100));
+        r = CRect(origin - CSize(w / 2, h / 2), CSize(w, h));
+        return;
+    }
     if (!m_fAlign) {
         r.left = MulDiv(m_img.rect.left, m_scale_x, 100);
         r.right = MulDiv(m_img.rect.right, m_scale_x, 100);
@@ -1562,18 +1567,10 @@ void CVobSubSettings::GetDestrect(CRect& r, int w, int h)
     r.bottom = MulDiv(r.bottom, h, m_size.cy);
 }
 
-void CVobSubSettings::SetAlignment(bool fAlign, int x, int y, int hor /*= 1*/, int ver /*= 1*/)
+void CVobSubSettings::SetPlacementOverride(bool enabled, CSize percent)
 {
-    m_fAlign = fAlign;
-    if (fAlign) {
-        m_org.x = MulDiv(m_size.cx, x, 100);
-        m_org.y = MulDiv(m_size.cy, y, 100);
-        m_alignhor = min(max(hor, 0), 2);
-        m_alignver = min(max(ver, 0), 2);
-    } else {
-        m_org.x = m_x;
-        m_org.y = m_y;
-    }
+    m_overridePlacement = enabled;
+    m_placementPercent = percent;
 }
 
 HRESULT CVobSubSettings::Render(SubPicDesc& spd, RECT& bbox)
@@ -2362,6 +2359,7 @@ bool CVobSubStream::Add(REFERENCE_TIME tStart, REFERENCE_TIME tStop, BYTE* pData
     }
     if (p->tStop < p->tStart) return false;
     p->fAnimated = vsi.fAnimated;
+    p->fForced = vsi.fForced;
     p->pData.SetCount(len);
     memcpy(p->pData.GetData(), pData, p->pData.GetCount());
 
@@ -2458,6 +2456,7 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
     for (POSITION pos = m_subpics.GetTailPosition(); pos; m_subpics.GetPrev(pos)) {
         SubPic* sp = m_subpics.GetAt(pos);
         if (sp->tStart <= rt && rt < sp->tStop) {
+            if (m_fOnlyShowForcedSubs && !sp->fForced) return E_FAIL;
             if (m_img.iIdx != (size_t)pos || (sp->fAnimated && sp->packetTime + m_img.tCurrent * 10000i64 <= rt)) {
                 BYTE* pData = sp->pData.GetData();
                 const auto elapsed = (rt - sp->packetTime) / 10000i64;
@@ -2469,9 +2468,6 @@ STDMETHODIMP CVobSubStream::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fp
                 m_img.iIdx = (size_t)pos;
             }
 
-            if (m_fOnlyShowForcedSubs && !m_img.fForced) {
-                return E_FAIL;
-            }
             return __super::Render(spd, bbox);
         }
     }

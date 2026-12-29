@@ -31,6 +31,8 @@
 
 using namespace DirectVobSubXyOptions;
 
+static_assert(OPTION_COUNT <= XyOptionsImpl::MAX_OPTION_ID, "Option IDs must fit in XyOptionsImpl");
+
 CString LoadSubtitleExtensions(bool compatible)
 {
     const CString defaults = MigrateSubtitleLoadExtList(CString(), true);
@@ -427,12 +429,164 @@ STDMETHODIMP DirectVobSubImpl::put_ZoomRect(NORMALIZEDRECT* rect)
 
 STDMETHODIMP DirectVobSubImpl::get_CachesInfo(CachesInfo* caches_info)
 {
-    return E_NOTIMPL;
+    XY_LOG_INFO(caches_info);
+    CheckPointer(caches_info, S_FALSE);
+    CAutoLock cAutolock(m_propsLock);
+
+    caches_info->path_cache_cur_item_num    = CacheManager::GetPathDataMruCache()->GetCurItemNum();
+    caches_info->path_cache_hit_count       = CacheManager::GetPathDataMruCache()->GetCacheHitCount();
+    caches_info->path_cache_query_count     = CacheManager::GetPathDataMruCache()->GetQueryCount();
+    caches_info->scanline_cache2_cur_item_num= CacheManager::GetScanLineData2MruCache()->GetCurItemNum();
+    caches_info->scanline_cache2_hit_count   = CacheManager::GetScanLineData2MruCache()->GetCacheHitCount();
+    caches_info->scanline_cache2_query_count = CacheManager::GetScanLineData2MruCache()->GetQueryCount();
+    caches_info->non_blur_cache_cur_item_num= CacheManager::GetOverlayNoBlurMruCache()->GetCurItemNum();
+    caches_info->non_blur_cache_hit_count   = CacheManager::GetOverlayNoBlurMruCache()->GetCacheHitCount();
+    caches_info->non_blur_cache_query_count = CacheManager::GetOverlayNoBlurMruCache()->GetQueryCount();
+    caches_info->overlay_cache_cur_item_num = CacheManager::GetOverlayMruCache()->GetCurItemNum();
+    caches_info->overlay_cache_hit_count    = CacheManager::GetOverlayMruCache()->GetCacheHitCount();
+    caches_info->overlay_cache_query_count  = CacheManager::GetOverlayMruCache()->GetQueryCount();
+
+    caches_info->bitmap_cache_cur_item_num  = CacheManager::GetBitmapMruCache()->GetCurItemNum();
+    caches_info->bitmap_cache_hit_count     = CacheManager::GetBitmapMruCache()->GetCacheHitCount();
+    caches_info->bitmap_cache_query_count   = CacheManager::GetBitmapMruCache()->GetQueryCount();
+
+    caches_info->interpolate_cache_cur_item_num = CacheManager::GetSubpixelVarianceCache()->GetCurItemNum();
+    caches_info->interpolate_cache_hit_count    = CacheManager::GetSubpixelVarianceCache()->GetCacheHitCount();
+    caches_info->interpolate_cache_query_count  = CacheManager::GetSubpixelVarianceCache()->GetQueryCount();
+    caches_info->text_info_cache_cur_item_num   = CacheManager::GetTextInfoCache()->GetCurItemNum();
+    caches_info->text_info_cache_hit_count      = CacheManager::GetTextInfoCache()->GetCacheHitCount();
+    caches_info->text_info_cache_query_count    = CacheManager::GetTextInfoCache()->GetQueryCount();
+
+    caches_info->word_info_cache_cur_item_num   = CacheManager::GetAssTagListMruCache()->GetCurItemNum();
+    caches_info->word_info_cache_hit_count      = CacheManager::GetAssTagListMruCache()->GetCacheHitCount();
+    caches_info->word_info_cache_query_count    = CacheManager::GetAssTagListMruCache()->GetQueryCount();
+
+    caches_info->scanline_cache_cur_item_num = CacheManager::GetScanLineDataMruCache()->GetCurItemNum();
+    caches_info->scanline_cache_hit_count    = CacheManager::GetScanLineDataMruCache()->GetCacheHitCount();
+    caches_info->scanline_cache_query_count  = CacheManager::GetScanLineDataMruCache()->GetQueryCount();
+
+    caches_info->overlay_key_cache_cur_item_num = CacheManager::GetOverlayNoOffsetMruCache()->GetCurItemNum();
+    caches_info->overlay_key_cache_hit_count = CacheManager::GetOverlayNoOffsetMruCache()->GetCacheHitCount();
+    caches_info->overlay_key_cache_query_count = CacheManager::GetOverlayNoOffsetMruCache()->GetQueryCount();
+
+    caches_info->clipper_cache_cur_item_num = CacheManager::GetClipperAlphaMaskMruCache()->GetCurItemNum();
+    caches_info->clipper_cache_hit_count    = CacheManager::GetClipperAlphaMaskMruCache()->GetCacheHitCount();
+    caches_info->clipper_cache_query_count  = CacheManager::GetClipperAlphaMaskMruCache()->GetQueryCount();
+
+    return S_OK;
 }
 
-STDMETHODIMP DirectVobSubImpl::get_XyFlyWeightInfo(XyFlyWeightInfo* xy_fw_info)
+STDMETHODIMP DirectVobSubImpl::get_XyFlyWeightInfo( XyFlyWeightInfo* xy_fw_info )
 {
-    return E_NOTIMPL;
+    XY_LOG_INFO(xy_fw_info);
+    CheckPointer(xy_fw_info, S_FALSE);
+    CAutoLock cAutolock(m_propsLock);
+
+    xy_fw_info->xy_fw_string_w.cur_item_num = XyFwStringW::GetCacher()->GetCurItemNum();
+    xy_fw_info->xy_fw_string_w.hit_count = XyFwStringW::GetCacher()->GetCacheHitCount();
+    xy_fw_info->xy_fw_string_w.query_count = XyFwStringW::GetCacher()->GetQueryCount();
+
+    xy_fw_info->xy_fw_grouped_draw_items_hash_key.cur_item_num = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCurItemNum();
+    xy_fw_info->xy_fw_grouped_draw_items_hash_key.hit_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCacheHitCount();
+    xy_fw_info->xy_fw_grouped_draw_items_hash_key.query_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetQueryCount();
+
+    return S_OK;
+}
+
+void DirectVobSubImpl::ApplyCacheLimits() const
+{
+    CacheManager::GetPathDataMruCache()->SetMaxItemNum(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
+    CacheManager::GetScanLineData2MruCache()->SetMaxItemNum(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
+    CacheManager::GetOverlayNoBlurMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
+    CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
+
+    XyFwGroupedDrawItemsHashKey::GetCacher()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
+    CacheManager::GetBitmapMruCache()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
+
+    CacheManager::GetClipperAlphaMaskMruCache()->SetMaxItemNum(m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
+    CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
+    CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
+}
+
+static constexpr int MaxPreferredLanguages = 5;
+
+int DirectVobSubImpl::FindPreferredLanguage()
+{
+    AFX_MANAGE_STATE(AfxGetStaticModuleState());
+    int count = 0;
+    if (FAILED(get_LanguageCount(&count)) || count <= 0) return 0;
+    for (int i = 0; i < MaxPreferredLanguages; ++i) {
+        CString key;
+        key.Format(IDS_RL_LANG, i);
+        const CString language = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), key);
+        if (language.IsEmpty()) continue;
+        for (int index = 0; index < count; ++index) {
+            CComHeapPtr<WCHAR> name;
+            if (SUCCEEDED(get_LanguageName(index, &name)) && name && !language.CompareNoCase(name)) return index;
+        }
+    }
+    return 0;
+}
+
+void DirectVobSubImpl::UpdatePreferredLanguages(const CString& language)
+{
+    XY_LOG_INFO(language);
+    AFX_MANAGE_STATE(AfxGetStaticModuleState());
+
+    CString langs[MaxPreferredLanguages+1];
+
+    int i = 0, j = 0, k = -1;
+    for(; i < MaxPreferredLanguages; i++)
+    {
+        CString tmp;
+        tmp.Format(IDS_RL_LANG, i);
+
+        langs[j] = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), tmp);
+
+        if(!langs[j].IsEmpty())
+        {
+            if(!langs[j].CompareNoCase(language)) k = j;
+            j++;
+        }
+    }
+
+    if(k == -1)
+    {
+        langs[k = j] = language;
+        j++;
+    }
+
+    // move the selected to the top of the list
+
+    while(k > 0)
+    {
+        CString tmp = langs[k]; langs[k] = langs[k-1]; langs[k-1] = tmp;
+        k--;
+    }
+
+    // move "Hide subtitles" to the last position if it wasn't our selection
+
+    CString hidesubs;
+    hidesubs.LoadString(IDS_M_HIDESUBTITLES);
+
+    for(k = 1; k < j; k++)
+    {
+        if(!langs[k].CompareNoCase(hidesubs)) break;
+    }
+
+    while(k < j-1)
+    {
+        CString tmp = langs[k]; langs[k] = langs[k+1]; langs[k+1] = tmp;
+        k++;
+    }
+
+    for(i = 0; i < j; i++)
+    {
+        CString tmp;
+        tmp.Format(IDS_RL_LANG, i);
+
+        theApp.WriteProfileString(ResStr(IDS_R_PREFLANGS), tmp, langs[i]);
+    }
 }
 
 STDMETHODIMP DirectVobSubImpl::HasConfigDialog(int iSelected)
@@ -1216,45 +1370,8 @@ void DirectVobSubImpl::SaveLibassRenderOptionsToRegistry() const
     theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_LIBASS_BITMAP_CACHE_MAX_SIZE), m_xy_int_opt[INT_LIBASS_BITMAP_CACHE_MAX_SIZE]);
 }
 
-CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
-    : DirectVobSubImpl(options, pLock)
+void DirectVobSubImpl::LoadRendererProfile()
 {
-    AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-    m_supported_filter_verion = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SUPPORTED_VERSION), 0);
-    m_config_info_version = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_VERSION), 0);
-
-    m_xy_int_opt[INT_SELECTED_LANGUAGE] = 0;
-    m_xy_bool_opt[BOOL_HIDE_SUBTITLES] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE), 0);
-    m_xy_bool_opt[BOOL_ALLOW_MOVING] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_ALLOWMOVING), 0);
-    m_xy_bool_opt[BOOL_PRE_BUFFERING] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_DOPREBUFFERING), 1);
-
-    m_xy_int_opt[INT_COLOR_SPACE] = GetCompatibleProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_COLOR_SPACE), YuvMatrix_AUTO);
-    if( m_xy_int_opt[INT_COLOR_SPACE]!=YuvMatrix_AUTO && 
-        m_xy_int_opt[INT_COLOR_SPACE]!=BT_601 && 
-        m_xy_int_opt[INT_COLOR_SPACE]!=BT_709 &&
-        m_xy_int_opt[INT_COLOR_SPACE]!=BT_2020 &&
-        m_xy_int_opt[INT_COLOR_SPACE]!=GUESS)
-    {
-        m_xy_int_opt[INT_COLOR_SPACE] = YuvMatrix_AUTO;
-    }
-    m_xy_int_opt[INT_YUV_RANGE] = GetCompatibleProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_YUV_RANGE), DirectVobSubImpl::YuvRange_Auto);
-    if( m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_Auto && 
-        m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_PC && 
-        m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_TV )
-    {
-        m_xy_int_opt[INT_YUV_RANGE] = DirectVobSubImpl::YuvRange_Auto;
-    }
-
-    m_bt601Width = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_WIDTH), 1024);
-    m_bt601Height = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_HEIGHT), 600);
-
-    m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT] = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);
-    m_xy_size_opt[SIZE_PLACEMENT_PERC].cx = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), 50);
-    m_xy_size_opt[SIZE_PLACEMENT_PERC].cy = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), 90);
-    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), 1);
-    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), 0);
-    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), 0);
     m_defStyle <<= theApp.GetProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), _T(""));
     m_xy_int_opt[INT_TEXT_RENDERER_MODE] = static_cast<int>(NormalizeTextRendererMode(
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), TEXT_RENDERER_LEGACY_GDI)));
@@ -1263,15 +1380,6 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
     m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = NormalizeBackend(
         theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), SUBTITLE_RENDER_BACKEND_LIBASS));
     LoadLibassRenderOptionsFromRegistry();
-    m_xy_bool_opt[BOOL_FLIP_PICTURE]  = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPPICTURE), 0);
-    m_xy_bool_opt[BOOL_FLIP_SUBTITLE] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPSUBTITLES), 0);
-    m_xy_bool_opt[BOOL_OSD] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SHOWOSDSTATS), 0);
-    m_xy_bool_opt[BOOL_SAVE_FULL_PATH] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SAVEFULLPATH), 0);
-    m_SubtitleDelay = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), 0);
-    m_SubtitleSpeedMul = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDMUL), 1000);
-    m_SubtitleSpeedDiv = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDDIV), 1000);
-    m_xy_int_opt[INT_ASPECT_RATIO_SETTINGS] = static_cast<CSimpleTextSubtitle::EPARCompensationType>(theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_AUTOPARCOMPENSATION), 0));
-    m_xy_bool_opt[BOOL_HIDE_TRAY_ICON] =  !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE_TRAY_ICON), 0);
 
     m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_CACHE_MAX_ITEM_NUM)
         , CacheManager::OVERLAY_CACHE_ITEM_NUM);
@@ -1344,46 +1452,6 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
         m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy = 720;
     }
 
-    m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = CSize(0,0);
-    m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = CSize(0,0);
-
-    m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USE_UPSTREAM_PREFERRED_ORDER), true);
-    // Saved entries are (format ID, enabled) pairs in user preference order.
-    // Only the 13/17-entry layout has the same IDs. Older versions predate
-    // AYUV at index 8, so their RGB entries would select different formats.
-    auto loadFormats = [](UINT key, ColorSpaceOpt* formats, UINT count, UINT previousCount) {
-        BYTE* data = nullptr;
-        UINT size = 0;
-        UINT saved = 0;
-        if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(key), &data, &size)
-            && data && (size == 2 * count || size == 2 * previousCount))
-        {
-            saved = size / 2;
-            bool seen[MAX_COLOR_SPACE] = {};
-            for(UINT i = 0; i < saved; ++i)
-            {
-                const BYTE id = data[2*i];
-                if(id >= saved || seen[id])
-                {
-                    saved = 0;
-                    break;
-                }
-                seen[id] = true;
-                formats[i].color_space = id;
-                formats[i].selected = data[2*i+1] != 0;
-            }
-        }
-        delete [] data;
-        for(UINT i = saved; i < count; ++i)
-        {
-            formats[i].color_space = i;
-            formats[i].selected = true;
-        }
-    };
-    loadFormats(IDS_RG_OUTPUT_COLORFORMATS, m_outputColorSpace, GetOutputColorSpaceNumber(), 17);
-    loadFormats(IDS_RG_INPUT_COLORFORMATS, m_inputColorSpace, GetInputColorSpaceNumber(), 13);
-
-    //
     m_ZoomRect.left = m_ZoomRect.top = 0;
     m_ZoomRect.right = m_ZoomRect.bottom = 1;
 
@@ -1427,7 +1495,166 @@ CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
         m_xy_str_opt[STRING_VERSION] += version[i];
     }
     m_xy_str_opt[STRING_YUV_MATRIX] = "None";
+}
 
+void DirectVobSubImpl::SaveRendererProfile()
+{
+    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_WIDTH), 1024);
+    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_HEIGHT), 600);
+
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT]);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cx);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cy);
+    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER]);
+    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS]);
+    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE]);
+    CString style;
+    theApp.WriteProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), style <<= m_defStyle);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
+    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
+    SaveLibassRenderOptionsToRegistry();
+
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_BITMAP_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_CLIPPER_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_TEXT_INFO_CACHE_ITEM_NUM), m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_ASS_TAG_LIST_CACHE_ITEM_NUM), m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
+
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
+    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_PATH_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
+
+    CString str_layout_size_opt = _T("Use Original Video Size");
+    switch(m_xy_int_opt[INT_LAYOUT_SIZE_OPT])
+    {
+    case LAYOUT_SIZE_OPT_USER_SPECIFIED:
+        str_layout_size_opt = _T("User Specified");
+        break;
+    case LAYOUT_SIZE_OPT_AR_ADJUSTED_VIDEO_SIZE:
+        str_layout_size_opt = _T("Use AR Adjusted Video Size");
+        break;
+    default:
+        str_layout_size_opt = _T("Use Original Video Size");
+        break;
+    }
+    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LAYOUT_SIZE_OPT), str_layout_size_opt);
+    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_X), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx);
+    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_Y), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy);
+
+    CString str_rgb_correction_setting;
+    switch(m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION])
+    {
+    case DirectVobSubXyOptions::RGB_CORRECTION_AUTO:
+        str_rgb_correction_setting = _T("auto");
+        break;
+    case DirectVobSubXyOptions::RGB_CORRECTION_NEVER:
+        str_rgb_correction_setting = _T("never");
+        break;
+    case DirectVobSubXyOptions::RGB_CORRECTION_ALWAYS:
+        str_rgb_correction_setting = _T("always");
+        break;
+    }
+    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_RGB_CORRECTION), str_rgb_correction_setting);
+
+    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), m_xy_str_opt[STRING_LOAD_EXT_LIST]);//fix me:m_xy_str_opt[] is wide char string
+
+    CString str_pgs_yuv_type = m_xy_str_opt[STRING_PGS_YUV_RANGE] + _T(".") + m_xy_str_opt[STRING_PGS_YUV_MATRIX];
+    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), str_pgs_yuv_type);
+}
+
+CDirectVobSub::CDirectVobSub( const Option *options, CCritSec * pLock )
+    : DirectVobSubImpl(options, pLock)
+{
+    AFX_MANAGE_STATE(AfxGetStaticModuleState());
+
+    m_supported_filter_verion = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SUPPORTED_VERSION), 0);
+    m_config_info_version = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_VERSION), 0);
+
+    m_xy_int_opt[INT_SELECTED_LANGUAGE] = 0;
+    m_xy_bool_opt[BOOL_HIDE_SUBTITLES] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE), 0);
+    m_xy_bool_opt[BOOL_ALLOW_MOVING] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_ALLOWMOVING), 0);
+    m_xy_bool_opt[BOOL_PRE_BUFFERING] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_DOPREBUFFERING), 1);
+
+    m_xy_int_opt[INT_COLOR_SPACE] = GetCompatibleProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_COLOR_SPACE), YuvMatrix_AUTO);
+    if( m_xy_int_opt[INT_COLOR_SPACE]!=YuvMatrix_AUTO &&
+        m_xy_int_opt[INT_COLOR_SPACE]!=BT_601 &&
+        m_xy_int_opt[INT_COLOR_SPACE]!=BT_709 &&
+        m_xy_int_opt[INT_COLOR_SPACE]!=BT_2020 &&
+        m_xy_int_opt[INT_COLOR_SPACE]!=GUESS)
+    {
+        m_xy_int_opt[INT_COLOR_SPACE] = YuvMatrix_AUTO;
+    }
+    m_xy_int_opt[INT_YUV_RANGE] = GetCompatibleProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_YUV_RANGE), DirectVobSubImpl::YuvRange_Auto);
+    if( m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_Auto &&
+        m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_PC &&
+        m_xy_int_opt[INT_YUV_RANGE]!=DirectVobSubImpl::YuvRange_TV )
+    {
+        m_xy_int_opt[INT_YUV_RANGE] = DirectVobSubImpl::YuvRange_Auto;
+    }
+
+    m_bt601Width = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_WIDTH), 1024);
+    m_bt601Height = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_HEIGHT), 600);
+
+    m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT] = !!theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), 0);
+    m_xy_size_opt[SIZE_PLACEMENT_PERC].cx = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), 50);
+    m_xy_size_opt[SIZE_PLACEMENT_PERC].cy = theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), 90);
+    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), 1);
+    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), 0);
+    m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), 0);
+    LoadRendererProfile();
+    m_xy_bool_opt[BOOL_FLIP_PICTURE]  = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPPICTURE), 0);
+    m_xy_bool_opt[BOOL_FLIP_SUBTITLE] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPSUBTITLES), 0);
+    m_xy_bool_opt[BOOL_OSD] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SHOWOSDSTATS), 0);
+    m_xy_bool_opt[BOOL_SAVE_FULL_PATH] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SAVEFULLPATH), 0);
+    m_SubtitleDelay = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), 0);
+    m_SubtitleSpeedMul = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDMUL), 1000);
+    m_SubtitleSpeedDiv = theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDDIV), 1000);
+    m_xy_int_opt[INT_ASPECT_RATIO_SETTINGS] = static_cast<CSimpleTextSubtitle::EPARCompensationType>(theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_AUTOPARCOMPENSATION), 0));
+    m_xy_bool_opt[BOOL_HIDE_TRAY_ICON] =  !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE_TRAY_ICON), 0);
+
+
+
+    m_xy_size_opt[SIZE_ASS_PLAY_RESOLUTION] = CSize(0,0);
+    m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = CSize(0,0);
+
+    m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER] = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USE_UPSTREAM_PREFERRED_ORDER), true);
+    // Saved entries are (format ID, enabled) pairs in user preference order.
+    // Only the 13/17-entry layout has the same IDs. Older versions predate
+    // AYUV at index 8, so their RGB entries would select different formats.
+    auto loadFormats = [](UINT key, ColorSpaceOpt* formats, UINT count, UINT previousCount) {
+        BYTE* data = nullptr;
+        UINT size = 0;
+        UINT saved = 0;
+        if(theApp.GetProfileBinary(ResStr(IDS_R_GENERAL), ResStr(key), &data, &size)
+            && data && (size == 2 * count || size == 2 * previousCount))
+        {
+            saved = size / 2;
+            bool seen[MAX_COLOR_SPACE] = {};
+            for(UINT i = 0; i < saved; ++i)
+            {
+                const BYTE id = data[2*i];
+                if(id >= saved || seen[id])
+                {
+                    saved = 0;
+                    break;
+                }
+                seen[id] = true;
+                formats[i].color_space = id;
+                formats[i].selected = data[2*i+1] != 0;
+            }
+        }
+        delete [] data;
+        for(UINT i = saved; i < count; ++i)
+        {
+            formats[i].color_space = i;
+            formats[i].selected = true;
+        }
+    };
+    loadFormats(IDS_RG_OUTPUT_COLORFORMATS, m_outputColorSpace, GetOutputColorSpaceNumber(), 17);
+    loadFormats(IDS_RG_INPUT_COLORFORMATS, m_inputColorSpace, GetInputColorSpaceNumber(), 13);
+
+    //
     m_xy_int_opt[INT_MAX_BITMAP_COUNT] = theApp.GetProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_MAX_BITMAP_COUNT)
         , 8);
     if (m_xy_int_opt[INT_MAX_BITMAP_COUNT]<= 1)
@@ -1466,21 +1693,7 @@ STDMETHODIMP CDirectVobSub::UpdateRegistry()
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_YUV_RANGE), m_xy_int_opt[INT_YUV_RANGE]);
 
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_COLOR_SPACE), m_xy_int_opt[INT_COLOR_SPACE]);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_WIDTH), 1024);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_HEIGHT), 600);
-
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cx);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cy);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER]);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS]);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE]);
-    CString style;
-    theApp.WriteProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), style <<= m_defStyle);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-    SaveLibassRenderOptionsToRegistry();
+    SaveRendererProfile();
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPPICTURE), m_xy_bool_opt[BOOL_FLIP_PICTURE]);
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_FLIPSUBTITLES), m_xy_bool_opt[BOOL_FLIP_SUBTITLE]);
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_SHOWOSDSTATS), m_xy_bool_opt[BOOL_OSD]);
@@ -1493,54 +1706,9 @@ STDMETHODIMP CDirectVobSub::UpdateRegistry()
 
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE_TRAY_ICON), m_xy_bool_opt[BOOL_HIDE_TRAY_ICON]);
 
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_BITMAP_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_CLIPPER_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_TEXT_INFO_CACHE_ITEM_NUM), m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_ASS_TAG_LIST_CACHE_ITEM_NUM), m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
-
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_PATH_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
     theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SUBPIXEL_POS_LEVEL), m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USE_UPSTREAM_PREFERRED_ORDER), m_xy_bool_opt[BOOL_FOLLOW_UPSTREAM_PREFERRED_ORDER]);
 
-    CString str_layout_size_opt = _T("Use Original Video Size");
-    switch(m_xy_int_opt[INT_LAYOUT_SIZE_OPT])
-    {
-    case LAYOUT_SIZE_OPT_USER_SPECIFIED:
-        str_layout_size_opt = _T("User Specified");
-        break;
-    case LAYOUT_SIZE_OPT_AR_ADJUSTED_VIDEO_SIZE:
-        str_layout_size_opt = _T("Use AR Adjusted Video Size");
-        break;
-    default:
-        str_layout_size_opt = _T("Use Original Video Size");
-        break;
-    }
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LAYOUT_SIZE_OPT), str_layout_size_opt);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_X), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_Y), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy);
-
-    CString str_rgb_correction_setting;
-    switch(m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION])
-    {
-    case DirectVobSubXyOptions::RGB_CORRECTION_AUTO:
-        str_rgb_correction_setting = _T("auto");
-        break;
-    case DirectVobSubXyOptions::RGB_CORRECTION_NEVER:
-        str_rgb_correction_setting = _T("never");
-        break;
-    case DirectVobSubXyOptions::RGB_CORRECTION_ALWAYS:
-        str_rgb_correction_setting = _T("always");
-        break;
-    }
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_RGB_CORRECTION), str_rgb_correction_setting);
-
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), m_xy_str_opt[STRING_LOAD_EXT_LIST]);//fix me:m_xy_str_opt[] is wide char string
-
-    CString str_pgs_yuv_type = m_xy_str_opt[STRING_PGS_YUV_RANGE] + _T(".") + m_xy_str_opt[STRING_PGS_YUV_MATRIX];
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), str_pgs_yuv_type);
 
     //save output color config
     {
@@ -1653,14 +1821,7 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
     m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER]                = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), 1);
     m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS] = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), 0);
     m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE]            = !!theApp.GetProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), 0);
-    m_defStyle <<= theApp.GetProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), _T(""));
-    m_xy_int_opt[INT_TEXT_RENDERER_MODE] = static_cast<int>(NormalizeTextRendererMode(
-        theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), TEXT_RENDERER_LEGACY_GDI)));
-    m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE] = static_cast<int>(NormalizeVsFilterCompatibilityMode(
-        theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), VSFILTER_COMPATIBILITY_XY)));
-    m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = NormalizeBackend(
-        theApp.GetProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), SUBTITLE_RENDER_BACKEND_LIBASS));
-    LoadLibassRenderOptionsFromRegistry();
+    LoadRendererProfile();
 
     m_SubtitleDelay                         =   theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), 0);
     m_SubtitleSpeedMul                      =   theApp.GetProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDMUL), 1000);
@@ -1668,37 +1829,6 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
 
     m_xy_bool_opt[BOOL_HIDE_TRAY_ICON]      = !!theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE_TRAY_ICON), 0);
 
-    m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_CACHE_MAX_ITEM_NUM)
-        , CacheManager::OVERLAY_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]<0) m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM)
-        , CacheManager::OVERLAY_NO_BLUR_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]<0) m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM)
-        , CacheManager::SCAN_LINE_DATA_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]<0) m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_PATH_DATA_CACHE_MAX_ITEM_NUM)
-        , CacheManager::PATH_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]<0) m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_BITMAP_MRU_CACHE_ITEM_NUM)
-        , CacheManager::BITMAP_MRU_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]<0) m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_CLIPPER_MRU_CACHE_ITEM_NUM)
-        , CacheManager::CLIPPER_MRU_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]<0) m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_TEXT_INFO_CACHE_ITEM_NUM)
-        , CacheManager::TEXT_INFO_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]<0) m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM] = 0;
-
-    m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM] = GetCompatibleProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_ASS_TAG_LIST_CACHE_ITEM_NUM)
-        , CacheManager::ASS_TAG_LIST_CACHE_ITEM_NUM);
-    if(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]<0) m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM] = 0;
 
     m_xy_int_opt[INT_MAX_CACHE_SIZE_MB] = theApp.GetProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_MAX_CACHE_SIZE_MB), -1);
 
@@ -1710,88 +1840,7 @@ CDVS4XySubFilter::CDVS4XySubFilter( const Option *options, CCritSec * pLock )
     m_xy_int_opt[INT_AUTO_MAX_CACHE_SIZE_MB] = m_xy_int_opt[INT_AUTO_MAX_CACHE_SIZE_MB] < (SIZE_MAX>>23) ? 
                                                m_xy_int_opt[INT_AUTO_MAX_CACHE_SIZE_MB] : (SIZE_MAX>>23);
 
-    m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL] = theApp.GetProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SUBPIXEL_POS_LEVEL), SubpixelPositionControler::EIGHT_X_EIGHT);
-    if(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]<0) m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]=0;
-    else if(m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]>=SubpixelPositionControler::MAX_COUNT) m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]=SubpixelPositionControler::EIGHT_X_EIGHT;
 
-    CString str_layout_size_opt = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LAYOUT_SIZE_OPT), _T("Use Original Video Size"));
-    str_layout_size_opt.MakeLower();
-    if (str_layout_size_opt.Left(14)==_T("user specified"))
-    {
-        m_xy_int_opt[INT_LAYOUT_SIZE_OPT] = LAYOUT_SIZE_OPT_USER_SPECIFIED;
-    }
-    else if (str_layout_size_opt.Left(26)==_T("use ar adjusted video size"))
-    {
-        m_xy_int_opt[INT_LAYOUT_SIZE_OPT] = LAYOUT_SIZE_OPT_AR_ADJUSTED_VIDEO_SIZE;
-    }
-    else
-    {
-        m_xy_int_opt[INT_LAYOUT_SIZE_OPT] = LAYOUT_SIZE_OPT_ORIGINAL_VIDEO_SIZE;
-    }
-
-    m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION] = DirectVobSubXyOptions::RGB_CORRECTION_AUTO;
-    CString str_rgb_correction_setting = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_RGB_CORRECTION), _T("auto"));
-    str_rgb_correction_setting.MakeLower();
-    if (str_rgb_correction_setting.Compare(_T("never"))==0)
-    {
-        m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION] = DirectVobSubXyOptions::RGB_CORRECTION_NEVER;
-    }
-    else if (str_rgb_correction_setting.Compare(_T("always"))==0)
-    {
-        m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION] = DirectVobSubXyOptions::RGB_CORRECTION_ALWAYS;
-    }
-
-    m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_X), 0);
-    m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy = theApp.GetProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_Y), 0);
-    if (m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx<=0 || m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy<=0)
-    {
-        m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx = 1280;
-        m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy = 720;
-    }
-
-    m_ZoomRect.left = m_ZoomRect.top = 0;
-    m_ZoomRect.right = m_ZoomRect.bottom = 1;
-
-    m_xy_str_opt[STRING_LOAD_EXT_LIST] = LoadSubtitleExtensions(is_compatible());
-
-    CString str_pgs_yuv_setting = theApp.GetProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), _T("GUESS.GUESS"));
-    if (str_pgs_yuv_setting.Left(2).CompareNoCase(_T("TV"))==0)
-    {
-        m_xy_str_opt[STRING_PGS_YUV_RANGE] = _T("TV");
-    }
-    else if (str_pgs_yuv_setting.Left(2).CompareNoCase(_T("PC"))==0)
-    {
-        m_xy_str_opt[STRING_PGS_YUV_RANGE] = _T("PC");
-    }
-    else
-    {
-        m_xy_str_opt[STRING_PGS_YUV_RANGE] = _T("GUESS");
-    }
-
-    if (str_pgs_yuv_setting.Right(3).CompareNoCase(_T("601"))==0)
-    {
-        m_xy_str_opt[STRING_PGS_YUV_MATRIX] = _T("BT601");
-    }
-    else if (str_pgs_yuv_setting.Right(3).CompareNoCase(_T("709"))==0)
-    {
-        m_xy_str_opt[STRING_PGS_YUV_MATRIX] = _T("BT709");
-    }
-    else if (str_pgs_yuv_setting.Right(4).CompareNoCase(_T("2020"))==0)
-    {
-        m_xy_str_opt[STRING_PGS_YUV_MATRIX] = _T("BT2020");
-    }
-    else
-    {
-        m_xy_str_opt[STRING_PGS_YUV_MATRIX] = _T("GUESS");
-    }
-
-    CStringA version = XY_ABOUT_VERSION_STR;
-    m_xy_str_opt[STRING_VERSION] = "";
-    for (int i=0;i<version.GetLength();i++)
-    {
-        m_xy_str_opt[STRING_VERSION] += version[i];
-    }
-    m_xy_str_opt[STRING_YUV_MATRIX] = "None";
 
     m_xy_int_opt[INT_MAX_BITMAP_COUNT] = theApp.GetProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_MAX_BITMAP_COUNT)
         , 16);
@@ -1884,75 +1933,16 @@ STDMETHODIMP CDVS4XySubFilter::UpdateRegistry()
     }
     theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_COLOR_SPACE), str_color_space);
 
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_WIDTH), 1024);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_BT601_HEIGHT), 600);
-
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_OVERRIDEPLACEMENT), m_xy_bool_opt[BOOL_OVERRIDE_PLACEMENT]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_XPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cx);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_YPERC), m_xy_size_opt[SIZE_PLACEMENT_PERC].cy);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_BUFFER), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_BUFFER]);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_ONLYSHOWFORCEDSUBS), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_ONLY_SHOW_FORCED_SUBS]);
-    theApp.WriteProfileInt(ResStr(IDS_R_VOBSUB), ResStr(IDS_RV_POLYGONIZE), m_xy_bool_opt[BOOL_VOBSUBSETTINGS_POLYGONIZE]);
-    CString style;
-    theApp.WriteProfileString(ResStr(IDS_R_TEXT), ResStr(IDS_RT_STYLE), style <<= m_defStyle);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_TEXT_RENDERER_MODE), m_xy_int_opt[INT_TEXT_RENDERER_MODE]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RT_VSFILTER_COMPATIBILITY_MODE), m_xy_int_opt[INT_VSFILTER_COMPATIBILITY_MODE]);
-    theApp.WriteProfileInt(ResStr(IDS_R_TEXT), ResStr(IDS_RG_SUBTITLE_BACKEND), m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-    SaveLibassRenderOptionsToRegistry();
+    SaveRendererProfile();
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLEDELAY), m_SubtitleDelay);
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDMUL), m_SubtitleSpeedMul);
     theApp.WriteProfileInt(ResStr(IDS_R_TIMING), ResStr(IDS_RTM_SUBTITLESPEEDDIV), m_SubtitleSpeedDiv);
 
     theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_HIDE_TRAY_ICON), m_xy_bool_opt[BOOL_HIDE_TRAY_ICON]);
 
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_BITMAP_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_CLIPPER_MRU_CACHE_ITEM_NUM), m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_TEXT_INFO_CACHE_ITEM_NUM), m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_ASS_TAG_LIST_CACHE_ITEM_NUM), m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
-
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
-    theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_PATH_DATA_CACHE_MAX_ITEM_NUM), m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
     theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_MAX_CACHE_SIZE_MB), m_xy_int_opt[INT_MAX_CACHE_SIZE_MB]);
     theApp.WriteProfileInt(ResStr(IDS_R_PERFORMANCE), ResStr(IDS_RP_SUBPIXEL_POS_LEVEL), m_xy_int_opt[INT_SUBPIXEL_POS_LEVEL]);
 
-    CString str_layout_size_opt = _T("Use Original Video Size");
-    switch(m_xy_int_opt[INT_LAYOUT_SIZE_OPT])
-    {
-    case LAYOUT_SIZE_OPT_USER_SPECIFIED:
-        str_layout_size_opt = _T("User Specified");
-        break;
-    case LAYOUT_SIZE_OPT_AR_ADJUSTED_VIDEO_SIZE:
-        str_layout_size_opt = _T("Use AR Adjusted Video Size");
-        break;
-    default:
-        str_layout_size_opt = _T("Use Original Video Size");
-        break;
-    }
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LAYOUT_SIZE_OPT), str_layout_size_opt);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_X), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cx);
-    theApp.WriteProfileInt(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_USER_SPECIFIED_LAYOUT_SIZE_Y), m_xy_size_opt[SIZE_USER_SPECIFIED_LAYOUT_SIZE].cy);
-
-    CString str_rgb_correction_setting;
-    switch(m_xy_int_opt[INT_VSFILTER_COMPACT_RGB_CORRECTION])
-    {
-    case DirectVobSubXyOptions::RGB_CORRECTION_AUTO:
-        str_rgb_correction_setting = _T("auto");
-        break;
-    case DirectVobSubXyOptions::RGB_CORRECTION_NEVER:
-        str_rgb_correction_setting = _T("never");
-        break;
-    case DirectVobSubXyOptions::RGB_CORRECTION_ALWAYS:
-        str_rgb_correction_setting = _T("always");
-        break;
-    }
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_RGB_CORRECTION), str_rgb_correction_setting);
-
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_LOAD_EXT_LIST), m_xy_str_opt[STRING_LOAD_EXT_LIST]);//fix me:m_xy_str_opt[] is wide char string
-
-    CString str_pgs_yuv_type = m_xy_str_opt[STRING_PGS_YUV_RANGE] + _T(".") + m_xy_str_opt[STRING_PGS_YUV_MATRIX];
-    theApp.WriteProfileString(ResStr(IDS_R_GENERAL), ResStr(IDS_RG_PGS_COLOR_TYPE), str_pgs_yuv_type);
 
     CString str_load_level;
     switch(m_xy_int_opt[INT_LOAD_SETTINGS_LEVEL])

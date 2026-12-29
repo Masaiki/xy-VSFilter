@@ -86,6 +86,11 @@ protected:
     void LoadLibassRenderOptionsFromRegistry();
     void SaveLibassRenderOptionsToRegistry() const;
 
+    void LoadRendererProfile();
+    void SaveRendererProfile();
+    void ApplyCacheLimits() const;
+    int FindPreferredLanguage();
+    void UpdatePreferredLanguages(const CString& language);
     void ConfigureSubtitlePin(CSubtitleInputPin& pin) const;
     void ConfigureTextRenderer(CRenderedTextSubtitle& text) const;
     static void UpdateAssStyleOverrides(CRenderedTextSubtitle& text, const STSStyle& defaultStyle, bool forceDefault);

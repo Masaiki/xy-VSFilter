@@ -63,6 +63,9 @@ struct VobSubOptions
 
 class CVobSubSettings : public VobSubOptions
 {
+    bool m_overridePlacement = false;
+    CSize m_placementPercent{0, 0};
+
 protected:
     HRESULT Render(SubPicDesc& spd, RECT& bbox);
 
@@ -78,7 +81,7 @@ public:
     void GetDestrect(CRect& r); // destrect of m_img, considering the current alignment mode
     void GetDestrect(CRect& r, int w, int h); // this will scale it to the frame size of (w, h)
 
-    void SetAlignment(bool fAlign, int x, int y, int hor = 1, int ver = 1);
+    void SetPlacementOverride(bool enabled, CSize percent);
 };
 
 class __declspec(uuid("998D4C9A-460F-4de6-BDCD-35AB24F94ADF"))
@@ -179,7 +182,7 @@ class __declspec(uuid("D7FBFB45-2D13-494F-9B3D-FFC9557D5C45"))
     CCritSec m_csSubPics;
     struct SubPic {
         REFERENCE_TIME packetTime, tStart, tStop;
-        bool fAnimated;
+        bool fAnimated, fForced;
         CAtlArray<BYTE> pData;
     };
     CAutoPtrList<SubPic> m_subpics;

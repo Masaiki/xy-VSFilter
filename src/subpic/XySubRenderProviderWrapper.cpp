@@ -15,6 +15,7 @@ XySubRenderProviderWrapper::XySubRenderProviderWrapper( ISubPicProviderEx *provi
     : CUnknown(NAME("XySubRenderProviderWrapper"), NULL, phr)
     , m_provider(provider)
     , m_consumer(NULL)
+    , m_original_video_size(0, 0)
     , m_use_dst_alpha(false)
 {
     HRESULT hr = NOERROR;
@@ -74,13 +75,13 @@ STDMETHODIMP XySubRenderProviderWrapper::RequestFrame( IXySubRenderFrame**subRen
         return hr;
     }
 
-    CRect output_rect, subtitle_target_rect;
-    CSize original_video_size;
+    CSize original_video_size(0, 0);
     bool use_dst_alpha = false;
     ASSERT(m_consumer);
     hr = m_consumer->XyGetSize(DirectVobSubXyOptions::SIZE_ORIGINAL_VIDEO, &original_video_size);
-    ASSERT(SUCCEEDED(hr));
+    if (FAILED(hr)) return hr;
     hr = m_consumer->XyGetBool(DirectVobSubXyOptions::BOOL_SUB_FRAME_USE_DST_ALPHA, &use_dst_alpha);
+    if (FAILED(hr)) return hr;
 
     if (m_original_video_size!=original_video_size
         || m_use_dst_alpha!=use_dst_alpha)
@@ -238,7 +239,7 @@ STDMETHODIMP XySubRenderProviderWrapper::Invalidate( REFERENCE_TIME rtInvalidate
 {
     if (m_pSubPic )
     {
-        if (m_pSubPic->GetStart()>=rtInvalidate) {
+        if (rtInvalidate == -1 || m_pSubPic->GetStart() >= rtInvalidate) {
             m_pSubPic = NULL;
 
             //fix me: important!
@@ -373,7 +374,11 @@ STDMETHODIMP XySubRenderProviderWrapper2::RequestFrame( IXySubRenderFrame**subRe
     hr = frame->GetBitmapCount(&count);
     if (FAILED(hr)) return hr;
     if (count > params.max_bitmap_count) {
-        hr = CombineBitmaps(frame, params, count);
+        try {
+            hr = CombineBitmaps(frame, params, count);
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        }
         if (FAILED(hr)) return hr;
     }
 

@@ -121,9 +121,8 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
     m_tbid.fRunOnce = false;
     m_tbid.fShowIcon = true;
     m_tbid.get_backend = [&]() {
-        auto backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-        m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = static_cast<int>(backend);
-        return backend;
+        CAutoLock lock(&m_csFilter);
+        return NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     };
     m_tbid.get_actual_backend = [&]() {
         return GetActualSubtitleRenderBackend();
@@ -132,17 +131,7 @@ XySubFilter::XySubFilter( LPUNKNOWN punk,
         XySetInt(INT_SUBTITLE_RENDER_BACKEND, static_cast<int>(NormalizeBackend(static_cast<int>(backend))));
     };
 
-    CacheManager::GetPathDataMruCache()->SetMaxItemNum(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetScanLineData2MruCache()->SetMaxItemNum(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetOverlayNoBlurMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
-
-    XyFwGroupedDrawItemsHashKey::GetCacher()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-    CacheManager::GetBitmapMruCache()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-
-    CacheManager::GetClipperAlphaMaskMruCache()->SetMaxItemNum(m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
-    CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
-    CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
+    ApplyCacheLimits();
 
     std::size_t max_size = m_xy_int_opt[INT_MAX_CACHE_SIZE_MB] >= 0 ?
         m_xy_int_opt[INT_MAX_CACHE_SIZE_MB] : m_xy_int_opt[INT_AUTO_MAX_CACHE_SIZE_MB];
@@ -630,12 +619,15 @@ STDMETHODIMP XySubFilter::XySetBool(unsigned field, bool      value)
         break;
     case BOOL_ALLOW_MOVING:
         {
-            CAutoLock cAutolock1(&m_csFilter);
+            CAutoLock lock(&m_csFilter);
+            const HRESULT hr = DirectVobSubImpl::XySetBool(field, value);
+            if (FAILED(hr)) return hr;
+            CAutoLock fields(&m_csProviderFields);
             CRenderedTextSubtitle * rts = m_streams.Text();
             if (rts)
                 m_xy_bool_opt[BOOL_IS_MOVABLE] = ((rts->IsMovable()) && ((rts->IsSimple()) || (value)));
+            return hr;
         }
-        break;
     }
     return DirectVobSubImpl::XySetBool(field, value);
 }
@@ -662,72 +654,6 @@ STDMETHODIMP XySubFilter::get_LanguageName(int language, WCHAR** name)
 {
     CAutoLock lock(&m_csFilter);
     return m_streams.LanguageName(language, name);
-}
-
-STDMETHODIMP XySubFilter::get_CachesInfo(CachesInfo* caches_info)
-{
-    XY_LOG_INFO(caches_info);
-    CheckPointer(caches_info, S_FALSE);
-    CAutoLock cAutolock(&m_csFilter);
-
-    caches_info->path_cache_cur_item_num    = CacheManager::GetPathDataMruCache()->GetCurItemNum();
-    caches_info->path_cache_hit_count       = CacheManager::GetPathDataMruCache()->GetCacheHitCount();
-    caches_info->path_cache_query_count     = CacheManager::GetPathDataMruCache()->GetQueryCount();
-    caches_info->scanline_cache2_cur_item_num= CacheManager::GetScanLineData2MruCache()->GetCurItemNum();
-    caches_info->scanline_cache2_hit_count   = CacheManager::GetScanLineData2MruCache()->GetCacheHitCount();
-    caches_info->scanline_cache2_query_count = CacheManager::GetScanLineData2MruCache()->GetQueryCount();
-    caches_info->non_blur_cache_cur_item_num= CacheManager::GetOverlayNoBlurMruCache()->GetCurItemNum();
-    caches_info->non_blur_cache_hit_count   = CacheManager::GetOverlayNoBlurMruCache()->GetCacheHitCount();
-    caches_info->non_blur_cache_query_count = CacheManager::GetOverlayNoBlurMruCache()->GetQueryCount();
-    caches_info->overlay_cache_cur_item_num = CacheManager::GetOverlayMruCache()->GetCurItemNum();
-    caches_info->overlay_cache_hit_count    = CacheManager::GetOverlayMruCache()->GetCacheHitCount();
-    caches_info->overlay_cache_query_count  = CacheManager::GetOverlayMruCache()->GetQueryCount();
-
-    caches_info->bitmap_cache_cur_item_num  = CacheManager::GetBitmapMruCache()->GetCurItemNum();
-    caches_info->bitmap_cache_hit_count     = CacheManager::GetBitmapMruCache()->GetCacheHitCount();
-    caches_info->bitmap_cache_query_count   = CacheManager::GetBitmapMruCache()->GetQueryCount();
-
-    caches_info->interpolate_cache_cur_item_num = CacheManager::GetSubpixelVarianceCache()->GetCurItemNum();
-    caches_info->interpolate_cache_hit_count    = CacheManager::GetSubpixelVarianceCache()->GetCacheHitCount();
-    caches_info->interpolate_cache_query_count  = CacheManager::GetSubpixelVarianceCache()->GetQueryCount();    
-    caches_info->text_info_cache_cur_item_num   = CacheManager::GetTextInfoCache()->GetCurItemNum();
-    caches_info->text_info_cache_hit_count      = CacheManager::GetTextInfoCache()->GetCacheHitCount();
-    caches_info->text_info_cache_query_count    = CacheManager::GetTextInfoCache()->GetQueryCount();
-
-    caches_info->word_info_cache_cur_item_num   = CacheManager::GetAssTagListMruCache()->GetCurItemNum();
-    caches_info->word_info_cache_hit_count      = CacheManager::GetAssTagListMruCache()->GetCacheHitCount();
-    caches_info->word_info_cache_query_count    = CacheManager::GetAssTagListMruCache()->GetQueryCount();    
-
-    caches_info->scanline_cache_cur_item_num = CacheManager::GetScanLineDataMruCache()->GetCurItemNum();
-    caches_info->scanline_cache_hit_count    = CacheManager::GetScanLineDataMruCache()->GetCacheHitCount();
-    caches_info->scanline_cache_query_count  = CacheManager::GetScanLineDataMruCache()->GetQueryCount();
-
-    caches_info->overlay_key_cache_cur_item_num = CacheManager::GetOverlayNoOffsetMruCache()->GetCurItemNum();
-    caches_info->overlay_key_cache_hit_count = CacheManager::GetOverlayNoOffsetMruCache()->GetCacheHitCount();
-    caches_info->overlay_key_cache_query_count = CacheManager::GetOverlayNoOffsetMruCache()->GetQueryCount();
-
-    caches_info->clipper_cache_cur_item_num = CacheManager::GetClipperAlphaMaskMruCache()->GetCurItemNum();
-    caches_info->clipper_cache_hit_count    = CacheManager::GetClipperAlphaMaskMruCache()->GetCacheHitCount();
-    caches_info->clipper_cache_query_count  = CacheManager::GetClipperAlphaMaskMruCache()->GetQueryCount();
-
-    return S_OK;
-}
-
-STDMETHODIMP XySubFilter::get_XyFlyWeightInfo( XyFlyWeightInfo* xy_fw_info )
-{
-    XY_LOG_INFO(xy_fw_info);
-    CheckPointer(xy_fw_info, S_FALSE);
-    CAutoLock cAutolock(&m_csFilter);
-
-    xy_fw_info->xy_fw_string_w.cur_item_num = XyFwStringW::GetCacher()->GetCurItemNum();
-    xy_fw_info->xy_fw_string_w.hit_count = XyFwStringW::GetCacher()->GetCacheHitCount();
-    xy_fw_info->xy_fw_string_w.query_count = XyFwStringW::GetCacher()->GetQueryCount();
-
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.cur_item_num = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCurItemNum();
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.hit_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCacheHitCount();
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.query_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetQueryCount();
-
-    return S_OK;
 }
 
 //
@@ -840,7 +766,7 @@ STDMETHODIMP XySubFilter::Enable(long lIndex, DWORD dwFlags)
         hr = get_LanguageName(i, &pName);
         if(SUCCEEDED(hr))
         {
-            UpdatePreferedLanguages(CString(pName));
+            UpdatePreferredLanguages(CString(pName));
             if(pName) CoTaskMemFree(pName);
         }
     }
@@ -1057,6 +983,39 @@ DWORD XySubFilter::ThreadProc()
 // ISubRenderProvider
 //
 
+struct XySubFilter::ConsumerParams
+{
+    CSize originalVideoSize, arAdjustedVideoSize;
+    CRect videoOutputRect, subtitleTargetRect;
+    CStringW yuvMatrix;
+    bool hasYuvMatrix = false;
+    int supportedLevels = 0;
+    ULONGLONG frameDuration = 0;
+
+    HRESULT Read(ISubRenderConsumer* consumer)
+    {
+        if (FAILED(consumer->GetSize("originalVideoSize", &originalVideoSize)) ||
+            originalVideoSize.cx <= 0 || originalVideoSize.cy <= 0 ||
+            FAILED(consumer->GetSize("arAdjustedVideoSize", &arAdjustedVideoSize)) ||
+            FAILED(consumer->GetRect("videoOutputRect", &videoOutputRect)) || videoOutputRect.IsRectEmpty() ||
+            FAILED(consumer->GetRect("subtitleTargetRect", &subtitleTargetRect)) || subtitleTargetRect.IsRectEmpty()) {
+            return E_UNEXPECTED;
+        }
+        LPWSTR value = nullptr;
+        int length = 0;
+        if (SUCCEEDED(consumer->GetString("yuvMatrix", &value, &length))) {
+            std::unique_ptr<WCHAR, decltype(&LocalFree)> owned(value, LocalFree);
+            if (length < 0 || (length && !value)) return E_UNEXPECTED;
+            if (length) yuvMatrix.SetString(value, length);
+            hasYuvMatrix = true;
+        }
+        if (FAILED(consumer->GetInt("supportedLevels", &supportedLevels))) supportedLevels = 0;
+        if (FAILED(consumer->GetUlonglong("frameRate", &frameDuration)) || !frameDuration)
+            frameDuration = 10000000 / 24;
+        return S_OK;
+    }
+};
+
 STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context )
 {
     TRACE_RENDERER_REQUEST_TIMING("Look up subpic for start:"<<start
@@ -1065,10 +1024,15 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
 
     HRESULT hr;
 
+    CComPtr<ISubRenderConsumer> consumer;
+    CComPtr<IFilterGraph> graph;
     CComPtr<IFilterGraph> pausedGraph;
     REFERENCE_TIME previousPausedPosition = UnknownMediaPosition;
     {
         CAutoLock lock(&m_csFilter);
+        if (!m_pGraph || !m_consumer) return VFW_E_WRONG_STATE;
+        graph = m_pGraph;
+        consumer = m_consumer;
         if (m_State == State_Paused && m_playback_rate != 1.0 && m_streams.UsesMediaTime()) {
             pausedGraph = m_pGraph;
             previousPausedPosition = m_paused_position;
@@ -1078,20 +1042,18 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
     // Query the selected media position without holding either filter lock.
     const auto pausedPosition = ReadGraphPosition(pausedGraph);
 
-    CComPtr<ISubRenderConsumer> consumer;
+    // Getters can synchronously call back into the provider or disconnect it.
+    ConsumerParams params;
+    hr = params.Read(consumer);
+    if (FAILED(hr)) return hr;
+
     CComPtr<IXySubRenderFrame> sub_render_frame;
     {
         CAutoLock cAutoLock(&m_csFilter);
 
-        if (!m_pGraph || !m_consumer)
-            return VFW_E_WRONG_STATE;
-        consumer = m_consumer;
-        hr = UpdateParamFromConsumer(consumer);
-        if (FAILED(hr))
-        {
-            XY_LOG_ERROR("Failed to get parameters from consumer.");
-            return hr;
-        }
+        if (graph != m_pGraph || consumer != m_consumer) return VFW_E_WRONG_STATE;
+        hr = ApplyConsumerParams(params);
+        if (FAILED(hr)) return hr;
 
         REFERENCE_TIME media_start = start;
         if (m_streams.UsesMediaTime() && m_playback_rate != 1.0)
@@ -1165,6 +1127,7 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
                 ASSERT(0);
             }
 
+            CAutoLock fields(&m_csProviderFields);
             m_xy_bool_opt[BOOL_IS_MOVABLE] = (!rts) || ((rts->IsMovable()) && ((rts->IsSimple()) || (m_xy_bool_opt[BOOL_ALLOW_MOVING])));
         }
     }
@@ -1174,7 +1137,7 @@ STDMETHODIMP XySubFilter::RequestFrame( REFERENCE_TIME start, REFERENCE_TIME sto
     CAutoLock consumer_lock(&m_csConsumer);
     {
         CAutoLock lock(&m_csFilter);
-        if (!m_pGraph || consumer != m_consumer) return VFW_E_WRONG_STATE;
+        if (graph != m_pGraph || consumer != m_consumer) return VFW_E_WRONG_STATE;
     }
     TRACE_RENDERER_REQUEST("Delivering " << XY_LOG_VAR_2_STR(sub_render_frame));
     return consumer->DeliverFrame(start, stop, context, sub_render_frame);
@@ -1572,7 +1535,7 @@ bool XySubFilter::Open(bool reload)
     }
 
     const int restored = m_streams.Replace(std::move(next), reload ? m_xy_int_opt[INT_SELECTED_LANGUAGE] : -1);
-    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferedLanguage());
+    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferredLanguage());
     CHECK_N_LOG(hr, "Failed to set option");
     if (S_FALSE == hr)
         UpdateSubtitle(); // make sure pSubPicProvider of our queue gets updated even if the stream number hasn't changed
@@ -1604,11 +1567,13 @@ void XySubFilter::UpdateSubtitle()
         if (auto* vob = dynamic_cast<CVobSubSettings*>(pSubStream))
         {
             ConfigureVobSub(*vob);
+            CAutoLock fields(&m_csProviderFields);
             m_xy_bool_opt[BOOL_IS_BITMAP] = true;
             m_xy_bool_opt[BOOL_IS_MOVABLE] = true;
         }
         else if(clsid == __uuidof(CXSUBSubtitle))
         {
+            CAutoLock fields(&m_csProviderFields);
             m_xy_bool_opt[BOOL_IS_BITMAP] = true;
             m_xy_bool_opt[BOOL_IS_MOVABLE] = true;
         }
@@ -1629,6 +1594,7 @@ void XySubFilter::UpdateSubtitle()
 
             pRTS->Deinit();
             playres = pRTS->m_dstScreenSize;
+            CAutoLock fields(&m_csProviderFields);
             m_xy_bool_opt[BOOL_IS_BITMAP] = false;
             m_xy_bool_opt[BOOL_IS_MOVABLE] = ((pRTS->IsMovable()) && ((pRTS->IsSimple()) || (m_xy_bool_opt[BOOL_ALLOW_MOVING])));
         }
@@ -1702,6 +1668,7 @@ void XySubFilter::UpdateSubtitle()
                 SupFileSubtitleProvider *sub = dynamic_cast<SupFileSubtitleProvider*>(pSubStream);
                 sub->SetYuvType(color_type, range_type);
             }
+            CAutoLock fields(&m_csProviderFields);
             m_xy_bool_opt[BOOL_IS_BITMAP] = true;
             m_xy_bool_opt[BOOL_IS_MOVABLE] = true;
         }
@@ -1760,236 +1727,64 @@ void XySubFilter::InvalidateSubtitle( REFERENCE_TIME rtInvalidate /*= -1*/, DWOR
     }
 }
 
-HRESULT XySubFilter::UpdateParamFromConsumer(ISubRenderConsumer* consumer)
+HRESULT XySubFilter::ApplyConsumerParams(const ConsumerParams& params)
 {
-
-#define GET_PARAM_FROM_CONSUMER(func, param, ret_addr) \
-    hr = func(param, ret_addr);\
-    if (FAILED(hr))\
-    {\
-        XY_LOG_ERROR("Failed to get "param" from consumer.");\
-        return E_UNEXPECTED;\
-    }
-
-    HRESULT hr = NOERROR;
-    CAutoLock cAutolock(&m_csFilter);
-
-    SIZE originalVideoSize;
-    GET_PARAM_FROM_CONSUMER(consumer->GetSize, "originalVideoSize", &originalVideoSize);
-    if (originalVideoSize.cx==0 || originalVideoSize.cy==0)
-    {
-        return E_UNEXPECTED;
-    }
-
-    SIZE arAdjustedVideoSize;
-    GET_PARAM_FROM_CONSUMER(consumer->GetSize, "arAdjustedVideoSize", &arAdjustedVideoSize);
-
-    RECT videoOutputRect;
-    GET_PARAM_FROM_CONSUMER(consumer->GetRect, "videoOutputRect", &videoOutputRect);
-    if (videoOutputRect.right<=videoOutputRect.left || videoOutputRect.bottom<=videoOutputRect.top)
-    {
-        return E_UNEXPECTED;
-    }
-
-    RECT subtitleTargetRect;
-    GET_PARAM_FROM_CONSUMER(consumer->GetRect, "subtitleTargetRect", &subtitleTargetRect);
-    if (subtitleTargetRect.right<=subtitleTargetRect.left || subtitleTargetRect.bottom<=subtitleTargetRect.top)
-    {
-        return E_UNEXPECTED;
-    }
-
-    LPWSTR str;
-    int len;
-    CStringW consumer_yuv_matrix = m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX];
-    hr = consumer->GetString("yuvMatrix", &str, &len);
-    if (FAILED(hr)) {
-        XY_LOG_WARN("Failed to get yuvMatrix from consumer.");
-    }
-    else
-    {
-        consumer_yuv_matrix = CStringW(str, len);
-        LocalFree(str);
-    }
-
-    int consumer_supported_levels = 0;
-    hr = consumer->GetInt("supportedLevels", &consumer_supported_levels);
-    if (FAILED(hr))
-    {
-        XY_LOG_INFO("Failed to get supportedLevels from consumer");
-        consumer_supported_levels = 0;
-    }
-
-    ULONGLONG rt_fps;
-    hr = consumer->GetUlonglong("frameRate", &rt_fps);
-    if (FAILED(hr))
-    {
-        XY_LOG_ERROR("Failed to get fps from consumer.");
-        rt_fps = 10000000.0/24.0;
-    }
-    //fix me: is it right?
-    //fix me: use REFERENCE_TIME instead?
-    double fps = 10000000.0/rt_fps;
+    double fps = 10000000.0 / params.frameDuration;
     if (m_streams.UsesMediaTime())
         fps /= m_playback_rate;
     bool update_subtitle = false;
 
-    if (m_xy_size_opt[SIZE_ORIGINAL_VIDEO]!=originalVideoSize)
+    if (m_xy_size_opt[SIZE_ORIGINAL_VIDEO]!=params.originalVideoSize)
     {
         XY_LOG_INFO("Size original video changed from "<<m_xy_size_opt[SIZE_ORIGINAL_VIDEO]
-            <<" to "<<originalVideoSize);
-        m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = originalVideoSize;
+            <<" to "<<params.originalVideoSize);
+        m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = params.originalVideoSize;
         update_subtitle = true;
     }
-    if (m_xy_size_opt[SIZE_AR_ADJUSTED_VIDEO]!=arAdjustedVideoSize)
+    if (m_xy_size_opt[SIZE_AR_ADJUSTED_VIDEO]!=params.arAdjustedVideoSize)
     {
         XY_LOG_INFO("Size AR adjusted video changed from "<<m_xy_size_opt[SIZE_AR_ADJUSTED_VIDEO]
-            <<" to "<<arAdjustedVideoSize);
-        m_xy_size_opt[SIZE_AR_ADJUSTED_VIDEO] = arAdjustedVideoSize;
+            <<" to "<<params.arAdjustedVideoSize);
+        m_xy_size_opt[SIZE_AR_ADJUSTED_VIDEO] = params.arAdjustedVideoSize;
         update_subtitle = true;
     }
-    if (m_xy_rect_opt[RECT_VIDEO_OUTPUT]!=videoOutputRect)
+    if (m_xy_rect_opt[RECT_VIDEO_OUTPUT]!=params.videoOutputRect)
     {
         XY_LOG_INFO("Video output rect changed from "<<m_xy_rect_opt[RECT_VIDEO_OUTPUT]
-            <<" to "<<videoOutputRect);
-        m_xy_rect_opt[RECT_VIDEO_OUTPUT] =videoOutputRect;
+            <<" to "<<params.videoOutputRect);
+        m_xy_rect_opt[RECT_VIDEO_OUTPUT] = params.videoOutputRect;
         update_subtitle = true;
     }
-    if (m_xy_rect_opt[RECT_SUBTITLE_TARGET]!=subtitleTargetRect)
+    if (m_xy_rect_opt[RECT_SUBTITLE_TARGET]!=params.subtitleTargetRect)
     {
         XY_LOG_INFO("Subtitle target rect changed from "<<m_xy_rect_opt[RECT_SUBTITLE_TARGET]
-            <<" to "<<subtitleTargetRect);
-        m_xy_rect_opt[RECT_SUBTITLE_TARGET] =subtitleTargetRect;
+            <<" to "<<params.subtitleTargetRect);
+        m_xy_rect_opt[RECT_SUBTITLE_TARGET] = params.subtitleTargetRect;
         update_subtitle = true;
     }
     if (m_xy_double_opt[DOUBLE_FPS]!=fps)
     {
         XY_LOG_INFO("FPS changed from "<<m_xy_double_opt[DOUBLE_FPS]
             <<" to "<<fps);
-        hr = XySetDouble(DOUBLE_FPS, fps);
-        CHECK_N_LOG(hr, "Failed to set option");
-        ASSERT(SUCCEEDED(hr));
+        const HRESULT hr = XySetDouble(DOUBLE_FPS, fps);
+        if (FAILED(hr)) return hr;
     }
-    if (m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX]!=consumer_yuv_matrix) {
+    if (params.hasYuvMatrix && m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX]!=params.yuvMatrix) {
         XY_LOG_INFO(L"Consumer yuv matrix changed from "<<m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX].GetString()
-        <<L" to "<<consumer_yuv_matrix.GetString());
-        m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX] = consumer_yuv_matrix;
+        <<L" to "<<params.yuvMatrix.GetString());
+        m_xy_str_opt[STRING_CONSUMER_YUV_MATRIX] = params.yuvMatrix;
         update_subtitle = true;
     }
-    if (m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]!=consumer_supported_levels)
+    if (m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]!=params.supportedLevels)
     {
         XY_LOG_INFO("Consumer supportedLevels changed from "<<m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS]
-            <<" to "<<consumer_supported_levels);
-        m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS] = consumer_supported_levels;
+            <<" to "<<params.supportedLevels);
+        m_xy_int_opt[INT_CONSUMER_SUPPORTED_LEVELS] = params.supportedLevels;
         update_subtitle = true;
     }
 
     if (update_subtitle) UpdateSubtitle();
-    return hr;
-}
-
-#define MAXPREFLANGS 5
-
-int XySubFilter::FindPreferedLanguage( bool fHideToo /*= true*/ )
-{
-    XY_LOG_INFO(XY_LOG_VAR_2_STR(fHideToo));
-    HRESULT hr = NOERROR;
-    AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-    int nLangs = 0;
-    hr = get_LanguageCount(&nLangs);
-    CHECK_N_LOG(hr, "Failed to get option");
-
-    if(nLangs <= 0) {
-        XY_LOG_WARN("There is NO languages yet");
-        return(0);
-    }
-
-    for(int i = 0; i < MAXPREFLANGS; i++)
-    {
-        CString tmp;
-        tmp.Format(IDS_RL_LANG, i);
-
-        CString lang = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), tmp);
-
-        if(!lang.IsEmpty())
-        {
-            for(int ret = 0; ret < nLangs; ret++)
-            {
-                CString l;
-                WCHAR* pName = NULL;
-                hr = get_LanguageName(ret, &pName);
-                CHECK_N_LOG(hr, "Failed to get option");
-
-                l = pName;
-                CoTaskMemFree(pName);
-
-                if(!l.CompareNoCase(lang)) return(ret);
-            }
-        }
-    }
-
-    return(0);
-}
-
-void XySubFilter::UpdatePreferedLanguages(CString l)
-{
-    XY_LOG_INFO(l);
-    AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-    CString langs[MAXPREFLANGS+1];
-
-    int i = 0, j = 0, k = -1;
-    for(; i < MAXPREFLANGS; i++)
-    {
-        CString tmp;
-        tmp.Format(IDS_RL_LANG, i);
-
-        langs[j] = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), tmp);
-
-        if(!langs[j].IsEmpty())
-        {
-            if(!langs[j].CompareNoCase(l)) k = j;
-            j++;
-        }
-    }
-
-    if(k == -1)
-    {
-        langs[k = j] = l;
-        j++;
-    }
-
-    // move the selected to the top of the list
-
-    while(k > 0)
-    {
-        CString tmp = langs[k]; langs[k] = langs[k-1]; langs[k-1] = tmp;
-        k--;
-    }
-
-    // move "Hide subtitles" to the last position if it wasn't our selection
-
-    CString hidesubs;
-    hidesubs.LoadString(IDS_M_HIDESUBTITLES);
-
-    for(k = 1; k < j; k++)
-    {
-        if(!langs[k].CompareNoCase(hidesubs)) break;
-    }
-
-    while(k < j-1)
-    {
-        CString tmp = langs[k]; langs[k] = langs[k+1]; langs[k+1] = tmp;
-        k++;
-    }
-
-    for(i = 0; i < j; i++)
-    {
-        CString tmp;
-        tmp.Format(IDS_RL_LANG, i);
-
-        theApp.WriteProfileString(ResStr(IDS_R_PREFLANGS), tmp, langs[i]);
-    }
+    return S_OK;
 }
 
 void XySubFilter::AddSubStream(ISubStream* pSubStream)

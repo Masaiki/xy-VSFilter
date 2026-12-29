@@ -63,8 +63,6 @@ public:
     // IDirectVobSub
     STDMETHODIMP get_LanguageName(int iLanguage, WCHAR** ppName);
 
-    STDMETHODIMP get_CachesInfo(CachesInfo* caches_info);
-    STDMETHODIMP get_XyFlyWeightInfo(XyFlyWeightInfo* xy_fw_info);
 
     // IDirectVobSub2
     STDMETHODIMP put_TextSettings(STSStyle* pDefStyle);
@@ -89,10 +87,9 @@ private:
     void UpdateSubtitle();
     void InvalidateSubtitle(REFERENCE_TIME rtInvalidate = -1, DWORD_PTR nSubtitleId = -1);
 
-    HRESULT UpdateParamFromConsumer(ISubRenderConsumer* consumer);
+    struct ConsumerParams;
+    HRESULT ApplyConsumerParams(const ConsumerParams& params);
 
-    int FindPreferedLanguage(bool fHideToo = true);
-    void UpdatePreferedLanguages(CString l);
 
     // the text input pin is using these
     void AddSubStream(ISubStream* pSubStream);

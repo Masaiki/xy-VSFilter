@@ -101,9 +101,8 @@ CDirectVobSubFilter::CDirectVobSubFilter(LPUNKNOWN punk, HRESULT* phr, const GUI
     m_tbid.fRunOnce = false;
     m_tbid.fShowIcon = (theApp.m_AppName.Find(_T("zplayer"), 0) < 0 || m_xy_bool_opt[BOOL_ENABLE_ZP_ICON]);
     m_tbid.get_backend = [&]() {
-        auto backend = NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
-        m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND] = static_cast<int>(backend);
-        return backend;
+        CAutoLock lock(&m_csSubLock);
+        return NormalizeBackend(m_xy_int_opt[INT_SUBTITLE_RENDER_BACKEND]);
     };
     m_tbid.get_actual_backend = [&]() {
         return GetActualSubtitleRenderBackend();
@@ -135,6 +134,7 @@ CDirectVobSubFilter::~CDirectVobSubFilter()
     // The worker may still need the subtitle lock to finish a reload.
     m_watcher.Stop();
     CAMThread::Close();
+    ::DeleteSystray(&m_hSystrayThread, &m_tbid);
     CAutoLock cAutoLock(&m_csSubLock);
     if(m_simple_provider)
     {
@@ -147,7 +147,6 @@ CDirectVobSubFilter::~CDirectVobSubFilter()
     for(size_t i = 0; i < m_pTextInput.GetCount(); i++)
         delete m_pTextInput[i];
 
-    ::DeleteSystray(&m_hSystrayThread, &m_tbid);
     XY_LOG_INFO("Deconstructed");
 }
 
@@ -531,18 +530,7 @@ void CDirectVobSubFilter::InitSubPicQueue()
     XY_LOG_INFO("");
     CAutoLock cAutoLock(&m_csSubLock);
 
-    CacheManager::GetPathDataMruCache()->SetMaxItemNum(m_xy_int_opt[INT_PATH_DATA_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetScanLineData2MruCache()->SetMaxItemNum(m_xy_int_opt[INT_SCAN_LINE_DATA_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetOverlayNoBlurMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_NO_BLUR_CACHE_MAX_ITEM_NUM]);
-    CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[INT_OVERLAY_CACHE_MAX_ITEM_NUM]);
-
-    XyFwGroupedDrawItemsHashKey::GetCacher()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-    CacheManager::GetBitmapMruCache()->SetMaxItemNum(m_xy_int_opt[INT_BITMAP_MRU_CACHE_ITEM_NUM]);
-
-    CacheManager::GetClipperAlphaMaskMruCache()->SetMaxItemNum(m_xy_int_opt[INT_CLIPPER_MRU_CACHE_ITEM_NUM]);
-    CacheManager::GetTextInfoCache()->SetMaxItemNum(m_xy_int_opt[INT_TEXT_INFO_CACHE_ITEM_NUM]);
-    CacheManager::GetAssTagListMruCache()->SetMaxItemNum(m_xy_int_opt[INT_ASS_TAG_LIST_CACHE_ITEM_NUM]);
-
+    ApplyCacheLimits();
 
 	m_simple_provider = NULL;
 
@@ -567,7 +555,7 @@ void CDirectVobSubFilter::InitSubPicQueue()
 	if(FAILED(hr)) m_simple_provider = NULL;
 
     m_xy_size_opt[SIZE_ORIGINAL_VIDEO] = CSize(m_w, m_h);
-	UpdateSubtitle(false);
+	UpdateSubtitle();
 
 	InitObj4OSD();
 }
@@ -633,107 +621,6 @@ STDMETHODIMP CDirectVobSubFilter::Count(DWORD* pcStreams)
 	return S_OK;
 }
 
-#define MAXPREFLANGS 5
-
-int CDirectVobSubFilter::FindPreferedLanguage(bool fHideToo)
-{
-    AFX_MANAGE_STATE(AfxGetStaticModuleState());
-    HRESULT hr = NOERROR;
-
-    int nLangs = 0;
-    hr = get_LanguageCount(&nLangs);
-    CHECK_N_LOG(hr, "Failed to get option");
-
-    if(nLangs <= 0) {
-        XY_LOG_WARN("There is NO languages yet");
-        return(0);
-    }
-
-	for(int i = 0; i < MAXPREFLANGS; i++)
-	{
-		CString tmp;
-		tmp.Format(IDS_RL_LANG, i);
-
-		CString lang = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), tmp);
-
-		if(!lang.IsEmpty())
-		{
-			for(int ret = 0; ret < nLangs; ret++)
-			{
-				CString l;
-				WCHAR* pName = NULL;
-				get_LanguageName(ret, &pName);
-				l = pName;
-				CoTaskMemFree(pName);
-
-				if(!l.CompareNoCase(lang)) return(ret);
-			}
-		}
-	}
-
-	return(0);
-}
-
-void CDirectVobSubFilter::UpdatePreferedLanguages(CString l)
-{
-	AFX_MANAGE_STATE(AfxGetStaticModuleState());
-
-	CString langs[MAXPREFLANGS+1];
-
-	int i = 0, j = 0, k = -1;
-	for(; i < MAXPREFLANGS; i++)
-	{
-		CString tmp;
-		tmp.Format(IDS_RL_LANG, i);
-
-		langs[j] = theApp.GetProfileString(ResStr(IDS_R_PREFLANGS), tmp);
-
-		if(!langs[j].IsEmpty())
-		{
-			if(!langs[j].CompareNoCase(l)) k = j;
-			j++;
-		}
-	}
-
-	if(k == -1)
-	{
-		langs[k = j] = l;
-		j++;
-	}
-
-	// move the selected to the top of the list
-
-	while(k > 0)
-	{
-		CString tmp = langs[k]; langs[k] = langs[k-1]; langs[k-1] = tmp;
-		k--;
-	}
-
-	// move "Hide subtitles" to the last position if it wasn't our selection
-
-	CString hidesubs;
-	hidesubs.LoadString(IDS_M_HIDESUBTITLES);
-
-	for(k = 1; k < j; k++)
-	{
-		if(!langs[k].CompareNoCase(hidesubs)) break;
-	}
-
-	while(k < j-1)
-	{
-		CString tmp = langs[k]; langs[k] = langs[k+1]; langs[k+1] = tmp;
-		k++;
-	}
-
-	for(i = 0; i < j; i++)
-	{
-		CString tmp;
-		tmp.Format(IDS_RL_LANG, i);
-
-		theApp.WriteProfileString(ResStr(IDS_R_PREFLANGS), tmp, langs[i]);
-	}
-}
-
 STDMETHODIMP CDirectVobSubFilter::Enable(long lIndex, DWORD dwFlags)
 {
     HRESULT hr = NOERROR;
@@ -764,7 +651,7 @@ STDMETHODIMP CDirectVobSubFilter::Enable(long lIndex, DWORD dwFlags)
         hr = get_LanguageName(i, &pName);
         if(SUCCEEDED(hr))
         {
-            UpdatePreferedLanguages(CString(pName));
+            UpdatePreferredLanguages(CString(pName));
             if(pName) CoTaskMemFree(pName);
         }
     }
@@ -941,72 +828,6 @@ STDMETHODIMP CDirectVobSubFilter::put_PreBuffering(bool fDoPreBuffering)
 	return hr;
 }
 
-STDMETHODIMP CDirectVobSubFilter::get_CachesInfo(CachesInfo* caches_info)
-{
-    XY_LOG_INFO(caches_info);
-    CheckPointer(caches_info, S_FALSE);
-    CAutoLock cAutoLock(&m_csSubLock);
-
-    caches_info->path_cache_cur_item_num    = CacheManager::GetPathDataMruCache()->GetCurItemNum();
-    caches_info->path_cache_hit_count       = CacheManager::GetPathDataMruCache()->GetCacheHitCount();
-    caches_info->path_cache_query_count     = CacheManager::GetPathDataMruCache()->GetQueryCount();
-    caches_info->scanline_cache2_cur_item_num= CacheManager::GetScanLineData2MruCache()->GetCurItemNum();
-    caches_info->scanline_cache2_hit_count   = CacheManager::GetScanLineData2MruCache()->GetCacheHitCount();
-    caches_info->scanline_cache2_query_count = CacheManager::GetScanLineData2MruCache()->GetQueryCount();
-    caches_info->non_blur_cache_cur_item_num= CacheManager::GetOverlayNoBlurMruCache()->GetCurItemNum();
-    caches_info->non_blur_cache_hit_count   = CacheManager::GetOverlayNoBlurMruCache()->GetCacheHitCount();
-    caches_info->non_blur_cache_query_count = CacheManager::GetOverlayNoBlurMruCache()->GetQueryCount();
-    caches_info->overlay_cache_cur_item_num = CacheManager::GetOverlayMruCache()->GetCurItemNum();
-    caches_info->overlay_cache_hit_count    = CacheManager::GetOverlayMruCache()->GetCacheHitCount();
-    caches_info->overlay_cache_query_count  = CacheManager::GetOverlayMruCache()->GetQueryCount();
-
-    caches_info->bitmap_cache_cur_item_num  = CacheManager::GetBitmapMruCache()->GetCurItemNum();
-    caches_info->bitmap_cache_hit_count     = CacheManager::GetBitmapMruCache()->GetCacheHitCount();
-    caches_info->bitmap_cache_query_count   = CacheManager::GetBitmapMruCache()->GetQueryCount();
-
-    caches_info->interpolate_cache_cur_item_num = CacheManager::GetSubpixelVarianceCache()->GetCurItemNum();
-    caches_info->interpolate_cache_hit_count    = CacheManager::GetSubpixelVarianceCache()->GetCacheHitCount();
-    caches_info->interpolate_cache_query_count  = CacheManager::GetSubpixelVarianceCache()->GetQueryCount();    
-    caches_info->text_info_cache_cur_item_num   = CacheManager::GetTextInfoCache()->GetCurItemNum();
-    caches_info->text_info_cache_hit_count      = CacheManager::GetTextInfoCache()->GetCacheHitCount();
-    caches_info->text_info_cache_query_count    = CacheManager::GetTextInfoCache()->GetQueryCount();
-    
-    caches_info->word_info_cache_cur_item_num   = CacheManager::GetAssTagListMruCache()->GetCurItemNum();
-    caches_info->word_info_cache_hit_count      = CacheManager::GetAssTagListMruCache()->GetCacheHitCount();
-    caches_info->word_info_cache_query_count    = CacheManager::GetAssTagListMruCache()->GetQueryCount();    
-
-    caches_info->scanline_cache_cur_item_num = CacheManager::GetScanLineDataMruCache()->GetCurItemNum();
-    caches_info->scanline_cache_hit_count    = CacheManager::GetScanLineDataMruCache()->GetCacheHitCount();
-    caches_info->scanline_cache_query_count  = CacheManager::GetScanLineDataMruCache()->GetQueryCount();
-    
-    caches_info->overlay_key_cache_cur_item_num = CacheManager::GetOverlayNoOffsetMruCache()->GetCurItemNum();
-    caches_info->overlay_key_cache_hit_count = CacheManager::GetOverlayNoOffsetMruCache()->GetCacheHitCount();
-    caches_info->overlay_key_cache_query_count = CacheManager::GetOverlayNoOffsetMruCache()->GetQueryCount();
-    
-    caches_info->clipper_cache_cur_item_num = CacheManager::GetClipperAlphaMaskMruCache()->GetCurItemNum();
-    caches_info->clipper_cache_hit_count    = CacheManager::GetClipperAlphaMaskMruCache()->GetCacheHitCount();
-    caches_info->clipper_cache_query_count  = CacheManager::GetClipperAlphaMaskMruCache()->GetQueryCount();
-
-    return S_OK;
-}
-
-STDMETHODIMP CDirectVobSubFilter::get_XyFlyWeightInfo( XyFlyWeightInfo* xy_fw_info )
-{
-    XY_LOG_INFO(xy_fw_info);
-    CheckPointer(xy_fw_info, S_FALSE);
-    CAutoLock cAutoLock(&m_csSubLock);
-    
-    xy_fw_info->xy_fw_string_w.cur_item_num = XyFwStringW::GetCacher()->GetCurItemNum();
-    xy_fw_info->xy_fw_string_w.hit_count = XyFwStringW::GetCacher()->GetCacheHitCount();
-    xy_fw_info->xy_fw_string_w.query_count = XyFwStringW::GetCacher()->GetQueryCount();
-
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.cur_item_num = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCurItemNum();
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.hit_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetCacheHitCount();
-    xy_fw_info->xy_fw_grouped_draw_items_hash_key.query_count = XyFwGroupedDrawItemsHashKey::GetCacher()->GetQueryCount();
-
-    return S_OK;
-}
-
 // IDirectVobSub2
 
 STDMETHODIMP CDirectVobSubFilter::put_TextSettings(STSStyle* pDefStyle)
@@ -1015,9 +836,7 @@ STDMETHODIMP CDirectVobSubFilter::put_TextSettings(STSStyle* pDefStyle)
 
 	if(hr == NOERROR)
 	{
-		//DbgLog((LOG_TRACE, 3, "%d %s:UpdateSubtitle(true)", __LINE__, __FUNCTION__));
-		//UpdateSubtitle(true);
-		UpdateSubtitle(false);
+		UpdateSubtitle();
 	}
 
 	return hr;
@@ -1469,19 +1288,18 @@ bool CDirectVobSubFilter::Open(bool reload)
 	}
 
     const int restored = m_streams.Replace(std::move(next), reload ? m_xy_int_opt[INT_SELECTED_LANGUAGE] : -1);
-    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferedLanguage());
+    hr = put_SelectedLanguage(restored >= 0 ? restored : FindPreferredLanguage());
     CHECK_N_LOG(hr, "Failed to set option");
     if(S_FALSE == hr)
-        UpdateSubtitle(false); // make sure pSubPicProvider of our queue gets updated even if the stream number hasn't changed
+        UpdateSubtitle(); // make sure pSubPicProvider of our queue gets updated even if the stream number hasn't changed
 
     m_watcher.SetFiles(std::move(files));
 
 	return !m_streams.Sources().empty();
 }
 
-void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
+void CDirectVobSubFilter::UpdateSubtitle()
 {
-    XY_LOG_INFO(fApplyDefStyle);
 	CAutoLock cAutolock(&m_csSubLock);
 
 	if(!m_simple_provider) return;
@@ -1498,7 +1316,7 @@ void CDirectVobSubFilter::UpdateSubtitle(bool fApplyDefStyle)
 
 		if (auto* vob = dynamic_cast<CVobSubSettings*>(pSubStream))
         {
-            if (fApplyDefStyle) ConfigureVobSub(*vob);
+            ConfigureVobSub(*vob);
         }
         else if(clsid == __uuidof(CRenderedTextSubtitle))
 		{
@@ -1837,7 +1655,7 @@ HRESULT CDirectVobSubFilter::OnOptionChanged( unsigned field )
     case SIZE_PLACEMENT_PERC:
     case INT_ASPECT_RATIO_SETTINGS:
     case BIN2_CUR_STYLES:
-        UpdateSubtitle(false);
+        UpdateSubtitle();
         break;
     case BOOL_VOBSUBSETTINGS_BUFFER:
     case BOOL_VOBSUBSETTINGS_POLYGONIZE:
@@ -1921,7 +1739,7 @@ STDMETHODIMP CDirectVobSubFilter::XySetBool( unsigned field, bool value )
         hr = E_NOTIMPL;
         break;
     case DirectVobSubXyOptions::BOOL_HIDE_SUBTITLES:
-        UpdateSubtitle(false);
+        UpdateSubtitle();
         break;
     default:
         break;
@@ -1942,7 +1760,7 @@ STDMETHODIMP CDirectVobSubFilter::XySetInt( unsigned field, int value )
     case DirectVobSubXyOptions::INT_COLOR_SPACE:
     case DirectVobSubXyOptions::INT_YUV_RANGE:
     case DirectVobSubXyOptions::INT_SUBPIXEL_POS_LEVEL:
-        UpdateSubtitle(false);
+        UpdateSubtitle();
         break;
     case DirectVobSubXyOptions::INT_OVERLAY_CACHE_MAX_ITEM_NUM:
         CacheManager::GetOverlayMruCache()->SetMaxItemNum(m_xy_int_opt[field]);
@@ -1972,7 +1790,7 @@ STDMETHODIMP CDirectVobSubFilter::XySetInt( unsigned field, int value )
         CacheManager::GetSubpixelVarianceCache()->SetMaxItemNum(m_xy_int_opt[field]);
         break;
     case DirectVobSubXyOptions::INT_SELECTED_LANGUAGE:
-        UpdateSubtitle(false);
+        UpdateSubtitle();
         break;
     default:
         break;
