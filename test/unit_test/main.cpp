@@ -9,16 +9,6 @@
 
 //#include "test_xy_filter.h"
 //#include "xy_filter_benchmark.h"
-#include "test_color_conv_table.h"
-#include "test_font_fallback.h"
-#include "test_libass_hinting.h"
-#include "test_libass_options.h"
-#include "test_libass_log.h"
-#include "test_media_side_data.h"
-#include "test_video_info2_color_info.h"
-#include "test_alphablend.h"
-#include "test_vobsub_rar.h"
-#include "test_vsfilter_mod.h"
 #include "test_overall.h"
 
 #ifdef DEBUG
@@ -41,24 +31,25 @@ int wmain(int argc, wchar_t ** argv)
         return RUN_ALL_TESTS();
     }
 
-    if (argc != 2) {
-        std::wcerr << argv[0] << L" script_name [GoogleTest options]" << std::endl;
+    if (argc > 2) {
+        std::wcerr << argv[0] << L" [script_name] [GoogleTest options]" << std::endl;
         return 1;
     }
-    const int length = WideCharToMultiByte(CP_UTF8, 0, argv[1], -1,
-                                           NULL, 0, NULL, NULL);
-    if (!length) {
-        std::wcerr << L"Cannot encode script path: " << argv[1] << std::endl;
-        return 1;
-    }
-    std::vector<char> filename(length);
-    if (!WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, filename.data(), length,
-                            NULL, NULL) || !OpenTestScript(filename.data())) {
-        std::wcerr << L"Cannot open test script: " << argv[1] << std::endl;
-        return 1;
+    if (argc == 2) {
+        const int length = WideCharToMultiByte(CP_UTF8, 0, argv[1], -1,
+                                               NULL, 0, NULL, NULL);
+        if (!length) {
+            std::wcerr << L"Cannot encode script path: " << argv[1] << std::endl;
+            return 1;
+        }
+        std::vector<char> filename(length);
+        if (!WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, filename.data(), length,
+                                 NULL, NULL)) {
+            std::wcerr << L"Cannot encode script path: " << argv[1] << std::endl;
+            return 1;
+        }
+        SetTestScriptPath(filename.data());
     }
 
-    const int result = RUN_ALL_TESTS();
-    CloseTestScript();
-    return result;
+    return RUN_ALL_TESTS();
 }

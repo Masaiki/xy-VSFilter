@@ -1,7 +1,10 @@
-#pragma once
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 #include "VsFilterCompatibility.h"
 #include "RTS.h"
@@ -245,6 +248,279 @@ TEST(VsFilterModTest, PathEqualityAndHashIgnoreSignedZero)
     equivalent.RecomputePathHash();
     EXPECT_TRUE(original.SamePath(equivalent));
     EXPECT_EQ(original.path_hash, equivalent.path_hash);
+}
+
+TEST(VsFilterModTest, PathCacheKeysLayerGdiAndScanlineInputs)
+{
+    STSStyle style;
+    FwSTSStyle flyweight_style(style);
+
+    auto first = std::make_shared<ModStyleState>();
+    first->feature_mask = MOD_FEATURE_Z | MOD_FEATURE_RANDOM | MOD_FEATURE_DISTORT;
+    first->z = 10;
+    first->random_x = 3;
+    first->distort_x[1] = 1.25;
+    first->paint[0].mode = MOD_PAINT_GRADIENT;
+    first->paint[0].colors[0] = 0x00112233;
+    first->RecomputePathHash();
+
+    auto second = std::make_shared<ModStyleState>(*first);
+    second->z = 25;
+    second->distort_y[1] = 0.75;
+    second->paint[0].colors[0] = 0x00445566;
+    second->RecomputePathHash();
+
+    CPolygon first_word(flyweight_style, L"m 0 0 l 8 0 8 8",
+        0, 0, 0, 1, 1, 0, 1, 1, false, first);
+    CPolygon second_word(flyweight_style, L"m 0 0 l 8 0 8 8",
+        0, 0, 0, 1, 1, 0, 1, 1, false, second);
+    PathDataCacheKey first_path(first_word), second_path(second_word);
+    first_path.UpdateHashValue();
+    second_path.UpdateHashValue();
+    EXPECT_TRUE(first_path == second_path);
+    EXPECT_EQ(first_path.GetHashValue(), second_path.GetHashValue());
+
+    ScanLineData2CacheKey first_scan(first_word, CPoint(7, 9));
+    ScanLineData2CacheKey second_scan(second_word, CPoint(7, 9));
+    first_scan.UpdateHashValue();
+    second_scan.UpdateHashValue();
+    EXPECT_FALSE(first_scan == second_scan);
+    EXPECT_NE(first_scan.GetHashValue(), second_scan.GetHashValue());
+
+    second->z = 10;
+    second->distort_y[1] = 1;
+    second->RecomputePathHash();
+    CPolygon restored_word(flyweight_style, L"m 0 0 l 8 0 8 8",
+        0, 0, 0, 1, 1, 0, 1, 1, false, second);
+    ScanLineData2CacheKey restored_scan(restored_word, CPoint(7, 9));
+    restored_scan.UpdateHashValue();
+    EXPECT_TRUE(first_scan == restored_scan);
+    EXPECT_EQ(first_scan.GetHashValue(), restored_scan.GetHashValue());
+
+    // Mutating the source state must not change an already constructed key.
+    second->z = 25;
+    second->RecomputePathHash();
+    CPolygon moved_word(flyweight_style, L"m 0 0 l 8 0 8 8",
+        0, 0, 0, 1, 1, 0, 1, 1, false, second);
+    PathDataCacheKey moved_path(moved_word);
+    moved_path.UpdateHashValue();
+    EXPECT_TRUE(first_path == moved_path);
+    EXPECT_EQ(first_path.GetHashValue(), moved_path.GetHashValue());
+    ScanLineData2CacheKey changed_scan(moved_word, CPoint(7, 9));
+    changed_scan.UpdateHashValue();
+    EXPECT_FALSE(first_scan == changed_scan);
+}
+
+TEST(VsFilterModTest, GeometryCacheKeysDoNotRetainPaintResources)
+{
+    STSStyle style;
+    FwSTSStyle flyweight_style(style);
+    auto state = std::make_shared<ModStyleState>();
+    state->feature_mask = MOD_FEATURE_Z;
+    state->z = 12;
+    state->paint[0].mode = MOD_PAINT_IMAGE;
+    const BYTE rgba[] = {17, 34, 51, 255};
+    state->paint[0].image = std::make_shared<ModImageResource>(
+        1, 1, rgba, sizeof(rgba), L"memory.png");
+    state->RecomputePathHash();
+    std::weak_ptr<const ModImageResource> image = state->paint[0].image;
+
+    std::unique_ptr<PathDataCacheKey> path_key;
+    std::unique_ptr<ScanLineData2CacheKey> scan_key;
+    std::unique_ptr<OverlayNoBlurKey> overlay_no_blur_key;
+    std::unique_ptr<OverlayKey> overlay_key;
+    {
+        CPolygon word(flyweight_style, L"m 0 0 l 4 0 4 4",
+            0, 0, 0, 1, 1, 0, 1, 1, false, state);
+        path_key.reset(new PathDataCacheKey(word));
+        scan_key.reset(new ScanLineData2CacheKey(word, CPoint(0, 0)));
+        overlay_no_blur_key.reset(new OverlayNoBlurKey(word, CPoint(1, 2), CPoint(0, 0)));
+        overlay_key.reset(new OverlayKey(word, CPoint(1, 2), CPoint(0, 0)));
+        path_key->UpdateHashValue();
+        scan_key->UpdateHashValue();
+        overlay_no_blur_key->UpdateHashValue();
+        overlay_key->UpdateHashValue();
+        EXPECT_FALSE(image.expired());
+    }
+    state.reset();
+    EXPECT_TRUE(image.expired());
+}
+
+TEST(VsFilterModTest, DerivedGeometryKeysTreatSignedZeroAsEqual)
+{
+    STSStyle style;
+    FwSTSStyle flyweight_style(style);
+    auto original = std::make_shared<ModStyleState>();
+    original->feature_mask = MOD_FEATURE_Z | MOD_FEATURE_DISTORT;
+    original->distort_x[0] = 1.05;
+    original->RecomputePathHash();
+    auto equivalent = std::make_shared<ModStyleState>(*original);
+    equivalent->z = -0.0;
+    equivalent->distort_x[2] = -0.0;
+    equivalent->distort_y[0] = -0.0;
+    equivalent->RecomputePathHash();
+
+    CPolygon first_word(flyweight_style, L"m 0 0 l 4 0 4 4",
+        0, 0, 0, 1, 1, 0, 0.0, 0.0, false, original);
+    CPolygon second_word(flyweight_style, L"m 0 0 l 4 0 4 4",
+        0, 0, 0, 1, 1, 0, -0.0, -0.0, false, equivalent);
+
+    PathDataCacheKey path_first(first_word), path_second(second_word);
+    path_first.UpdateHashValue();
+    path_second.UpdateHashValue();
+    EXPECT_TRUE(path_first == path_second);
+    EXPECT_EQ(path_first.GetHashValue(), path_second.GetHashValue());
+
+    ScanLineData2CacheKey scan_first(first_word, CPoint(0, 0));
+    ScanLineData2CacheKey scan_second(second_word, CPoint(0, 0));
+    scan_first.UpdateHashValue();
+    scan_second.UpdateHashValue();
+    EXPECT_TRUE(scan_first == scan_second);
+    EXPECT_EQ(scan_first.GetHashValue(), scan_second.GetHashValue());
+
+    OverlayNoBlurKey blur_first(first_word, CPoint(1, 2), CPoint(0, 0));
+    OverlayNoBlurKey blur_second(second_word, CPoint(1, 2), CPoint(0, 0));
+    blur_first.UpdateHashValue();
+    blur_second.UpdateHashValue();
+    EXPECT_TRUE(blur_first == blur_second);
+    EXPECT_EQ(blur_first.GetHashValue(), blur_second.GetHashValue());
+
+    OverlayKey full_first(first_word, CPoint(1, 2), CPoint(0, 0));
+    OverlayKey full_second(second_word, CPoint(1, 2), CPoint(0, 0));
+    full_first.UpdateHashValue();
+    full_second.UpdateHashValue();
+    EXPECT_TRUE(full_first == full_second);
+    EXPECT_EQ(full_first.GetHashValue(), full_second.GetHashValue());
+}
+
+TEST(VsFilterModTest, PaintSourceHashComparesActualColorTransform)
+{
+    const BYTE rgba[] = {17, 34, 51, 128};
+    ModStyleState image_state;
+    image_state.paint[0].mode = MOD_PAINT_IMAGE;
+    image_state.paint[0].image = std::make_shared<ModImageResource>(
+        1, 1, rgba, sizeof(rgba), L"memory.png");
+    const DWORD solid_colors[2] = {0xff112233, 0};
+    const CRect rect(0, 0, 16, 16);
+    const CRect other_clip(2, 3, 10, 12);
+
+    XyRenderSettings base_settings;
+    XySubRenderFrameConfig base_config(XY_CS_ARGB, rect, rect, base_settings);
+    XyRenderSettings geometry_settings;
+    geometry_settings.subpixel.SetSubpixelLevel(SubpixelPositionControler::FOUR_X_FOUR);
+    XySubRenderFrameConfig geometry_config(XY_CS_ARGB, CRect(4, 4, 20, 20),
+        other_clip, geometry_settings);
+    const auto base = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, base_config);
+    const auto geometry = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, geometry_config);
+    ASSERT_TRUE(base && geometry);
+    EXPECT_TRUE(*base == *geometry);
+    EXPECT_EQ(base->GetHash(), geometry->GetHash());
+    EXPECT_EQ(0x80112233, base->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
+
+    XyRenderSettings tv_settings;
+    tv_settings.tv_level = true;
+    XySubRenderFrameConfig tv_config(XY_CS_ARGB, rect, rect, tv_settings);
+    const auto tv = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, tv_config);
+    ASSERT_TRUE(tv);
+    EXPECT_FALSE(*base == *tv);
+    EXPECT_NE(base->GetHash(), tv->GetHash());
+    EXPECT_EQ(ColorConvTable::RGB_PC_TO_TV(0x80112233),
+        tv->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
+
+    XyRenderSettings compact_pc_settings;
+    compact_pc_settings.compact_correction = true;
+    XyRenderSettings compact_tv_settings;
+    compact_tv_settings.compact_correction = true;
+    compact_tv_settings.tv_level = true;
+    XySubRenderFrameConfig compact_pc_config(XY_CS_ARGB, rect, rect, compact_pc_settings);
+    XySubRenderFrameConfig compact_tv_config(XY_CS_ARGB, rect, rect, compact_tv_settings);
+    const auto compact_pc = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, compact_pc_config);
+    const auto compact_tv = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, compact_tv_config);
+    ASSERT_TRUE(compact_pc && compact_tv);
+    EXPECT_FALSE(*base == *compact_pc);
+    EXPECT_NE(base->GetHash(), compact_pc->GetHash());
+    EXPECT_FALSE(*compact_pc == *compact_tv);
+    EXPECT_NE(compact_pc->GetHash(), compact_tv->GetHash());
+
+    XyRenderSettings yuv_settings;
+    XyRenderSettings bt709_settings;
+    bt709_settings.matrix = ColorConvTable::BT709;
+    XyRenderSettings pc_range_settings;
+    pc_range_settings.range = ColorConvTable::RANGE_PC;
+    XySubRenderFrameConfig yuv_config(XY_CS_AYUV, rect, rect, yuv_settings);
+    XySubRenderFrameConfig bt709_config(XY_CS_AYUV, rect, rect, bt709_settings);
+    XySubRenderFrameConfig pc_range_config(XY_CS_AYUV, rect, rect, pc_range_settings);
+    const auto yuv = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, yuv_config);
+    const auto bt709 = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, bt709_config);
+    const auto pc_range = CreateModPaintSource(image_state, 0, -1, solid_colors, 0, pc_range_config);
+    ASSERT_TRUE(yuv && bt709 && pc_range);
+    EXPECT_FALSE(*yuv == *bt709);
+    EXPECT_NE(yuv->GetHash(), bt709->GetHash());
+    EXPECT_FALSE(*yuv == *pc_range);
+    EXPECT_NE(yuv->GetHash(), pc_range->GetHash());
+    EXPECT_EQ(yuv_config.TransColor(0x80112233),
+        yuv->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
+    EXPECT_NE(yuv->GetColor(0, 0, 0, 1, 1, 0, 0, 0),
+        bt709->GetColor(0, 0, 0, 1, 1, 0, 0, 0));
+
+    // Flags and equivalent spaces that do not change TransColor compare equal.
+    XyRenderSettings ignored_flags;
+    ignored_flags.compact_correction = true;
+    ignored_flags.tv_level = true;
+    XySubRenderFrameConfig yuv_flags_config(XY_CS_AYUV, rect, rect, ignored_flags);
+    XySubRenderFrameConfig planar_config(XY_CS_AYUV_PLANAR, rect, rect, yuv_settings);
+    XySubRenderFrameConfig argb_f_config(XY_CS_ARGB_F, rect, rect, base_settings);
+    XyRenderSettings none_settings;
+    none_settings.matrix = ColorConvTable::NONE;
+    none_settings.range = ColorConvTable::RANGE_NONE;
+    XySubRenderFrameConfig yuv_none_config(XY_CS_AYUV, rect, rect, none_settings);
+    const auto yuv_flags = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, yuv_flags_config);
+    const auto planar = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, planar_config);
+    const auto argb_f = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, argb_f_config);
+    const auto yuv_none = CreateModPaintSource(
+        image_state, 0, -1, solid_colors, 0, yuv_none_config);
+    ASSERT_TRUE(yuv_flags && planar && argb_f && yuv_none);
+    EXPECT_TRUE(*yuv == *yuv_flags);
+    EXPECT_EQ(yuv->GetHash(), yuv_flags->GetHash());
+    EXPECT_TRUE(*yuv == *planar);
+    EXPECT_EQ(yuv->GetHash(), planar->GetHash());
+    EXPECT_TRUE(*base == *argb_f);
+    EXPECT_EQ(base->GetHash(), argb_f->GetHash());
+    EXPECT_TRUE(*yuv == *yuv_none);
+    EXPECT_EQ(yuv->GetHash(), yuv_none->GetHash());
+}
+
+TEST(VsFilterModTest, DefaultFrameConfigInitializesGeometryAndMatrix)
+{
+    XySubRenderFrameConfig first, second;
+    EXPECT_EQ(0, first.output_rect.left);
+    EXPECT_EQ(0, first.output_rect.top);
+    EXPECT_EQ(0, first.output_rect.right);
+    EXPECT_EQ(0, first.output_rect.bottom);
+    EXPECT_EQ(0, first.clip_rect.left);
+    EXPECT_EQ(0, first.clip_rect.top);
+    EXPECT_EQ(0, first.clip_rect.right);
+    EXPECT_EQ(0, first.clip_rect.bottom);
+    EXPECT_EQ(XY_CS_ARGB, first.xy_color_space);
+    EXPECT_TRUE(first == second);
+    EXPECT_EQ(0x80112233, first.TransColor(0x80112233));
+
+    const CRect rect(0, 0, 4, 4);
+    XyRenderSettings bt601_settings;
+    XyRenderSettings bt709_settings;
+    bt709_settings.matrix = ColorConvTable::BT709;
+    XySubRenderFrameConfig rgb601(XY_CS_ARGB, rect, rect, bt601_settings);
+    XySubRenderFrameConfig rgb709(XY_CS_ARGB, rect, rect, bt709_settings);
+    EXPECT_TRUE(rgb601 == rgb709);
+    XySubRenderFrameConfig yuv601(XY_CS_AYUV, rect, rect, bt601_settings);
+    XySubRenderFrameConfig yuv709(XY_CS_AYUV, rect, rect, bt709_settings);
+    EXPECT_FALSE(yuv601 == yuv709);
+    EXPECT_NE(yuv601.TransColor(0xffcc3300), yuv709.TransColor(0xffcc3300));
 }
 
 TEST(VsFilterModTest, SwitchesSemanticsWithoutDiscardingLexicalTagCache)
@@ -516,12 +792,12 @@ TEST(VsFilterModTest, SeparatesRasterCachesByModGeometryState)
     first->z = 15.48483 * 80;
     first->RecomputePathHash();
     word->m_mod_style = first;
-    PathDataCacheKey near_key(*word);
+    ScanLineData2CacheKey near_key(*word, CPoint(0, 0));
     auto second = std::make_shared<ModStyleState>(*first);
     second->z = 30.87822 * 80;
     second->path_hash = first->path_hash;
     word->m_mod_style = second;
-    PathDataCacheKey far_key(*word);
+    ScanLineData2CacheKey far_key(*word, CPoint(0, 0));
     EXPECT_EQ(near_key.UpdateHashValue(), far_key.UpdateHashValue());
     EXPECT_FALSE(near_key == far_key);
 }
@@ -1547,7 +1823,8 @@ TEST(VsFilterModTest, DefaultModeDegradesMoverToMoveEffect)
     ASSERT_EQ(S_OK, renderer.ParseScript(500 * 10000i64, 25.0, &subtitles));
     ASSERT_FALSE(subtitles.IsEmpty());
     ASSERT_TRUE(subtitles.GetHead().s->HasMovement());
-    EXPECT_EQ(nullptr, subtitles.GetHead().s->m_mod_effects.get());
+    EXPECT_FALSE(subtitles.GetHead().s->HasOrigin());
+    EXPECT_EQ(nullptr, subtitles.GetHead().s->m_clipMotion.get());
 }
 
 // MOD-only tags whose shorter prefixes match no legacy command are skipped
@@ -1574,7 +1851,8 @@ TEST(VsFilterModTest, DefaultModeSkipsModTagsWithoutLegacyPrefix)
     ASSERT_NE(nullptr, jitter_word.get());
     EXPECT_EQ(nullptr, z_word->m_mod_style.get());
     EXPECT_EQ(nullptr, jitter_word->m_mod_style.get());
-    EXPECT_EQ(nullptr, subtitles.GetHead().s->m_mod_effects.get());
+    EXPECT_FALSE(subtitles.GetHead().s->HasOrigin());
+    EXPECT_EQ(nullptr, subtitles.GetHead().s->m_clipMotion.get());
 }
 
 TEST(VsFilterModTest, ModModeScalesGeometryMatchingTargetScale)
@@ -1699,7 +1977,9 @@ TEST(VsFilterModTest, FirstValidOriginAndMovementWinAcrossDialects)
         const auto& first = moving.GetHead();
         EXPECT_EQ(CPoint(10 * 8, 20 * 8), first.org2);
         EXPECT_EQ(mod ? CPoint(10 * 8, 5 * 8) : CPoint(3 * 8, 4 * 8), first.org);
-        EXPECT_EQ(nullptr, first.s->m_mod_effects.get());
+        ASSERT_TRUE(first.s->HasOrigin());
+        EXPECT_TRUE(first.s->m_origin->IsFixed());
+        EXPECT_EQ(nullptr, first.s->m_clipMotion.get());
         const auto a = FindTextWord(first.s, 0);
         ASSERT_NE(nullptr, a.get());
         EXPECT_EQ(nullptr, a->m_mod_style.get());
@@ -1749,7 +2029,8 @@ TEST(VsFilterModTest, SamplesFractionalMovementAndDrawingBaselineInBothModes)
             ASSERT_FALSE(lines.IsEmpty());
             const auto& line = lines.GetHead();
             EXPECT_EQ(CPoint(sample[1], 166), line.org);
-            EXPECT_EQ(nullptr, line.s->m_mod_effects.get());
+            EXPECT_FALSE(line.s->HasOrigin());
+            EXPECT_EQ(nullptr, line.s->m_clipMotion.get());
             ASSERT_NE(nullptr, line.s->m_simplePolygon);
             EXPECT_EQ(6, line.s->m_simplePolygon->m_descent);
             EXPECT_EQ(sample[0] >= 1000, line.s->HasFixedCoverage());

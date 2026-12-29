@@ -30,6 +30,36 @@
     <ClCompile Include="subtitle_input_contract_test.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="test_alphablend.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_color_conv_table.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_font_fallback.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_libass_hinting.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_libass_log.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_libass_options.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_media_side_data.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_video_info2_color_info.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_vobsub_rar.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="test_vsfilter_mod.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -42,36 +72,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="subpic_alphablend_test_data.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_alphablend.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_color_conv_table.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_font_fallback.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_libass_hinting.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_libass_log.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_libass_options.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_media_side_data.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_video_info2_color_info.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_vobsub_rar.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="test_vsfilter_mod.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="test_instrinsics_macro.h">

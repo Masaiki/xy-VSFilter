@@ -1,8 +1,8 @@
-#ifndef __TEST_VIDEO_INFO2_COLOR_INFO_H__
-#define __TEST_VIDEO_INFO2_COLOR_INFO_H__
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cstring>
+#include <string>
 #include <baseclasses/streams.h>
 #include <dvdmedia.h>
 #include "moreuuids.h"
@@ -868,5 +868,3 @@ TEST_F(BaseVideoFilterTest, PreservesPaddingFlagsWithoutColorInfo)
 }
 
 }
-
-#endif // __TEST_VIDEO_INFO2_COLOR_INFO_H__

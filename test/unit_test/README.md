@@ -43,7 +43,16 @@ To select or repeat tests after building, run from the repository root:
 
 ```powershell
 ./bin/lib_17.0/x64/Release/unit_test.exe --gtest_list_tests
-./bin/lib_17.0/x64/Release/unit_test.exe test/unit_test/fixtures/libass_regression.ass --gtest_filter=OverallTest.* --gtest_repeat=2
+./bin/lib_17.0/x64/Release/unit_test.exe --gtest_filter=OverallTest.* --gtest_repeat=2
+```
+
+The `OverallTest` CSRI suite uses
+`test/unit_test/fixtures/libass_regression.ass` by default. Pass another
+subtitle path as the positional argument before the GoogleTest options to
+override it, for example:
+
+```powershell
+./bin/lib_17.0/x64/Release/unit_test.exe custom.ass --gtest_filter=OverallTest.*
 ```
 
 `AlphaBlendTest` compares YV12, NV12 and P010/P016 output against scalar

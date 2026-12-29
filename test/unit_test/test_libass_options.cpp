@@ -1,6 +1,7 @@
-#pragma once
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
+#include <limits>
+#include <vector>
 
 #include "LibassRenderOptions.h"
 #include "RTS.h"
@@ -74,6 +75,14 @@ TEST(LibassOptionsTest, ClampsDoubleValues)
     EXPECT_DOUBLE_EQ(-1000.0, options.line_spacing);
     EXPECT_DOUBLE_EQ(0.0, options.line_position);
     EXPECT_DOUBLE_EQ(-1.0, options.prune_delay);
+}
+
+TEST(LibassOptionsTest, NaNUsesEachOptionDefault)
+{
+    LibassRenderOptions opts;
+    opts.font_scale = opts.line_spacing = opts.line_position = opts.prune_delay =
+        std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(NormalizeLibassRenderOptions(opts) == LibassRenderOptions{});
 }
 
 TEST(LibassOptionsTest, OverrideBitsFollowMpvSemantics)

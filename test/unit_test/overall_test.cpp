@@ -13,30 +13,22 @@
 #include <string>
 #include <vector>
 
+#include "test_overall.h"
+
 using namespace std;
 
 
 extern "C" __declspec(dllimport) void VS_CC VapourSynthPluginInit2(VSPlugin*, const VSPLUGINAPI*);
 
-static string scriptPath;
-csri_inst * g_csri_inst_yyy = NULL;
-
-void CloseTestScript()
+namespace
 {
-    if (g_csri_inst_yyy) {
-        csri_close(g_csri_inst_yyy);
-        g_csri_inst_yyy = NULL;
-    }
+const char kDefaultTestScriptPath[] = "test\\unit_test\\fixtures\\libass_regression.ass";
+string scriptPath = kDefaultTestScriptPath;
 }
 
-bool OpenTestScript( const char *filename )
+void SetTestScriptPath(const char *filename)
 {
-    CloseTestScript();
-    scriptPath = filename;
-    csri_rend * csri_rend_xxx = csri_renderer_default();
-
-    g_csri_inst_yyy = csri_open_file(csri_rend_xxx, filename, NULL);
-    return g_csri_inst_yyy != NULL;
+    scriptPath = filename && *filename ? filename : kDefaultTestScriptPath;
 }
 
 namespace
@@ -1136,27 +1128,23 @@ TEST(OverallTest, VirtualDubScriptRendersTextThroughPluginProvider)
 }
 #endif
 
-TEST(OverallTest, RejectsUnsupportedPixelFormats)
+namespace
 {
-    ASSERT_TRUE(g_csri_inst_yyy != NULL);
-    csri_fmt format = { CSRI_F_BGR_, 640, 360 };
-    ASSERT_EQ(0, csri_request_fmt(g_csri_inst_yyy, &format));
-    for (const csri_pixfmt unsupported : { CSRI_F_BGR, CSRI_F_YUY2, CSRI_F_YV12 }) {
-        SCOPED_TRACE(static_cast<int>(unsupported));
-        format.pixfmt = unsupported;
-        EXPECT_NE(0, csri_request_fmt(g_csri_inst_yyy, &format));
-    }
+csri_inst* OpenScriptInstance()
+{
+    return csri_open_file(csri_renderer_default(), scriptPath.c_str(), NULL);
 }
 
-void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, double start/*=0*/, double end/*=60*/ )
+void RenderOverall(csri_inst* instance, float fps, int width, int height,
+    double start, double end)
 {
-    ASSERT_TRUE(g_csri_inst_yyy != NULL);
+    ASSERT_TRUE(instance != NULL);
     ASSERT_GT(fps, 0);
     ASSERT_GT(width, 0);
     ASSERT_GT(height, 0);
     ASSERT_LT(start, end);
     csri_fmt fmt = { CSRI_F_BGR_, static_cast<unsigned>(width), static_cast<unsigned>(height) };
-    ASSERT_EQ(0, csri_request_fmt(g_csri_inst_yyy, &fmt));
+    ASSERT_EQ(0, csri_request_fmt(instance, &fmt));
 
     const size_t stride = (static_cast<size_t>(width) * 4 + 15) & ~size_t(15);
     const size_t frame_size = stride * height;
@@ -1171,7 +1159,7 @@ void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, dou
 
     for (double time=start;time<end;time+=1/fps)
     {
-        csri_render(g_csri_inst_yyy, &frame, time);
+        csri_render(instance, &frame, time);
     }
     EXPECT_TRUE(std::any_of(pixels, pixels + frame_size,
                            [](unsigned char value) { return value != 0; }))
@@ -1180,4 +1168,38 @@ void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, dou
                            [](unsigned char value) { return value == 0xA5; }));
     EXPECT_TRUE(std::all_of(pixels + frame_size, buf.data() + buf.size(),
                            [](unsigned char value) { return value == 0xA5; }));
+}
+}
+
+TEST(OverallTest, RendersVisiblePixelsThroughCsri)
+{
+    csri_inst* instance = OpenScriptInstance();
+    ASSERT_TRUE(instance != NULL) << "Cannot open test script: " << scriptPath;
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        RenderOverall(instance, 25, 1280, 720, 0, 60);
+    }
+    csri_close(instance);
+}
+
+TEST(OverallTest, RejectsUnsupportedPixelFormats)
+{
+    csri_inst* instance = OpenScriptInstance();
+    ASSERT_TRUE(instance != NULL) << "Cannot open test script: " << scriptPath;
+    csri_fmt format = { CSRI_F_BGR_, 640, 360 };
+    ASSERT_EQ(0, csri_request_fmt(instance, &format));
+    for (const csri_pixfmt unsupported : { CSRI_F_BGR, CSRI_F_YUY2, CSRI_F_YV12 }) {
+        SCOPED_TRACE(static_cast<int>(unsupported));
+        format.pixfmt = unsupported;
+        EXPECT_NE(0, csri_request_fmt(instance, &format));
+    }
+    csri_close(instance);
+}
+
+void OverallTest( float fps /*=25*/, int width/*=1280*/, int height/*=720*/, double start/*=0*/, double end/*=60*/ )
+{
+    csri_inst* instance = OpenScriptInstance();
+    ASSERT_TRUE(instance != NULL) << "Cannot open test script: " << scriptPath;
+    RenderOverall(instance, fps, width, height, start, end);
+    csri_close(instance);
 }

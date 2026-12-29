@@ -1,7 +1,6 @@
-#ifndef __TEST_MEDIA_SIDE_DATA_H__
-#define __TEST_MEDIA_SIDE_DATA_H__
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
+#include <cstring>
 #include <baseclasses/streams.h>
 #include "../../src/filters/transform/basevideofilter/BaseVideoFilter.h"
 #include "../../src/filters/transform/basevideofilter/MediaSideData.h"
@@ -164,5 +163,3 @@ TEST(MediaSideDataTest, CopiesAllKnownHDRAndDolbyVisionPayloads)
 }
 
 } // namespace
-
-#endif // __TEST_MEDIA_SIDE_DATA_H__

@@ -1,4 +1,4 @@
-#pragma once
+#include "stdafx.h"
 
 #include <afxwin.h>
 #include <baseclasses/streams.h>

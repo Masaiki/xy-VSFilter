@@ -1,7 +1,10 @@
-#pragma once
+#include "stdafx.h"
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <memory>
 #include <random>
 #include "MemSubPic.h"
 #include "SimpleSubpicImpl.h"
@@ -231,5 +234,31 @@ TEST(AlphaBlendTest, ClipsAlignedYuy2BitmapToOddHeightInBothOrientations)
             if (i >= row_start && i < row_start + 4) expected = i % 2 ? 128 : 235;
             EXPECT_EQ(expected, data[i]) << "height " << height << ", byte " << i;
         }
+    }
+}
+
+TEST(AlphaBlendTest, PreparedAyuvBitmapBlendsIntoNativeY416)
+{
+    const CRect video(0, 0, 2, 1);
+    const XySubRenderFrameConfig config(XY_CS_AYUV, video, video);
+    CComPtr<XySubRenderFrame> frame = new XySubRenderFrame(config, 1);
+    auto bitmap = std::make_shared<XyBitmap>(video, XY_CS_AYUV);
+    const BYTE ayuv[] = {8, 16, 32, 128, 0, 0, 0, 255};
+    memcpy(bitmap->plans[0], ayuv, sizeof(ayuv));
+    frame->AddBitmap(bitmap);
+    SimpleSubpic subpic(frame, MSP_Y416);
+    ASSERT_EQ(S_OK, subpic.GetConversionResult());
+    const std::array<WORD, 8> initial = {302, 202, 102, 456, 1, 2, 3, 4};
+    const std::array<WORD, 8> expected = {4247, 8293, 2099, 456, 1, 2, 3, 4};
+    for (int i = 0; i < 2; ++i) {
+        auto pixels = initial;
+        SubPicDesc dst;
+        dst.type = MSP_Y416;
+        dst.w = 2;
+        dst.h = 1;
+        dst.pitch = sizeof(pixels);
+        dst.bits = reinterpret_cast<BYTE*>(pixels.data());
+        ASSERT_EQ(S_OK, subpic.AlphaBlt(&dst));
+        EXPECT_EQ(expected, pixels);
     }
 }

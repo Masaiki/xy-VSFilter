@@ -68,28 +68,26 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\src\filters\transform\vsfilter\xy_logger.cpp" />
-    <ClCompile Include="main.cpp">
-      <AssemblerOutput>AssemblyAndSourceCode</AssemblerOutput>
-    </ClCompile>
+    <ClCompile Include="main.cpp" />
     <ClCompile Include="libass_bitmap_test.cpp" />
     <ClCompile Include="libass_regression_test.cpp" />
     <ClCompile Include="subtitle_format_contract_test.cpp" />
     <ClCompile Include="subtitle_input_contract_test.cpp" />
+    <ClCompile Include="test_alphablend.cpp" />
+    <ClCompile Include="test_color_conv_table.cpp" />
+    <ClCompile Include="test_font_fallback.cpp" />
+    <ClCompile Include="test_libass_hinting.cpp" />
+    <ClCompile Include="test_libass_log.cpp" />
+    <ClCompile Include="test_libass_options.cpp" />
+    <ClCompile Include="test_media_side_data.cpp" />
+    <ClCompile Include="test_video_info2_color_info.cpp" />
+    <ClCompile Include="test_vobsub_rar.cpp" />
+    <ClCompile Include="test_vsfilter_mod.cpp" />
     <ClCompile Include="overall_test.cpp" />
     <ClCompile Include="..\..\src\filters\transform\vsfilter\vfr.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="subpic_alphablend_test_data.h" />
-    <ClInclude Include="test_alphablend.h" />
-    <ClInclude Include="test_color_conv_table.h" />
-    <ClInclude Include="test_font_fallback.h" />
-    <ClInclude Include="test_libass_hinting.h" />
-    <ClInclude Include="test_libass_options.h" />
-    <ClInclude Include="test_libass_log.h" />
-    <ClInclude Include="test_media_side_data.h" />
-    <ClInclude Include="test_video_info2_color_info.h" />
-    <ClInclude Include="test_vobsub_rar.h" />
-    <ClInclude Include="test_vsfilter_mod.h" />
     <ClInclude Include="test_instrinsics_macro.h" />
     <ClInclude Include="test_overall.h" />
     <ClInclude Include="test_subsample_and_interlace.h" />

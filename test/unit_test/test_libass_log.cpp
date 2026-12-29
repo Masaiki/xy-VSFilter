@@ -1,7 +1,8 @@
-#pragma once
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
+#include <cstdio>
 #include <memory>
+#include <string>
 #include <thread>
 #include "LibassLog.h"
 #include "STS.h"

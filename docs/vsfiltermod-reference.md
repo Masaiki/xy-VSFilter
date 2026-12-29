@@ -218,7 +218,7 @@ as does the six-argument form of `\org`.
 ## Reproducing the comparisons
 
 The [CSRI tests](../test/unit_test/overall_test.cpp) cover rendering and
-playback order. The [font tests](../test/unit_test/test_font_fallback.h)
+playback order. The [font tests](../test/unit_test/test_font_fallback.cpp)
 check scaling across modes.
 
 Use a Visual Studio 2022 Developer PowerShell with v143, MFC/ATL and a

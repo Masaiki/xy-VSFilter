@@ -1,6 +1,4 @@
-#ifndef __TEST_COLOR_CONV_TABLE_H__
-#define __TEST_COLOR_CONV_TABLE_H__
-
+#include "stdafx.h"
 #include <gtest/gtest.h>
 #include "color_conv_table.h"
 
@@ -74,5 +72,3 @@ TEST(ColorConvTableTest, RgbToYuvRoundsIntermediateFixedPointValues)
 }
 
 }
-
-#endif // __TEST_COLOR_CONV_TABLE_H__
