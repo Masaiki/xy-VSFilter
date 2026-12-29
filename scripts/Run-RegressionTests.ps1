@@ -273,6 +273,13 @@ try {
         -Arguments $xySubFilterBuildArguments `
         -Description 'XySubFilter project'
 
+    $renderToolProject = Join-Path $repoRoot 'tools\render_frames\render_frames.vcxproj'
+    Invoke-CheckedProcess -FilePath $msbuildPath -Arguments @(
+        $renderToolProject, '/m', '/verbosity:minimal', '/p:PlatformToolset=v143',
+        '/p:WindowsTargetPlatformVersion=10.0', "/p:Configuration=$Configuration",
+        "/p:Platform=$Platform", "/p:SolutionDir=$repoRoot\"
+    ) -Description 'Offline frame renderer'
+
     if (-not (Test-Path -LiteralPath $unitTestExe -PathType Leaf)) {
         throw "Unit-test executable was not produced: $unitTestExe"
     }

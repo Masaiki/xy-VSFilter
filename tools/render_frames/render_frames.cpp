@@ -17,7 +17,6 @@
 #include "DSUtil.h"
 #include "SharedInclude.h"
 
-#include <bcrypt.h>
 #include <windows.h>
 
 #include "flyweight_base_types.h"
@@ -28,7 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iomanip>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -37,9 +36,14 @@
 
 #include "RTS.h"
 #include "xy_bitmap.h"
+#include "../../test/common/canvas.h"
+#include "../../test/common/sha256.h"
 
 namespace
 {
+    using TestCommon::Canvas;
+    using TestCommon::Sha256;
+
     const wchar_t kDefaultOutputDir[] = L"render_output";
     const int kDefaultWidth = 1280;
     const int kDefaultHeight = 720;
@@ -109,14 +113,6 @@ namespace
             , continue_on_error(false)
         {
         }
-    };
-
-    struct Canvas
-    {
-        int width;
-        int height;
-        bool planar;
-        std::vector<BYTE> bytes;
     };
 
     struct RegisteredFonts
@@ -448,70 +444,36 @@ namespace
         return ok;
     }
 
-    bool DirectoryExists(const CStringW &path)
+    namespace fs = std::filesystem;
+
+    bool DirectoryExists(const CStringW& path)
     {
-        const DWORD attributes = GetFileAttributesW(path);
-        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+        std::error_code error;
+        return fs::is_directory(path.GetString(), error);
     }
 
-    bool FileExists(const CStringW &path)
+    bool FileExists(const CStringW& path)
     {
-        const DWORD attributes = GetFileAttributesW(path);
-        return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+        std::error_code error;
+        return fs::is_regular_file(path.GetString(), error);
     }
 
-    bool EnsureDirectory(const CStringW &path)
+    bool EnsureDirectory(const CStringW& path)
     {
-        if (path.IsEmpty())
-            return false;
-        if (DirectoryExists(path))
-            return true;
-
-        CStringW normalized(path);
-        normalized.Replace(L'/', L'\\');
-        int start = 0;
-        if (normalized.GetLength() >= 2 && normalized[1] == L':')
-            start = 3;
-        else if (normalized.GetLength() >= 2 && normalized[0] == L'\\' && normalized[1] == L'\\') {
-            int slash = normalized.Find(L'\\', 2);
-            if (slash >= 0)
-                slash = normalized.Find(L'\\', slash + 1);
-            start = slash >= 0 ? slash + 1 : normalized.GetLength();
-        }
-
-        for (int i = start; i < normalized.GetLength(); ++i) {
-            if (normalized[i] != L'\\')
-                continue;
-            CStringW part = normalized.Left(i);
-            if (!part.IsEmpty() && !DirectoryExists(part) && !CreateDirectoryW(part, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
-                return false;
-        }
-
-        return DirectoryExists(normalized) || CreateDirectoryW(normalized, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+        std::error_code error;
+        fs::create_directories(path.GetString(), error);
+        return !error;
     }
 
-    CStringW JoinPath(const CStringW &directory, const CStringW &name)
+    CStringW JoinPath(const CStringW& directory, const CStringW& name)
     {
-        if (directory.IsEmpty())
-            return name;
-        const wchar_t last = directory[directory.GetLength() - 1];
-        if (last == L'\\' || last == L'/')
-            return directory + name;
-        return directory + L"\\" + name;
+        return (fs::path(directory.GetString()) / name.GetString()).c_str();
     }
 
-    CStringW BaseName(const CStringW &path)
+    CStringW BaseName(const CStringW& path)
     {
-        CStringW normalized(path);
-        normalized.Replace(L'/', L'\\');
-        int slash = normalized.ReverseFind(L'\\');
-        CStringW name = slash >= 0 ? normalized.Mid(slash + 1) : normalized;
-        int dot = name.ReverseFind(L'.');
-        if (dot > 0)
-            name = name.Left(dot);
-        if (name.IsEmpty())
-            name = L"subtitle";
-        return name;
+        const auto stem = fs::path(path.GetString()).stem();
+        return stem.empty() ? L"subtitle" : stem.c_str();
     }
 
     CStringW SanitizePathComponent(CStringW name)
@@ -675,56 +637,7 @@ namespace
         return true;
     }
 
-    std::string Hex(const std::vector<BYTE> &bytes)
-    {
-        std::ostringstream output;
-        output << std::hex << std::setfill('0');
-        for (size_t i = 0; i < bytes.size(); ++i)
-            output << std::setw(2) << static_cast<unsigned int>(bytes[i]);
-        return output.str();
-    }
-
-    std::string Sha256(const BYTE *data, size_t size)
-    {
-        BCRYPT_ALG_HANDLE algorithm = NULL;
-        BCRYPT_HASH_HANDLE hash = NULL;
-        DWORD object_size = 0;
-        DWORD digest_size = 0;
-        DWORD result_size = 0;
-
-        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0)
-            return std::string();
-        if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
-                              reinterpret_cast<PUCHAR>(&object_size),
-                              sizeof(object_size), &result_size, 0) < 0 ||
-            BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH,
-                              reinterpret_cast<PUCHAR>(&digest_size),
-                              sizeof(digest_size), &result_size, 0) < 0) {
-            BCryptCloseAlgorithmProvider(algorithm, 0);
-            return std::string();
-        }
-
-        std::vector<BYTE> object(object_size);
-        std::vector<BYTE> digest(digest_size);
-        if (BCryptCreateHash(algorithm, &hash, object.data(), object_size, NULL, 0, 0) < 0 ||
-            BCryptHashData(hash, const_cast<PUCHAR>(data), static_cast<ULONG>(size), 0) < 0 ||
-            BCryptFinishHash(hash, digest.data(), digest_size, 0) < 0) {
-            if (hash)
-                BCryptDestroyHash(hash);
-            BCryptCloseAlgorithmProvider(algorithm, 0);
-            return std::string();
-        }
-
-        BCryptDestroyHash(hash);
-        BCryptCloseAlgorithmProvider(algorithm, 0);
-        return Hex(digest);
-    }
-
-    std::string Sha256(const std::vector<BYTE> &bytes)
-    {
-        return Sha256(bytes.empty() ? NULL : bytes.data(), bytes.size());
-    }
-
+    // The tool paints a configurable background, unlike TestCommon::EmptyCanvas.
     Canvas EmptyCanvas(int width, int height, XyColorSpace color_space, COLORREF background)
     {
         Canvas canvas = {

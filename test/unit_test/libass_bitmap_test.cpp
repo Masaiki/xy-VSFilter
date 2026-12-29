@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "../common/canvas.h"
+#include "../common/composite_reference.h"
 #include "xy_malloc.h"
 #include "xy_bitmap.h"
 #include "libass_compositor.h"
@@ -14,6 +16,10 @@
 
 namespace
 {
+    using TestCommon::Canvas;
+    using TestCommon::CompositeReference;
+    using TestCommon::EmptyCanvas;
+
     const char kBitmapTestAss[] =
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -148,37 +154,19 @@ namespace
         return count;
     }
 
-    struct Canvas
-    {
-        int width;
-        int height;
-        bool planar;
-        std::vector<BYTE> bytes;
-    };
-
     Canvas FlattenFrame(IXySubRenderFrame *frame)
     {
         int color_space_value = -1;
         EXPECT_HRESULT_SUCCEEDED(frame->GetXyColorSpace(&color_space_value));
         const XyColorSpace color_space = static_cast<XyColorSpace>(color_space_value);
-        const bool planar = color_space == XY_CS_AYUV_PLANAR;
 
         const int count = BitmapCount(frame);
 
         RECT output = {};
         EXPECT_HRESULT_SUCCEEDED(frame->GetOutputRect(&output));
         const int width = output.right - output.left, height = output.bottom - output.top;
-        Canvas canvas = { width, height, planar,
-                          std::vector<BYTE>(static_cast<size_t>(width) * height * 4, 0) };
-        if (color_space != XY_CS_ARGB_F) {
-            if (planar) {
-                std::fill(canvas.bytes.begin(), canvas.bytes.begin() +
-                          static_cast<size_t>(canvas.width) * canvas.height, 0xFF);
-            } else {
-                for (size_t i = 3; i < canvas.bytes.size(); i += 4)
-                    canvas.bytes[i] = 0xFF;
-            }
-        }
+        Canvas canvas = EmptyCanvas(width, height, color_space);
+        const bool planar = canvas.planar;
 
         for (int i = 0; i < count; ++i) {
             POINT position = {};
@@ -221,60 +209,6 @@ namespace
                         BYTE *output = canvas.bytes.data() +
                             (static_cast<size_t>(position.y + y) * canvas.width + position.x + x) * 4;
                         memcpy(output, pixel, 4);
-                    }
-                }
-            }
-        }
-        return canvas;
-    }
-
-    Canvas CompositeReference(ASS_Image *images, XyColorSpace color_space)
-    {
-        const bool planar = color_space == XY_CS_AYUV_PLANAR;
-        Canvas canvas = { kFrameSize.cx, kFrameSize.cy, planar,
-                          std::vector<BYTE>(static_cast<size_t>(kFrameSize.cx) * kFrameSize.cy * 4, 0) };
-        const size_t plane_size = static_cast<size_t>(canvas.width) * canvas.height;
-
-        if (planar) {
-            std::fill(canvas.bytes.begin(), canvas.bytes.begin() + plane_size, 0xFF);
-        } else if (color_space != XY_CS_ARGB_F) {
-            for (size_t i = 3; i < canvas.bytes.size(); i += 4)
-                canvas.bytes[i] = 0xFF;
-        }
-
-        const XySubRenderFrameConfig config(color_space, kFrameRect, kFrameRect);
-        for (ASS_Image *image = images; image; image = image->next) {
-            const DWORD argb = (image->color << 24) ^ (image->color >> 8) ^ 0xFF000000;
-            const DWORD color = config.TransColor(argb);
-            const BYTE color_a = static_cast<BYTE>(color >> 24);
-
-            for (int y = 0; y < image->h; ++y) {
-                for (int x = 0; x < image->w; ++x) {
-                    const int output_x = image->dst_x + x;
-                    const int output_y = image->dst_y + y;
-                    if (output_x < 0 || output_x >= canvas.width ||
-                        output_y < 0 || output_y >= canvas.height)
-                        continue;
-
-                    const BYTE coverage = image->bitmap[y * image->stride + x];
-                    const size_t output =
-                        static_cast<size_t>(output_y) * canvas.width + output_x;
-
-                    // Independent integer reference, irrespective of SIMD block boundaries.
-                    const unsigned alpha = (coverage * color_a + 127) / 255;
-                    auto over = [alpha](BYTE& dst, unsigned src) {
-                        dst = static_cast<BYTE>((src * alpha + dst * (255 - alpha) + 127) / 255);
-                    };
-                    if (planar) {
-                        over(canvas.bytes[output], 0);
-                        over(canvas.bytes[plane_size + output], (color >> 16) & 255);
-                        over(canvas.bytes[2 * plane_size + output], (color >> 8) & 255);
-                        over(canvas.bytes[3 * plane_size + output], color & 255);
-                    } else {
-                        BYTE* dst = canvas.bytes.data() + output * 4;
-                        for (int c = 0; c < 3; ++c)
-                            over(dst[c], (color >> (8 * c)) & 255);
-                        over(dst[3], color_space == XY_CS_ARGB_F ? 255 : 0);
                     }
                 }
             }
@@ -516,7 +450,9 @@ TEST_F(LibassBitmapTest, ReusedCanvasesPreserveHeldFramesAndClearOldPixels)
             EXPECT_EQ(original.bytes, FlattenFrame(held).bytes);
             auto next = Render(35000000, format.spd_type, limit);
             auto images = subtitle_->m_ass_context.RenderImages(3500);
-            EXPECT_EQ(CompositeReference(images, format.color_space).bytes, FlattenFrame(next).bytes);
+            EXPECT_EQ(CompositeReference(images, kFrameSize.cx, kFrameSize.cy,
+                                         format.color_space).bytes,
+                      FlattenFrame(next).bytes);
         }
     }
 }
@@ -579,7 +515,8 @@ TEST_F(LibassBitmapTest, CompositeMatchesScalarReference)
 
         ASS_Image *images = subtitle_->m_ass_context.RenderImages(time / 10000);
         ASSERT_TRUE(images != NULL);
-        const Canvas expected = CompositeReference(images, format.color_space);
+        const Canvas expected = CompositeReference(
+            images, kFrameSize.cx, kFrameSize.cy, format.color_space);
 
         EXPECT_EQ(expected.planar, actual.planar);
         EXPECT_EQ(expected.bytes, actual.bytes);

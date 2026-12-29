@@ -4,13 +4,11 @@
 #include <sstream>
 #include <vector>
 #include <string>
-#include <wincrypt.h>
 #include "flyweight_base_types.h"
 #include "RTS.h"
 #include "subpixel_position_controler.h"
 #include "csri.h"
-
-#pragma comment(lib, "advapi32.lib")
+#include "../common/sha256.h"
 
 static CStringW Wide(const std::string& value)
 {
@@ -21,8 +19,6 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3) return 2;
     AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLine(), 0);
-    HCRYPTPROV provider = 0;
-    if (!CryptAcquireContext(&provider, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return 3;
     HMODULE reference = argc > 4 ? LoadLibraryW(argv[4]) : NULL;
     typedef csri_inst* (*Open)(csri_rend*, const char*, csri_openflag*);
     typedef int (*Format)(csri_inst*, const csri_fmt*);
@@ -115,16 +111,10 @@ int wmain(int argc, wchar_t** argv)
             } else {
                 hr = subtitle.RenderEx(spd, static_cast<REFERENCE_TIME>(time * 10000000), 24, dirty);
             }
-            HCRYPTHASH hash;
-            BYTE digest[32]; DWORD count = sizeof(digest);
-            if (!CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash)) return 6;
-            CryptHashData(hash, &pixels[0], static_cast<DWORD>(pixels.size()), 0);
-            CryptGetHashParam(hash, HP_HASHVAL, digest, &count, 0);
-            CryptDestroyHash(hash);
-            const char* hex = "0123456789abcdef";
-            results << id << '\t' << frame << '\t' << hr << '\t';
-            for (BYTE byte : digest) results << hex[byte >> 4] << hex[byte & 15];
-            results << '\t' << (pixels != initial) << '\n';
+            const std::string digest = TestCommon::Sha256(pixels);
+            if (digest.empty()) return 6;
+            results << id << '\t' << frame << '\t' << hr << '\t'
+                    << digest << '\t' << (pixels != initial) << '\n';
             if (argc > 3 && wcscmp(argv[3], L"-")) {
                 CStringW filename;
                 filename.Format(L"%s\\%s_%d.raw", argv[3], Wide(id).GetString(), frame);
@@ -137,6 +127,5 @@ int wmain(int argc, wchar_t** argv)
         for (const auto& font : fonts) RemoveFontResourceExW(font, FR_PRIVATE, NULL);
         results.flush();
     }
-    CryptReleaseContext(provider, 0);
     return jobs.eof() && results.good() ? 0 : 7;
 }

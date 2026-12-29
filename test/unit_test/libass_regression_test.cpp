@@ -2,24 +2,28 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <bcrypt.h>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <iomanip>
 #include <map>
 #include <sstream>
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "Bcrypt.lib")
-
 #include "../../src/filters/transform/vsfilter/vfr.h"
+#include "../common/canvas.h"
+#include "../common/composite_reference.h"
+#include "../common/sha256.h"
 #include "xy_bitmap.h"
 #include "XySubRenderFrameWrapper.h"
 
 namespace
 {
+    using TestCommon::Canvas;
+    using TestCommon::CompositeReference;
+    using TestCommon::EmptyCanvas;
+    using TestCommon::Sha256;
+
     const wchar_t kFixturePath[] =
         L"test\\unit_test\\fixtures\\libass_regression.ass";
     const wchar_t kFontPath[] =
@@ -58,14 +62,6 @@ namespace
         { 640, 360, 5500 },
         { 640, 360, 6500 },
         { 1920, 1080, 6500 },
-    };
-
-    struct Canvas
-    {
-        int width;
-        int height;
-        bool planar;
-        std::vector<BYTE> bytes;
     };
 
     struct BitmapInfo
@@ -128,59 +124,6 @@ namespace
         return input.good();
     }
 
-    std::string Hex(const std::vector<BYTE> &bytes)
-    {
-        std::ostringstream output;
-        output << std::hex << std::setfill('0');
-        for (BYTE value : bytes)
-            output << std::setw(2) << static_cast<unsigned int>(value);
-        return output.str();
-    }
-
-    std::string Sha256(const BYTE *data, size_t size)
-    {
-        BCRYPT_ALG_HANDLE algorithm = NULL;
-        BCRYPT_HASH_HANDLE hash = NULL;
-        DWORD object_size = 0;
-        DWORD digest_size = 0;
-        DWORD result_size = 0;
-
-        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM,
-                                        NULL, 0) < 0)
-            return std::string();
-        if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
-                              reinterpret_cast<PUCHAR>(&object_size),
-                              sizeof(object_size), &result_size, 0) < 0 ||
-            BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH,
-                              reinterpret_cast<PUCHAR>(&digest_size),
-                              sizeof(digest_size), &result_size, 0) < 0) {
-            BCryptCloseAlgorithmProvider(algorithm, 0);
-            return std::string();
-        }
-
-        std::vector<BYTE> object(object_size);
-        std::vector<BYTE> digest(digest_size);
-        if (BCryptCreateHash(algorithm, &hash, object.data(), object_size,
-                             NULL, 0, 0) < 0 ||
-            BCryptHashData(hash, const_cast<PUCHAR>(data),
-                           static_cast<ULONG>(size), 0) < 0 ||
-            BCryptFinishHash(hash, digest.data(), digest_size, 0) < 0) {
-            if (hash)
-                BCryptDestroyHash(hash);
-            BCryptCloseAlgorithmProvider(algorithm, 0);
-            return std::string();
-        }
-
-        BCryptDestroyHash(hash);
-        BCryptCloseAlgorithmProvider(algorithm, 0);
-        return Hex(digest);
-    }
-
-    std::string Sha256(const std::vector<BYTE> &bytes)
-    {
-        return Sha256(bytes.empty() ? NULL : bytes.data(), bytes.size());
-    }
-
     std::string Sha256NormalizedText(const std::vector<BYTE> &bytes)
     {
         std::vector<BYTE> normalized;
@@ -192,11 +135,6 @@ namespace
             normalized.push_back(bytes[i]);
         }
         return Sha256(normalized);
-    }
-
-    std::string Sha256(const std::string &value)
-    {
-        return Sha256(reinterpret_cast<const BYTE *>(value.data()), value.size());
     }
 
     std::vector<std::string> Split(const std::string &value, char separator)
@@ -223,75 +161,6 @@ namespace
                << '_' << format.name
                << "_max" << max_bitmap_count;
         return output.str();
-    }
-
-    Canvas EmptyCanvas(int width, int height, XyColorSpace color_space)
-    {
-        const bool planar = color_space == XY_CS_AYUV_PLANAR;
-        Canvas canvas = {
-            width,
-            height,
-            planar,
-            std::vector<BYTE>(static_cast<size_t>(width) * height * 4, 0)
-        };
-        const size_t plane_size = static_cast<size_t>(width) * height;
-        if (planar) {
-            std::fill(canvas.bytes.begin(), canvas.bytes.begin() + plane_size, 0xFF);
-        } else if (color_space != XY_CS_ARGB_F) {
-            for (size_t i = 3; i < canvas.bytes.size(); i += 4)
-                canvas.bytes[i] = 0xFF;
-        }
-        return canvas;
-    }
-
-    Canvas CompositeReference(ASS_Image *images, int width, int height,
-                              XyColorSpace color_space, XyRenderSettings rgb = {})
-    {
-        Canvas canvas = EmptyCanvas(width, height, color_space);
-        const bool planar = canvas.planar;
-        const size_t plane_size = static_cast<size_t>(width) * height;
-        const RECT rect = {0, 0, width, height};
-        const XySubRenderFrameConfig config(color_space, rect, rect, rgb);
-
-        for (ASS_Image *image = images; image; image = image->next) {
-            const DWORD argb =
-                (image->color << 24) ^ (image->color >> 8) ^ 0xFF000000;
-            const DWORD color = config.TransColor(argb);
-            const BYTE color_a = static_cast<BYTE>(color >> 24);
-
-            for (int y = 0; y < image->h; ++y) {
-                for (int x = 0; x < image->w; ++x) {
-                    const int output_x = image->dst_x + x;
-                    const int output_y = image->dst_y + y;
-                    if (output_x < 0 || output_x >= width ||
-                        output_y < 0 || output_y >= height)
-                        continue;
-
-                    const BYTE coverage =
-                        image->bitmap[y * image->stride + x];
-                    const size_t output =
-                        static_cast<size_t>(output_y) * width + output_x;
-
-                    // Independent integer reference, irrespective of SIMD block boundaries.
-                    const unsigned alpha = (coverage * color_a + 127) / 255;
-                    auto over = [alpha](BYTE& dst, unsigned src) {
-                        dst = static_cast<BYTE>((src * alpha + dst * (255 - alpha) + 127) / 255);
-                    };
-                    if (planar) {
-                        over(canvas.bytes[output], 0);
-                        over(canvas.bytes[plane_size + output], (color >> 16) & 255);
-                        over(canvas.bytes[2 * plane_size + output], (color >> 8) & 255);
-                        over(canvas.bytes[3 * plane_size + output], color & 255);
-                    } else {
-                        BYTE* dst = canvas.bytes.data() + output * 4;
-                        for (int c = 0; c < 3; ++c)
-                            over(dst[c], (color >> (8 * c)) & 255);
-                        over(dst[3], color_space == XY_CS_ARGB_F ? 255 : 0);
-                    }
-                }
-            }
-        }
-        return canvas;
     }
 
     FrameSnapshot CaptureFrame(IXySubRenderFrame *frame, int width, int height)
@@ -863,7 +732,13 @@ protected:
         ASSERT_TRUE(GetTempPathW(MAX_PATH, folder));
         ASSERT_TRUE(GetTempFileNameW(folder, L"xyt", 0, path));
     }
-    void TearDown() override { DeleteFileW(path); }
+    void TearDown() override
+    {
+        DeleteFileW(path);
+        DeleteFileW(CString(path) + L".ass");
+        DeleteFileW(CString(path) + L".ass.style");
+        DeleteFileW(CString(path) + L".style");
+    }
 
     void Write(const std::string& text)
     {
@@ -891,6 +766,121 @@ TEST_F(SubtitleFileTest, ReportsIncompleteDialogueAndClearsErrorOnRetry)
     ASSERT_TRUE(file.Open(path, DEFAULT_CHARSET, CString(), &error));
     EXPECT_TRUE(error.IsEmpty());
     EXPECT_FALSE(file.IsEmpty());
+}
+
+TEST_F(SubtitleFileTest, DeferredAssKeepsPostEventsStylesAndSidecarSettings)
+{
+    const CString ass = CString(path) + L".ass";
+    {
+        std::ofstream file(ass.GetString(), std::ios::binary);
+        file <<
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            "PlayResX: 1280\n"
+            "PlayResY: 720\n"
+            "WrapStyle: 2\n"
+            "\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Late,,0,0,0,,late style\n"
+            "\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Late,Pixel Operator Mono,31,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n";
+    }
+    {
+        std::ofstream sidecar((ass + L".style").GetString(), std::ios::binary);
+        sidecar <<
+            "[Script Info]\n"
+            "PlayResX: 640\n"
+            "PlayResY: 360\n"
+            "WrapStyle: 1\n"
+            "\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Side,Pixel Operator Mono,22,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n";
+    }
+
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    file.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+    ASSERT_TRUE(file.Open(ass, DEFAULT_CHARSET));
+    const STSSegment* segment = file.SearchSubs(1500, kFps);
+    ASSERT_TRUE(segment != nullptr);
+    ASSERT_EQ(1u, segment->subs.GetCount());
+    EXPECT_STREQ(L"late style", file.GetStrW(segment->subs[0]).GetString());
+
+    STSStyle* late = nullptr;
+    ASSERT_TRUE(file.m_styles.Lookup(_T("Late"), late));
+    EXPECT_DOUBLE_EQ(31.0, late->fontSize);
+    STSStyle* side = nullptr;
+    ASSERT_TRUE(file.m_styles.Lookup(_T("Side"), side));
+    EXPECT_DOUBLE_EQ(22.0, side->fontSize);
+    EXPECT_EQ(640, file.m_dstScreenSize.cx);
+    EXPECT_EQ(360, file.m_dstScreenSize.cy);
+    EXPECT_EQ(1, file.m_defaultWrapStyle);
+
+    {
+        std::ofstream sidecar((ass + L".style").GetString(), std::ios::app);
+        sidecar << "\n[Events]\nScriptType: v4.00+\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Side,,0,0,0,,sidecar dialogue\n";
+    }
+    ASSERT_TRUE(file.Open(ass, DEFAULT_CHARSET));
+    segment = file.SearchSubs(1500, kFps);
+    ASSERT_TRUE(segment != nullptr);
+    ASSERT_EQ(2u, segment->subs.GetCount());
+    EXPECT_STREQ(L"late style", file.GetStrW(segment->subs[0]).GetString());
+    EXPECT_STREQ(L"sidecar dialogue", file.GetStrW(segment->subs[1]).GetString());
+}
+
+TEST_F(SubtitleFileTest, DeferredAssMalformedEventRollsBackWithoutOverwritingSidecar)
+{
+    const CString ass = CString(path) + L".ass";
+    {
+        std::ofstream file(ass.GetString(), std::ios::binary);
+        file <<
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            "PlayResX: 1280\n"
+            "PlayResY: 720\n"
+            "\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Good,Pixel Operator Mono,25,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n"
+            "\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Good,,0,0,0,,kept\n"
+            "Dialogue: 0,0:00:04.00,\n";
+    }
+    {
+        std::ofstream sidecar((ass + L".style").GetString(), std::ios::binary);
+        sidecar <<
+            "[Script Info]\n"
+            "PlayResX: 640\n"
+            "PlayResY: 360\n"
+            "\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Side,Pixel Operator Mono,22,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n";
+    }
+
+    CCritSec lock;
+    CRenderedTextSubtitle file(&lock);
+    file.m_render_backend = SUBTITLE_RENDER_BACKEND_LIBASS;
+    ASSERT_TRUE(file.Open(ass, DEFAULT_CHARSET));
+    EXPECT_EQ(nullptr, file.SearchSubs(1500, kFps));
+    EXPECT_TRUE(file.IsEmpty());
+    EXPECT_EQ(nullptr, file.SearchSubs(1500, kFps));
+
+    STSStyle* good = nullptr;
+    ASSERT_TRUE(file.m_styles.Lookup(_T("Good"), good));
+    EXPECT_DOUBLE_EQ(25.0, good->fontSize);
+    STSStyle* side = nullptr;
+    ASSERT_TRUE(file.m_styles.Lookup(_T("Side"), side));
+    EXPECT_DOUBLE_EQ(22.0, side->fontSize);
+    EXPECT_EQ(640, file.m_dstScreenSize.cx);
+    EXPECT_EQ(360, file.m_dstScreenSize.cy);
 }
 
 TEST_F(SubtitleFileTest, FrameBoundariesAndDefaultRateGaps)
@@ -1261,6 +1251,32 @@ TEST(SubtitleRenderBackendTest, RemovedCsriSelectionFallsBackToLibass)
     EXPECT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, NormalizeBackend(0));
     EXPECT_EQ(SUBTITLE_RENDER_BACKEND_VSFILTER, NormalizeBackend(1));
     EXPECT_EQ(SUBTITLE_RENDER_BACKEND_LIBASS, NormalizeBackend(2));
+}
+
+TEST(LegacyRendererRectTest, DelayedJitterKeepsTickingAfterTransformEnds)
+{
+    CCritSec lock;
+    CRenderedTextSubtitle renderer(&lock);
+    renderer.SetRenderBackend(SUBTITLE_RENDER_BACKEND_VSFILTER);
+    renderer.SetVsFilterCompatibilityMode(VSFILTER_COMPATIBILITY_MOD);
+    const CSize size(640, 360);
+    const CRect video(CPoint(0, 0), size);
+    renderer.m_dstScreenSize = size;
+    renderer.CreateDefaultStyle(DEFAULT_CHARSET);
+    renderer.Add(L"{\\pos(100,100)\\t(500,1000,\\jitter(20,20,20,20,100,32))}Hello", true, 0, 3000);
+    renderer.Sort();
+    auto snapshot = [&](int ms) {
+        CComPtr<IXySubRenderFrame> frame;
+        EXPECT_EQ(S_OK, renderer.RenderEx(&frame, MSP_RGBA, video, video, size, ms * 10000LL, 25));
+        EXPECT_TRUE(frame != nullptr);
+        return frame ? CaptureFrame(frame, size.cx, size.cy).canvas.bytes : std::vector<BYTE>();
+    };
+    snapshot(0);
+    const auto first = snapshot(1000);
+    const auto later = snapshot(1500);
+    EXPECT_NE(first, later);
+    renderer.Deinit();
+    EXPECT_EQ(later, snapshot(1500));
 }
 
 TEST(LegacyRendererRectTest, VideoOffsetTranslatesFrameAndMovesLinesIntoBars)
